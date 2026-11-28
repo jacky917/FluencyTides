@@ -8,16 +8,25 @@
  */
 
 /**
- * 輸入框、textarea、select 聚焦時：藍色邊框加一圈 2px 淡藍光暈，不加間隔。預設的焦點框是 2px 框加 2px
- * 間隔、往外凸 4px，在緊湊的清單或 `overflow-hidden` 容器（Collapsible）裡會被裁到；光暈只凸出 2px。
- * Field focus: a blue border with a 2px halo and no offset, so tight containers do not clip it.
+ * 輸入框、textarea、select 聚焦時：藍色邊框加一圈 2px 淡藍光暈，不加間隔。shadcn 原本的焦點框
+ * （`ring-2 ring-offset-2`，`ui/button.tsx` 仍是）是 2px 框加 2px 間隔、往外凸 4px，在緊湊的清單或
+ * `overflow-hidden` 容器（Collapsible）裡會被裁到；光暈只凸出 2px，容器留 2px 內距就放得下。
+ *
+ * 設了 `aria-invalid="true"` 的欄位一律是紅框、聚焦時紅光暈（`[aria-invalid]` 的選擇器比單純的
+ * `:focus-visible` 權重高，會蓋過藍色），樣式和無障礙狀態綁在一起。
+ *
+ * Field focus: a blue border with a 2px halo and no offset, which fits a 2px padding;
+ * fields with `aria-invalid="true"` stay red, focused or not.
  */
 export const FIELD_FOCUS =
-  'focus-visible:outline-none focus-visible:border-focus focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-0'
+  'focus-visible:outline-none focus-visible:border-focus focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-0 ' +
+  'aria-invalid:border-destructive aria-invalid:focus-visible:border-destructive aria-invalid:focus-visible:ring-danger-ring'
 
 /**
- * 欄位有錯時：紅色邊框，聚焦時邊框與光暈也維持紅色（放在 {@link FIELD_FOCUS} 後面，`cn` 會蓋掉藍色）。
- * A field in error: red border, and red focus too (put it after FIELD_FOCUS).
+ * 沒有設 `aria-invalid` 的欄位有錯時：紅色邊框，聚焦時邊框與光暈也維持紅色。要和 {@link FIELD_FOCUS} 一起經過
+ * `cn`、排在它後面，`cn` 才會蓋掉藍色（用樣板字串直接接起來時，紅藍哪個生效由 CSS 的順序決定）。
+ * 能設 `aria-invalid` 的欄位優先設它，就不需要這個。
+ * A field in error without `aria-invalid`: pass it through `cn` after FIELD_FOCUS.
  */
 export const FIELD_ERROR = 'border-destructive focus-visible:border-destructive focus-visible:ring-danger-ring'
 
@@ -31,8 +40,8 @@ export const TINT_HOVER = 'hover:bg-tint hover:text-tint-foreground'
 export const TINT_PRESSED = `${TINT_HOVER} aria-pressed:bg-tint aria-pressed:text-tint-foreground`
 
 /**
- * 外框按鈕（`variant="outline"`）按下／開著時：框也換成淡藍，和底色一致。
- * Outline buttons when pressed: the border turns light blue too.
+ * 外框按鈕（`variant="outline"`）按下／開著時：框也換成淡藍，和底色一致（含滑過）。
+ * Outline buttons when pressed: the border turns light blue too, hover included.
  */
 export const TINT_PRESSED_OUTLINE = `${TINT_PRESSED} hover:border-tint-border aria-pressed:border-tint-border`
 

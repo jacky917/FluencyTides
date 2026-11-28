@@ -22,10 +22,12 @@ export const THEME_KEY = 'ft_theme'
 
 /**
  * 各主題的整頁底色（`--background`），給 `<meta name="theme-color">`：手機的狀態列、網址列與加到主畫面的 App
- * 跟著換色。改 `index.css` 的 `--background` 時一起改（`index.html` 首屏腳本裡的暗色值也是）。
- * Each theme's page colour for `<meta name="theme-color">`; keep in step with index.css and index.html.
+ * 跟著換色。改 `index.css` 的 `--background` 時一起改：`index.html`（meta 的初值與首屏腳本裡的暗色值）、
+ * `public/manifest.webmanifest`（亮色）也是；`theme.test.ts` 會比對這幾處。
+ * Each theme's page colour for `<meta name="theme-color">`; kept in step with index.css,
+ * index.html and the manifest, which theme.test.ts checks.
  */
-export const THEME_COLORS: Record<Theme, string> = { light: '#ffffff', dark: '#020817' }
+export const THEME_COLORS = { light: '#ffffff', dark: '#020817' } as const satisfies Record<Theme, string>
 
 /**
  * 沒有 View Transitions 時 `theme-transition` class 掛多久（毫秒）。必須 ≥ `index.css` 裡 `html.theme-transition`
@@ -44,7 +46,8 @@ export const DARK_QUERY = '(prefers-color-scheme: dark)'
  * @returns 選擇。The choice.
  */
 export function parseThemeChoice(stored: unknown): ThemeChoice {
-  return stored === 'light' || stored === 'dark' ? stored : 'system'
+  // 以 THEMES 判斷：之後加主題時這裡跟著認得，不會被當成跟著系統
+  return (THEMES as readonly unknown[]).includes(stored) ? (stored as Theme) : 'system'
 }
 
 /**
@@ -77,33 +80,48 @@ export function applyTheme(theme: Theme): void {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[theme])
 }
 
+/** 降級過渡拿掉 `theme-transition` 的計時器；連續切換時只留最後一次的。The pending removal timer. */
+let transitionHold: number | undefined
+
 /**
  * 換主題時的過渡（D3）：支援 View Transitions 的瀏覽器整頁交叉淡入；不支援時 `html` 暫時加
  * `theme-transition`，顏色 300ms 過渡；系統設定減少動態效果時直接換。主題相同時直接執行 `change`。
  *
- * 過場被跳過（和其他過場撞在一起、分頁在背景）只少了動畫，主題已經換了，所以接住 `ready` 的 rejection。
- * `change` 本身拋錯時 `updateCallbackDone` 也會 reject，那個刻意不接，交給全域的錯誤處理，不會被吞掉。
+ * - 過場被跳過（和其他過場撞在一起、分頁在背景）只少了動畫，`change` 照樣會執行，所以 `ready` 的 rejection
+ *   接住不管。
+ * - `change` 本身拋錯時 `ready` 與 `updateCallbackDone` 都會帶著同一個錯誤 reject：在 `updateCallbackDone`
+ *   記一次（附上是哪次切換），不會被吞掉，也不會出現兩次 Uncaught (in promise)。
+ * - 降級過渡：`change` 拋錯時也照樣排上拿掉 class（不然它的 `!important` 過渡會一直蓋著全站）；連續切換時
+ *   前一次的計時器作廢，不會在後一次過渡中途就拿掉。
  *
  * Runs `change` (which switches the theme) inside a whole-page cross-fade, a CSS colour
  * transition as a fallback, or instantly when the user prefers reduced motion.
  * @param from - 目前的主題。The current theme.
  * @param to - 換成的主題。The new theme.
- * @param change - 換主題的動作（同步）。Switches the theme, synchronously.
+ * @param change - 換主題的動作（同步；過場會在拍完「之前」的畫面後呼叫它）。Switches the theme, synchronously.
  */
 export function transitionTheme(from: Theme, to: Theme, change: () => void): void {
   if (from === to || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     change()
     return
   }
-  const doc = document as Document & {
-    startViewTransition?: (callback: () => void) => { ready: Promise<void> }
-  }
-  if (typeof doc.startViewTransition === 'function') {
-    doc.startViewTransition(change).ready.catch(() => undefined)
+  if (typeof document.startViewTransition === 'function') {
+    const transition = document.startViewTransition(change)
+    transition.ready.catch(() => undefined)
+    transition.updateCallbackDone.catch((error: unknown) => {
+      console.error(`[theme] 換成 ${to} 主題時出錯（View Transition 的回調）：`, error)
+    })
     return
   }
   const root = document.documentElement
   root.classList.add('theme-transition')
-  change()
-  window.setTimeout(() => root.classList.remove('theme-transition'), THEME_TRANSITION_HOLD_MS)
+  try {
+    change()
+  } finally {
+    if (transitionHold !== undefined) window.clearTimeout(transitionHold)
+    transitionHold = window.setTimeout(() => {
+      transitionHold = undefined
+      root.classList.remove('theme-transition')
+    }, THEME_TRANSITION_HOLD_MS)
+  }
 }
