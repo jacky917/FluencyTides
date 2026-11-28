@@ -600,8 +600,9 @@ function DeckButton({
       aria-current={active || undefined}
       onClick={onClick}
       className={cn(
-        // 觸控時加高到 40px，和列上的按鈕一樣好點
-        'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left transition-colors pointer-coarse:py-2.5',
+        // 觸控時加高到 40px，和列上的按鈕一樣好點。底色不加過渡：選取的牌組旁邊會多出「＋」，取消選取時「＋」
+        // 立刻消失、名稱撐回原寬，底色要是慢慢淡出，會有一瞬間蓋到「＋」原本的位置
+        'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left pointer-coarse:py-2.5',
         active ? 'bg-primary text-primary-foreground' : 'hover:bg-accent hover:text-accent-foreground',
         category && 'italic',
         category && !active && 'text-muted-foreground',
