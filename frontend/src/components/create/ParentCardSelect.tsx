@@ -9,12 +9,13 @@
 import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { FluencyTidesAPI } from '../../api/client'
+import { FIELD_FOCUS } from '../../lib/interactionStyles'
 
 /** 三語卡的 handler 名稱。The trilingual handler. */
 const TRILINGUAL_HANDLER = 'speaking_trilingual'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+  'h-9 w-full rounded-md border border-input bg-background px-2 text-sm ' + FIELD_FOCUS
 
 /**
  * 上層卡的選單。The parent card select.

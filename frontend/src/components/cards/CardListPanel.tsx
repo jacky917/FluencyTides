@@ -9,6 +9,7 @@ import { searchableHandlers, selectHandler, type FieldSearchState } from '../../
 import { BROWSE_PAGE_SIZE, browseNoteTypes } from '../../lib/cardBrowse'
 import { cardPreview } from '../../lib/cardFields'
 import { relativeDeckPath } from '../../lib/deckTree'
+import { TINT_PRESSED_OUTLINE } from '../../lib/interactionStyles'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { Card, CardContent, CardHeader } from '../ui/card'
@@ -153,8 +154,9 @@ export function CardListPanel({
           <Button
             type="button"
             size="icon"
-            variant={creating ? 'default' : 'outline'}
-            className="h-8 w-8 shrink-0"
+            variant="outline"
+            // 建卡畫面開著時（aria-pressed）是淡藍底，和牌組樹的新增按鈕一致
+            className={cn('h-8 w-8 shrink-0', TINT_PRESSED_OUTLINE)}
             aria-pressed={creating}
             // 名稱固定，開關狀態由 aria-pressed 表達；提示文字說明再按一次會關閉
             aria-label="在這個牌組建立卡片"

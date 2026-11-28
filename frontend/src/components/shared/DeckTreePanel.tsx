@@ -14,6 +14,7 @@ import {
   validateDeckName,
   type DeckNode,
 } from '../../lib/deckTree'
+import { FIELD_ERROR, TINT_HOVER, TINT_PRESSED } from '../../lib/interactionStyles'
 import { cn } from '../../lib/utils'
 import type { CreateDeckResponse } from '../../types/api'
 import { Button } from '../ui/button'
@@ -59,18 +60,13 @@ const ICON_BUTTON =
 /**
  * 節點旁的按鈕（新增子牌組、建立這一層）：電腦上滑過、聚焦到那一列，或那一列是選取的牌組時才出現，
  * 不佔平常的寬度；手機寬度與觸控裝置沒有「滑過」，一直顯示。左邊留一點間隔，和牌組名稱分開，不會
- * 按到旁邊的名稱（在手機上那會選取牌組、收起牌組樹）。滑過與輸入列開著（`aria-pressed`）時是淡藍底，
- * 和選取牌組的深色底分開。不加 `dark:`：網頁只有淺色主題，而 `dark:` 跟著系統的深色模式，會在白底上
- * 變成深藍底。
+ * 按到旁邊的名稱（在手機上那會選取牌組、收起牌組樹）。滑過與輸入列開著（`aria-pressed`）時是淡藍底
+ * （`TINT_PRESSED`），和選取牌組的實色底分開。
  * Row buttons: shown on hover, focus or for the selected deck; always shown on narrow
  * or touch screens. A small gap keeps them apart from the deck name; hover and the
- * pressed state (input row open) use a light blue tint, distinct from the selection.
+ * pressed state (input row open) use the light blue tint, distinct from the selection.
  */
-const ROW_BUTTON = cn(
-  ICON_BUTTON,
-  'ml-1 hidden group-hover:flex group-focus-within:flex max-md:flex pointer-coarse:flex',
-  'hover:bg-blue-50 hover:text-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-600',
-)
+const ROW_BUTTON = cn(ICON_BUTTON, 'ml-1 hidden group-hover:flex group-focus-within:flex max-md:flex pointer-coarse:flex', TINT_PRESSED)
 
 /**
  * 新增牌組輸入列的展開與收起（`index.css` 的 `deck-input-in`／`deck-input-out`）：展開時長高到稍微超過
@@ -187,7 +183,8 @@ export function DeckTreePanel({
         <div className="flex items-center gap-1">
           <Button
             variant="ghost"
-            className="h-10 min-w-10 gap-1.5 px-2.5"
+            // 輸入列開著時（aria-pressed）和列上的新增按鈕一樣是淡藍底
+            className={cn('h-10 min-w-10 gap-1.5 px-2.5', TINT_PRESSED)}
             onClick={() => setAdding({ kind: 'top' })}
             disabled={data === undefined || creating}
             aria-label="新增最上層牌組"
@@ -200,6 +197,7 @@ export function DeckTreePanel({
           <Button
             variant="ghost"
             size="icon"
+            className={TINT_HOVER}
             onClick={() => refresh.mutate()}
             disabled={busy}
             aria-label={refresh.isPending ? '正在與 AnkiWeb 同步' : '與 AnkiWeb 同步並重新整理牌組'}
@@ -500,8 +498,8 @@ function DeckNameInput({
 
   const label = parent === null ? '新的最上層牌組名稱' : `在「${parent}」底下的新牌組名稱`
   return (
-    // 前面留展開箭頭的空位，輸入框與這一層的牌組名稱對齊
-    <div className="flex py-0.5" style={{ marginLeft: depth * INDENT }}>
+    // 前面留展開箭頭的空位，輸入框與這一層的牌組名稱對齊；上下各留 4px，放得下焦點的 2px 光暈
+    <div className="flex py-1" style={{ marginLeft: depth * INDENT }}>
       <span className={CHEVRON_SLOT} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
@@ -516,7 +514,8 @@ function DeckNameInput({
             aria-describedby={error ? errorId : undefined}
             className={cn(
               'h-7 min-w-0 flex-1 px-2 py-1 text-sm pointer-coarse:h-10 pointer-coarse:text-base',
-              error && 'border-destructive',
+              // 焦點是 Input 共用的藍框加淡藍光暈（只凸出 2px，輸入列上下各留 4px 放得下）；有錯時改紅色
+              error && FIELD_ERROR,
             )}
             onChange={(e) => {
               setValue(e.target.value)
@@ -601,8 +600,9 @@ function DeckButton({
       aria-current={active || undefined}
       onClick={onClick}
       className={cn(
-        // 觸控時加高到 40px，和列上的按鈕一樣好點
-        'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left transition-colors pointer-coarse:py-2.5',
+        // 觸控時加高到 40px，和列上的按鈕一樣好點。底色不加過渡：選取的牌組旁邊會多出「＋」，取消選取時「＋」
+        // 立刻消失、名稱撐回原寬，底色要是慢慢淡出，會有一瞬間蓋到「＋」原本的位置
+        'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left pointer-coarse:py-2.5',
         active ? 'bg-primary text-primary-foreground' : 'hover:bg-accent hover:text-accent-foreground',
         category && 'italic',
         category && !active && 'text-muted-foreground',

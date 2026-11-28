@@ -1,6 +1,6 @@
 /**
  * 偏好設定頁面：網頁顯示方面的個人設定，存在這個瀏覽器（localStorage），不影響後端。
- * 包含卡片動畫（翻面與換卡）；後端的工具與模型設定在「Tool Settings」。
+ * 包含外觀主題與卡片動畫（翻面與換卡）；後端的工具與模型設定在「Tool Settings」。
  *
  * Preferences: per-browser display settings (localStorage). Backend tool
  * and model settings live on the Tool Settings page.
@@ -9,6 +9,7 @@
 import { useState } from 'react'
 import { Check, RotateCcw } from 'lucide-react'
 import { FaceTransition } from '../components/FaceTransition'
+import { ThemeSwitch } from '../components/shared/ThemeSwitch'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
 import { useFaceSettings } from '../hooks/useFaceSettings'
@@ -34,8 +35,30 @@ export default function Preferences() {
         <h2 className="text-3xl font-bold tracking-tight">偏好設定</h2>
         <p className="text-muted-foreground mt-2">網頁顯示方面的設定，只存在這個瀏覽器。</p>
       </div>
+      <AppearanceSettings />
       <CardAnimationSettings />
     </div>
+  )
+}
+
+/**
+ * 外觀主題：跟著系統、亮色、暗色（頂端列只有亮、暗，選過就不再跟系統，要回去在這裡）。
+ * The appearance theme, including "follow the system", which the header switch lacks.
+ * @returns 設定區塊 JSX。Section JSX.
+ */
+function AppearanceSettings() {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg">外觀</CardTitle>
+        <CardDescription>
+          網站的亮色或暗色主題；選「跟著系統」時依系統的深淺色外觀自動切換。Anki 的卡面本來就是暗色，兩種主題都一樣。
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ThemeSwitch variant="full" />
+      </CardContent>
+    </Card>
   )
 }
 

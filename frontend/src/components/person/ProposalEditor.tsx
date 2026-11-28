@@ -10,6 +10,7 @@ import { CheckCircle2 } from 'lucide-react'
 import type { FillProposal } from '../../types/api'
 import { FOLLOWUP_TYPES, historyItemKeys, keyLabel } from '../../lib/personFill'
 import { cn } from '../../lib/utils'
+import { FIELD_FOCUS } from '../../lib/interactionStyles'
 import { Input } from '../ui/input'
 import { TEXTAREA_CLASS } from '../create/formParts'
 
@@ -26,7 +27,7 @@ function Labeled({ label, children }: { label: string; children: ReactNode }) {
 /** 觸控時 16px 字（iOS 才不會放大整頁）。Inputs get 16px text on touch. */
 const FIELD_CLASS = 'h-9 pointer-coarse:h-10 pointer-coarse:text-base'
 const SELECT_CLASS =
-  'h-9 w-full rounded-md border border-input bg-background px-2 text-sm pointer-coarse:h-10 pointer-coarse:text-base'
+  'h-9 w-full rounded-md border border-input bg-background px-2 text-sm pointer-coarse:h-10 pointer-coarse:text-base ' + FIELD_FOCUS
 const AREA_CLASS = cn(TEXTAREA_CLASS, 'min-h-16 pointer-coarse:text-base')
 
 /** {@link ProposalEditor} 的 props。Props of {@link ProposalEditor}. */

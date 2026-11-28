@@ -22,6 +22,7 @@ import {
   type TrilingualDraftState,
 } from '../../lib/trilingualDraft'
 import { cn } from '../../lib/utils'
+import { FIELD_ERROR, FIELD_FOCUS } from '../../lib/interactionStyles'
 import type { TrilingualCreateParams } from '../../types/api'
 import { CollapsibleSection, TEXTAREA_CLASS } from './formParts'
 import { ParentCardSelect } from './ParentCardSelect'
@@ -112,7 +113,8 @@ export function TrilingualDraftPreview({
           aria-describedby={`${id}-title-hint`}
           className={cn(
             'h-9 w-full rounded-md border border-input bg-background px-3 text-sm',
-            titleProblem(title) !== null && 'border-destructive',
+            FIELD_FOCUS,
+            titleProblem(title) !== null && FIELD_ERROR,
           )}
         />
         <p id={`${id}-title-hint`} className={cn('text-xs', titleProblem(title) ? 'text-destructive' : 'text-muted-foreground')}>
@@ -128,7 +130,7 @@ export function TrilingualDraftPreview({
           value={prompt}
           disabled={disabled}
           onChange={(e) => onPromptChange(e.target.value)}
-          className={cn(TEXTAREA_CLASS, !prompt.trim() && 'border-destructive')}
+          className={cn(TEXTAREA_CLASS, !prompt.trim() && FIELD_ERROR)}
         />
       </div>
       <div className="space-y-1">

@@ -15,7 +15,11 @@ import { DEFAULT_THEME, loadTheme, type GraphTheme } from '@/features/graph-view
 import { GRAPH_THEME_KEY, LEGACY_STYLE_KEY, fallbackTheme, themeForLegacyStyle } from '../lib/graphTheme'
 import { readStored, removeStored, writeStored } from './useStoredState'
 
-/** 系統深色外觀的媒體查詢（和 Tailwind `dark:` 用的同一個）。The dark-appearance media query. */
+/**
+ * 作業系統深色外觀的媒體查詢。網站有自己的亮／暗主題（`lib/theme.ts`），`dark:` 已改看網站主題；圖主題沒選過時
+ * 目前仍跟著作業系統，改成跟著網站主題排在主題計畫書的 P4（D7）。
+ * The OS dark-appearance query; following the site theme instead is planned (theme plan D7).
+ */
 const DARK_QUERY = '(prefers-color-scheme: dark)'
 
 /** 訂閱系統外觀的變化。Subscribes to appearance changes. */

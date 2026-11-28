@@ -14,10 +14,11 @@ import type { ReactNode } from 'react'
 import { deckCrumbs } from '@/features/graph-views/engines/topic-tree'
 import { DEPTH_OPTIONS, type ScopeOption } from '../../lib/deckScope'
 import { cn } from '../../lib/utils'
+import { FIELD_FOCUS } from '../../lib/interactionStyles'
 
 /** 條件列選單的外觀（觸控時加高、16px 字，iOS 才不會放大整頁）。The select style. */
 export const SCOPE_SELECT_CLASS =
-  'h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-10 pointer-coarse:text-base'
+  'h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm pointer-coarse:h-10 pointer-coarse:text-base ' + FIELD_FOCUS
 
 /** {@link DeckScopeSelects} 的 props。Props of {@link DeckScopeSelects}. */
 export interface DeckScopeSelectsProps {
