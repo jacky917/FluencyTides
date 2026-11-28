@@ -73,6 +73,18 @@ const ROW_BUTTON = cn(
 )
 
 /**
+ * 新增牌組輸入框的焦點樣式：藍色邊框加一圈貼著框的 2px 淡藍光暈（沒有白色間隔），和新增按鈕同色系。
+ * 預設的焦點框是 2px 深色框加 2px 間隔、往外凸 4px，會被子牌組清單（`overflow-hidden`，展開動畫要用）
+ * 與相鄰的列擋到；光暈只凸出 2px，輸入列上下各留 4px 放得下。名稱有錯時邊框與光暈改成紅色。
+ * Focus style of the new-deck input: a blue border with a 2px light blue halo that
+ * fits inside the row, instead of the default 4px ring that the tree clips; red on error.
+ */
+const INPUT_FOCUS =
+  'focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-200 focus-visible:ring-offset-0'
+const INPUT_FOCUS_ERROR =
+  'border-destructive focus-visible:border-destructive focus-visible:ring-2 focus-visible:ring-red-200 focus-visible:ring-offset-0'
+
+/**
  * 新增牌組輸入列的展開與收起（`index.css` 的 `deck-input-in`／`deck-input-out`）：展開時長高到稍微超過
  * 一列再回彈，收起時縮回去；系統設定減少動態效果時不播。
  * The input row grows with a small overshoot when it opens and shrinks back when it closes.
@@ -500,8 +512,8 @@ function DeckNameInput({
 
   const label = parent === null ? '新的最上層牌組名稱' : `在「${parent}」底下的新牌組名稱`
   return (
-    // 前面留展開箭頭的空位，輸入框與這一層的牌組名稱對齊
-    <div className="flex py-0.5" style={{ marginLeft: depth * INDENT }}>
+    // 前面留展開箭頭的空位，輸入框與這一層的牌組名稱對齊；上下各留 4px，放得下焦點的 2px 光暈
+    <div className="flex py-1" style={{ marginLeft: depth * INDENT }}>
       <span className={CHEVRON_SLOT} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
@@ -516,7 +528,7 @@ function DeckNameInput({
             aria-describedby={error ? errorId : undefined}
             className={cn(
               'h-7 min-w-0 flex-1 px-2 py-1 text-sm pointer-coarse:h-10 pointer-coarse:text-base',
-              error && 'border-destructive',
+              error ? INPUT_FOCUS_ERROR : INPUT_FOCUS,
             )}
             onChange={(e) => {
               setValue(e.target.value)
