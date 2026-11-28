@@ -10,12 +10,13 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/colla
 import { Input } from '../ui/input'
 import { addQuickPick, addTags, categoryDeckNotice, type FormField, type RowsValue } from '../../lib/createForm'
 import { cn } from '../../lib/utils'
+import { FIELD_ERROR, FIELD_FOCUS } from '../../lib/interactionStyles'
 import type { CreateNoteResponse } from '../../types/api'
 import type { DeckStatus } from '../../hooks/useDeckStatus'
 
 /** 多行輸入框的樣式（與 Input 一致）。The textarea style, matching Input. */
 export const TEXTAREA_CLASS =
-  'flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2'
+  'flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ' + FIELD_FOCUS
 
 /**
  * 可折疊的區塊：標題列顯示名稱與目前的值（折起來也看得到選了什麼），點標題列展開或收合，高度有過渡動畫。
@@ -153,7 +154,7 @@ export function SchemaFieldInput({
         {field.required && <span className="ml-1 text-destructive">*</span>}
       </label>
       {field.options.length > 0 ? (
-        <select {...common} className={cn(TEXTAREA_CLASS, 'min-h-0 h-10 py-0', error && 'border-destructive')}>
+        <select {...common} className={cn(TEXTAREA_CLASS, 'min-h-0 h-10 py-0', error && FIELD_ERROR)}>
           {field.options.map((option) => (
             <option key={option} value={option}>
               {option}
@@ -164,10 +165,10 @@ export function SchemaFieldInput({
         <textarea
           {...common}
           placeholder={field.lines ? '一行一筆' : undefined}
-          className={cn(TEXTAREA_CLASS, error && 'border-destructive')}
+          className={cn(TEXTAREA_CLASS, error && FIELD_ERROR)}
         />
       ) : (
-        <Input {...common} list={listId} className={cn(error && 'border-destructive')} />
+        <Input {...common} list={listId} className={cn(error && FIELD_ERROR)} />
       )}
       {listId && (
         <datalist id={listId}>
@@ -283,7 +284,7 @@ export function RowsFieldInput({
                   aria-invalid={error ? true : undefined}
                   aria-describedby={describedBy}
                   disabled={disabled}
-                  className={cn(TEXTAREA_CLASS, 'min-h-[60px] flex-1', error && 'border-destructive')}
+                  className={cn(TEXTAREA_CLASS, 'min-h-[60px] flex-1', error && FIELD_ERROR)}
                   onChange={(e) => update(e.target.value)}
                 />
               ) : (
@@ -294,7 +295,7 @@ export function RowsFieldInput({
                   aria-invalid={error ? true : undefined}
                   aria-describedby={describedBy}
                   disabled={disabled}
-                  className={cn('flex-1', error && 'border-destructive')}
+                  className={cn('flex-1', error && FIELD_ERROR)}
                   onChange={(e) => update(e.target.value)}
                 />
               )}
@@ -421,7 +422,7 @@ export function TagsFieldInput({
           placeholder={quick.length > 0 ? '其他…' : '輸入後按 Enter'}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy}
-          className={cn('h-7 w-32 rounded-full px-2.5 text-xs', error && 'border-destructive')}
+          className={cn('h-7 w-32 rounded-full px-2.5 text-xs', error && FIELD_ERROR)}
           onChange={(e) => {
             const typed = e.target.value
             // 打出逗號、頓號時把前面的加入

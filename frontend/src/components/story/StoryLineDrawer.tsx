@@ -27,6 +27,7 @@ import { describeApiError } from '../../lib/apiError'
 import { bgmTooltip, bgmTrackTitle, bgmTracks, canPlayBgm } from '../../lib/storyBgm'
 import { cardPageUrl } from '../../lib/storyParams'
 import { cn } from '../../lib/utils'
+import { FIELD_FOCUS } from '../../lib/interactionStyles'
 import { describeVoiceFailure } from '../../lib/voicePlayer'
 import { pathTo, pathVariables, localizedTitle, type StoryGraph, type StoryNode } from '@/features/graph-views/engines/story-flowchart'
 import type { StoryCardAnnotation, StoryLine, StoryManifest } from '../../types/story'
@@ -310,12 +311,12 @@ export function StoryLineDrawer({
           ) : null}
           {canSave && (
             <>
-              <select className="h-7 rounded-md border bg-background px-1" value={slot} onChange={(e) => setSlot(e.target.value)}
+              <select className={cn("h-7 rounded-md border bg-background px-1", FIELD_FOCUS)} value={slot} onChange={(e) => setSlot(e.target.value)}
                 aria-label="存檔欄位">
                 {manifest.save_slots.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
               </select>
               {manifest.route_presets.length > 0 && (
-                <select className="h-7 rounded-md border bg-background px-1" value={preset} onChange={(e) => setPreset(e.target.value)}
+                <select className={cn("h-7 rounded-md border bg-background px-1", FIELD_FOCUS)} value={preset} onChange={(e) => setPreset(e.target.value)}
                   aria-label="路線旗標" title="疊上進入這條路線的好感旗標（之後的選項仍會影響路線）">
                   <option value="">不加路線旗標</option>
                   {manifest.route_presets.map((p) => <option key={p} value={p}>{tabTitles[p] ?? p} 路線旗標</option>)}

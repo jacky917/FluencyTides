@@ -24,6 +24,7 @@ import { useStoryGraph } from '../hooks/useStoryGraph'
 import { describeApiError } from '../lib/apiError'
 import { formatStoryParams, parseStoryParams, scrollStorageKey, shouldPushHistory, verbHits, type StoryParams } from '../lib/storyParams'
 import { cn } from '../lib/utils'
+import { FIELD_FOCUS } from '../lib/interactionStyles'
 
 const PAGE_HEIGHT = 'h-[calc(100dvh-3rem-2rem)] md:h-[calc(100dvh-3rem-3rem)]'
 const NODE_LANG = 'ja-JP'
@@ -163,7 +164,7 @@ export default function StoryGraph() {
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <h2 className="mr-2 text-xl font-bold tracking-tight">{m.titles['zh-Hant'] ?? m.titles['ja-JP'] ?? m.game_id}</h2>
         {cardTypes.length > 0 && (
-          <select className="h-8 rounded-md border bg-background px-2 text-sm" value={params.kind ?? ''} aria-label="卡片類型篩選"
+          <select className={cn("h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={params.kind ?? ''} aria-label="卡片類型篩選"
             onChange={(e) => update({ kind: e.target.value || null })}>
             <option value="">全部卡片</option>
             {cardTypes.map((t) => <option key={t.card_type} value={t.card_type}>{t.label}</option>)}
@@ -173,7 +174,7 @@ export default function StoryGraph() {
           <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); update({ verb: verbInput.trim() }) }}>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-muted-foreground" />
-              <input className="h-8 w-40 rounded-md border bg-background pl-7 pr-7 text-sm" list="story-verbs" placeholder="搜尋動詞（例：見る）"
+              <input className={cn("h-8 w-40 rounded-md border bg-background pl-7 pr-7 text-sm", FIELD_FOCUS)} list="story-verbs" placeholder="搜尋動詞（例：見る）"
                 value={verbInput} onChange={(e) => setVerbInput(e.target.value)} aria-label="搜尋動詞"
                 onBlur={() => verbInput.trim() !== params.verb && update({ verb: verbInput.trim() })} />
               {params.verb && (
@@ -208,7 +209,7 @@ export default function StoryGraph() {
             <AlertTriangle className="h-3.5 w-3.5" />主題 {themeId} 讀取失敗，暫用預設主題
           </span>
         )}
-        <select className="ml-auto h-8 rounded-md border bg-background px-2 text-sm" value={themeId} aria-label="主題"
+        <select className={cn("ml-auto h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={themeId} aria-label="主題"
           onChange={(e) => choose(e.target.value === m.default_theme ? null : e.target.value)}>
           {(themes.data ?? [{ id: themeId, label: themeId }]).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
         </select>

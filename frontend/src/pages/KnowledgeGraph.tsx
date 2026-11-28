@@ -13,6 +13,7 @@ import { GRAPH_LAYOUT } from '../lib/pageLayouts'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
 import { cn } from '../lib/utils'
+import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
 import { CardDetailModal } from '../components/CardDetailModal'
 import { TopicTreeGraph } from '@/features/graph-views/engines/topic-tree'
@@ -440,8 +441,10 @@ export default function KnowledgeGraph() {
                 setIsLinkMode(true)
               }
             }}
-            variant={isLinkMode ? "default" : "outline"}
-            className={isLinkMode ? "bg-primary text-primary-foreground animate-pulse" : ""}
+            variant="outline"
+            // 連線模式開著時是淡藍底（按下狀態），不再整顆變成實色加閃爍
+            aria-pressed={isLinkMode}
+            className={TINT_PRESSED_OUTLINE}
           >
             <LinkIcon className="mr-2 h-4 w-4" />
             {isLinkMode ? (linkSourceNode ? 'Select Target...' : 'Select Source...') : '🔗 建立連線'}
@@ -466,6 +469,7 @@ export default function KnowledgeGraph() {
           onClick={() => setIsSettingsOpen(!isSettingsOpen)}
           aria-expanded={isSettingsOpen}
           aria-label="主題與字級"
+          className={TINT_EXPANDED}
         >
           <Settings className="w-4 h-4" />
         </Button>
@@ -706,7 +710,7 @@ export default function KnowledgeGraph() {
               <div>
                 <label className="text-sm font-medium mb-1 block">選擇已知關聯</label>
                 <select
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className={cn("flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm", FIELD_FOCUS)}
                   value={selectedRelationType}
                   onChange={(e) => {
                     setSelectedRelationType(e.target.value)

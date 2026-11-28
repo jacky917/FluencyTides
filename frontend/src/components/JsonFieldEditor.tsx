@@ -8,6 +8,7 @@ import { inputValue, itemErrors, itemFields, itemSummary, newItem, type ItemFiel
 import type { JsonFieldSpec, JsonFieldState } from '../types/api'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
+import { FIELD_FOCUS } from '../lib/interactionStyles'
 
 /** {@link JsonFieldEditor} 的 props。Props of {@link JsonFieldEditor}. */
 interface JsonFieldEditorProps {
@@ -31,7 +32,7 @@ interface JsonFieldEditorProps {
 }
 
 const TEXTAREA_CLASS =
-  'flex min-h-[64px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 read-only:bg-muted/40'
+  'flex min-h-[64px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm read-only:bg-muted/40 ' + FIELD_FOCUS
 
 /** 所有物件項目都當成可編輯的 dict；不是物件的（壞資料）保留原樣但不能編輯。Items as editable records. */
 function asRecords(items: unknown[]): Record<string, unknown>[] {
@@ -245,7 +246,7 @@ function ItemInput({
       {field.kind === 'select' ? (
         <select
           id={id}
-          className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm disabled:bg-muted/40"
+          className={`flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm disabled:bg-muted/40 ${FIELD_FOCUS}`}
           value={text}
           disabled={readOnly}
           onChange={(e) => onChange(e.target.value)}

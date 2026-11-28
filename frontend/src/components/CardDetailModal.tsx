@@ -12,6 +12,7 @@ import { ConfirmDialog } from './shared/ConfirmDialog'
 import { MediaField } from './shared/MediaField'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
+import { FIELD_FOCUS } from '../lib/interactionStyles'
 
 /**
  * CardDetailModal 元件的 Props。
@@ -276,7 +277,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                     {isLongText ? (
                       <textarea
                         id={fieldId(key)}
-                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 read-only:bg-muted/40"
+                        className={`flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono read-only:bg-muted/40 ${FIELD_FOCUS}`}
                         value={value}
                         readOnly={readOnly}
                         onChange={(e) => setFields((prev) => ({ ...prev, [key]: e.target.value }))}

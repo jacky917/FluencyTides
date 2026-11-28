@@ -26,6 +26,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/button'
 import { Skeleton } from '../components/ui/skeleton'
 import { cn } from '../lib/utils'
+import { FIELD_FOCUS } from '../lib/interactionStyles'
 import { describeApiError, failureTitle, isBackendError } from '../lib/apiError'
 import {
   CAPABILITY_AUDIO_EVAL,
@@ -49,7 +50,7 @@ import type { CapabilityRoute, CapabilityState, ProviderOption, RouteUpdate } fr
 const QUERY_KEY = ['capability-routes']
 
 const SELECT_CLASS =
-  'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
+  'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 ' + FIELD_FOCUS
 
 /** 寫入後顯示在該能力下的結果。The outcome shown under a capability after a write. */
 interface Notice {
