@@ -1,53 +1,81 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
-import { Skeleton } from '../components/ui/skeleton'
+import { Button } from '../components/ui/button'
+import { CardCountsSection } from '../components/dashboard/CardCountsSection'
+import { PendingSection } from '../components/dashboard/PendingSection'
+import { ReviewTrendSection } from '../components/dashboard/ReviewTrendSection'
+import { SystemSection } from '../components/dashboard/SystemSection'
+import { TodaySection } from '../components/dashboard/TodaySection'
+import { describeApiError } from '../lib/apiError'
+import { clockTime } from '../lib/dashboard'
+import { cn } from '../lib/utils'
+
+/** 儀表板的 query key。The dashboard's query key. */
+const DASHBOARD_KEY = ['dashboard'] as const
+/** 和後端快取一樣長：這段時間內不重抓。Matches the backend cache. */
+const STALE_MS = 60_000
 
 /**
- * 儀表板頁面：顯示後端 API 連線健康狀態。
- * Dashboard page: displays backend API connection health status.
+ * 儀表板（總覽）：今日、複習趨勢、卡片數量、待處理、系統狀態
+ * （`docs/wip/dashboard_stats_FEAT_2026-11-28.md`）。每個區塊各自顯示讀不到的原因，其他照常。
+ * The dashboard: each section shows its own failure while the rest stay visible.
  * @returns 儀表板頁面 JSX。Dashboard page JSX.
  */
 export default function Dashboard() {
-  const { data: health, isLoading, isError } = useQuery({
-    queryKey: ['health'],
-    queryFn: FluencyTidesAPI.checkHealth,
+  const queryClient = useQueryClient()
+  const { data, isError, error } = useQuery({
+    queryKey: DASHBOARD_KEY,
+    queryFn: () => FluencyTidesAPI.getDashboard(),
+    staleTime: STALE_MS,
+    refetchOnWindowFocus: true,
     retry: 1,
   })
+  const refresh = useMutation({
+    mutationFn: () => FluencyTidesAPI.getDashboard(true),
+    onSuccess: (fresh) => queryClient.setQueryData(DASHBOARD_KEY, fresh),
+    onError: (err) => toast.error('重新整理失敗', { description: describeApiError(err).message }),
+  })
+  const retry = () => refresh.mutate()
+  const backendError = isError && !data ? describeApiError(error).message : null
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-3xl font-bold tracking-tight">Dashboard</h2>
-        <p className="text-muted-foreground mt-2">
-          Overview of your FluencyTides system status.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-3xl font-bold tracking-tight">總覽</h2>
+          <p className="mt-2 text-muted-foreground">今天的複習、卡片數量與系統狀態。數字點下去會到卡片頁列出那些卡。</p>
+        </div>
+        <div className="flex items-center gap-3">
+          {data && (
+            <span className="text-xs text-muted-foreground" title="後端最多快取 60 秒">
+              更新於 {clockTime(data.generated_at)}
+            </span>
+          )}
+          <Button variant="outline" size="sm" onClick={retry} disabled={refresh.isPending}>
+            <RefreshCw className={cn('mr-2 h-4 w-4', refresh.isPending && 'animate-spin')} aria-hidden />
+            重新整理
+          </Button>
+        </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle>System Health</CardTitle>
-            <CardDescription>Backend API Connection</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {isLoading ? (
-              <Skeleton className="h-8 w-24" />
-            ) : isError ? (
-              <div className="flex items-center gap-2 text-destructive">
-                <div className="w-3 h-3 rounded-full bg-destructive animate-pulse" />
-                <span className="font-semibold uppercase">Offline</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 text-green-500">
-                <div className="w-3 h-3 rounded-full bg-green-500" />
-                <span className="font-semibold uppercase tracking-wider">{health?.status || 'OK'}</span>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      {backendError ? (
+        <div role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">
+          讀不到儀表板：{backendError}
+        </div>
+      ) : null}
 
-        {/* More cards can be added here for stats */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {!backendError && (
+          <>
+            <TodaySection section={data?.today} onRetry={retry} retrying={refresh.isPending} />
+            <ReviewTrendSection section={data?.reviews} onRetry={retry} retrying={refresh.isPending} />
+            <CardCountsSection section={data?.counts} onRetry={retry} retrying={refresh.isPending} />
+            <PendingSection pending={data?.pending} />
+          </>
+        )}
+        <SystemSection system={data?.system} generatedAt={data?.generated_at} backendError={backendError} />
       </div>
     </div>
   )

@@ -108,6 +108,23 @@
   --color-focus-ring: var(--focus-ring);
   --color-danger-ring: var(--danger-ring);
 
+  /* 狀態色（主題計畫書 D5 的名稱；儀表板計畫書 D8 先加上 success、warning） */
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-success-border: var(--success-border);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-border: var(--warning-border);
+
+  /* 儀表板的圖表色（儀表板計畫書 D8、D9） */
+  --color-chart-bar: var(--chart-bar);
+  --color-chart-bar-today: var(--chart-bar-today);
+  --color-state-new: var(--state-new);
+  --color-state-learn: var(--state-learn);
+  --color-state-young: var(--state-young);
+  --color-state-mature: var(--state-mature);
+  --color-state-suspended: var(--state-suspended);
+
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
@@ -163,6 +180,27 @@
     --focus-ring: #bfdbfe;
     --danger-ring: #fecaca;
 
+    /* 狀態色：底、文字與圖示、框。Status colours: background, text and icon, border. */
+    --success: #f0fdf4;
+    --success-foreground: #006300;
+    --success-border: #bbf7d0;
+    --warning: #fffbeb;
+    --warning-foreground: #b45309;
+    --warning-border: #fcd34d;
+
+    /*
+     * 圖表色（dataviz 預設色盤，已用驗證腳本對白底與暗色底檢查）：複習長條是單一數列（藍），今天還在進行中，
+     * 用同色系較淡的一階；卡片狀態依類別色盤的固定順序（藍、橘、青、紫、黃），旁邊一定有名稱與數字。
+     * Chart colours from the validated default palette; the state colours always sit beside names and numbers.
+     */
+    --chart-bar: #2a78d6;
+    --chart-bar-today: #86b6ef;
+    --state-new: #2a78d6;
+    --state-learn: #eb6834;
+    --state-young: #1baf7a;
+    --state-mature: #6250d6;
+    --state-suspended: #eda100;
+
     color-scheme: light;
   }
 
@@ -207,6 +245,21 @@
     --focus: #60a5fa;
     --focus-ring: rgb(59 130 246 / 0.35);
     --danger-ring: rgb(239 68 68 / 0.35);
+
+    --success: rgb(12 163 12 / 0.14);
+    --success-foreground: #4ade80;
+    --success-border: rgb(12 163 12 / 0.4);
+    --warning: rgb(250 178 25 / 0.14);
+    --warning-foreground: #fab219;
+    --warning-border: rgb(250 178 25 / 0.4);
+
+    --chart-bar: #3987e5;
+    --chart-bar-today: #184f95;
+    --state-new: #3987e5;
+    --state-learn: #d95926;
+    --state-young: #199e70;
+    --state-mature: #9085e9;
+    --state-suspended: #c98500;
 
     color-scheme: dark;
   }

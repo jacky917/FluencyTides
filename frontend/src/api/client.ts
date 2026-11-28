@@ -37,6 +37,7 @@ import type {
   RouteDeleteResponse,
   RouteUpdate,
   RelationSyncResponse,
+  DashboardResponse,
 } from '../types/api';
 import { readErrorBody } from '../lib/apiError';
 import { encodeRouteKey } from '../lib/capabilityRoutes';
@@ -542,6 +543,19 @@ export const FluencyTidesAPI = {
    */
   putGlobalSwitch: (globalKey: string, enabled: boolean): Promise<CapabilityRoute> =>
     apiClient.put(`/capability-routes/${encodeRouteKey(globalKey)}/switch`, { enabled }),
+
+  // ======================================================================
+  // Dashboard
+  // ======================================================================
+
+  /**
+   * 讀取儀表板（後端快取 60 秒；有區塊失敗時不快取）。
+   * Reads the dashboard; the backend caches it for 60 seconds.
+   * @param refresh - true 時略過快取重新查 Anki。true bypasses the cache.
+   * @returns 儀表板。The dashboard.
+   */
+  getDashboard: (refresh = false): Promise<DashboardResponse> =>
+    apiClient.get('/dashboard', { params: refresh ? { refresh: true } : undefined }),
 
   // ======================================================================
   // Health
