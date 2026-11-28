@@ -3,6 +3,8 @@ import { Routes, Route, Link, Navigate, useLocation } from 'react-router-dom'
 import { LayoutDashboard, Network, Bot, Layers, SlidersHorizontal, GitBranch } from 'lucide-react'
 import { Toaster } from './components/ui/sonner'
 import { DraftWatcher } from './components/shared/DraftWatcher'
+import { ThemeSwitch } from './components/shared/ThemeSwitch'
+import { useApplyTheme } from './hooks/useTheme'
 import { PersonFillDialog } from './components/person/PersonFillDialog'
 import {
   Sidebar,
@@ -86,6 +88,7 @@ function AppSidebar() {
  * @returns 應用程式版面 JSX。Application layout JSX.
  */
 function App() {
+  useApplyTheme()
   return (
     <SidebarProvider>
       <AppSidebar />
@@ -93,6 +96,8 @@ function App() {
         <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur">
           <SidebarTrigger title="展開／收起選單（Ctrl+B）" />
           <span className="font-bold md:hidden">FluencyTides</span>
+          {/* 每一頁都看得到的主題切換；要回到跟著系統在偏好設定頁 */}
+          <ThemeSwitch variant="header" className="ml-auto" />
         </header>
         <div className="flex-1 p-4 md:p-6">
           <Routes>

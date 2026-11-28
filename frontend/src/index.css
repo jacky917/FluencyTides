@@ -2,6 +2,14 @@
 @import "tw-animate-css";
 
 /*
+ * 主題（theme_toggle_light_blue 計畫書 D1）：`<html data-theme="light|dark">`，主題就是下面 `:root` 與
+ * `html[data-theme='dark']` 兩組變數。`dark:` 改看網站主題、不看系統外觀（預設的 `prefers-color-scheme`
+ * 會在網站選亮色時套上深色樣式）。元件盡量不寫 `dark:`，顏色差異放在主題變數裡。
+ * Themes live on `html[data-theme]`; the `dark:` variant follows the site theme, not the OS.
+ */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+/*
  * 新加入的列從高度 0 展開（卡片頁的欄位條件，`animate-expand-in`）。展開期間裁掉超出的部分，結束後恢復，
  * 輸入框的焦點框不會被裁到；最大高度取一列條件在窄欄（欄位名與輸入框分兩行）也放得下的值。
  * A newly added row expands from zero height; overflow is clipped only while it animates.
@@ -92,6 +100,14 @@
   --color-sidebar-foreground: hsl(var(--sidebar-foreground));
   --color-sidebar-border: hsl(var(--sidebar-border));
 
+  /* 淡藍色系與焦點（計畫書 D5）：用途命名，兩個主題各給一組值 */
+  --color-tint: var(--tint);
+  --color-tint-foreground: var(--tint-foreground);
+  --color-tint-border: var(--tint-border);
+  --color-focus: var(--focus);
+  --color-focus-ring: var(--focus-ring);
+  --color-danger-ring: var(--danger-ring);
+
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
@@ -125,16 +141,33 @@
 
     --border: 214.3 31.8% 91.4%;
     --input: 214.3 31.8% 91.4%;
-    --ring: 222.2 84% 4.9%;
+    /* shadcn 元件的焦點框，和 --focus 同色（blue-500） */
+    --ring: 217.2 91.2% 59.8%;
 
     --radius: 0.5rem;
 
     --sidebar: 0 0% 100%;
     --sidebar-foreground: 222.2 84% 4.9%;
     --sidebar-border: 214.3 31.8% 91.4%;
+
+    /*
+     * 淡藍色系（計畫書 D5）：滑過、按下／開著、淺色選取、說明提示用 --tint 底配 --tint-foreground；
+     * 選取與提示的框用 --tint-border。輸入框聚焦是 --focus 邊框加 2px 的 --focus-ring 光暈（不加間隔，
+     * 緊湊的清單裡不會被裁到）；名稱有錯時光暈改成 --danger-ring。
+     * The light blue family for hover, pressed, light selection and hints; focus border and halo.
+     */
+    --tint: #eff6ff;
+    --tint-foreground: #2563eb;
+    --tint-border: #bfdbfe;
+    --focus: #3b82f6;
+    --focus-ring: #bfdbfe;
+    --danger-ring: #fecaca;
+
+    color-scheme: light;
   }
 
-  .dark {
+  /* 暗色主題：只換值，名稱與上面一致 / The dark theme: same names, different values */
+  html[data-theme='dark'] {
     --background: 222.2 84% 4.9%;
     --foreground: 210 40% 98%;
 
@@ -156,17 +189,43 @@
     --accent: 217.2 32.6% 17.5%;
     --accent-foreground: 210 40% 98%;
 
-    --destructive: 0 62.8% 30.6%;
+    /* shadcn 預設的暗紅（30% 亮度）當文字在深底上看不清，錯誤訊息用得到，調亮 */
+    --destructive: 0 72.2% 50.6%;
     --destructive-foreground: 210 40% 98%;
 
     --border: 217.2 32.6% 17.5%;
     --input: 217.2 32.6% 17.5%;
-    --ring: 212.7 26.8% 83.9%;
+    --ring: 213.1 93.9% 67.8%;
 
     --sidebar: 222.2 84% 4.9%;
     --sidebar-foreground: 210 40% 98%;
     --sidebar-border: 217.2 32.6% 17.5%;
+
+    --tint: rgb(59 130 246 / 0.16);
+    --tint-foreground: #93c5fd;
+    --tint-border: rgb(96 165 250 / 0.4);
+    --focus: #60a5fa;
+    --focus-ring: rgb(59 130 246 / 0.35);
+    --danger-ring: rgb(239 68 68 / 0.35);
+
+    color-scheme: dark;
   }
+}
+
+/*
+ * 換主題的降級過渡（沒有 View Transitions 的瀏覽器）：`src/lib/theme.ts` 的 transitionTheme 暫時加上
+ * `theme-transition`，顏色 300ms 過渡；改這裡的時間要一起改那邊的 THEME_TRANSITION_HOLD_MS。
+ * The fallback theme switch transition; keep in step with THEME_TRANSITION_HOLD_MS.
+ */
+html.theme-transition,
+html.theme-transition *,
+html.theme-transition *::before,
+html.theme-transition *::after {
+  transition:
+    background-color 300ms ease,
+    color 300ms ease,
+    border-color 300ms ease,
+    box-shadow 300ms ease !important;
 }
 
 @layer base {
