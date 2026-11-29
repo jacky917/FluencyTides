@@ -369,7 +369,7 @@ export function withTypeScope(query: string, scope: string | null): string {
 
 /** 只算部分卡片類型時的卡片數量。The card counts limited to some card types. */
 export interface ScopedCounts extends Omit<DashboardCounts, 'by_type' | 'by_deck'> {
-  /** 類型範圍的搜尋語句；全部類型都算時為 null。The type scope, or null when every type counts. */
+  /** 類型範圍的搜尋語句；全部類型都算或都不算時為 null。The type scope; null when every type or none counts. */
   scope: string | null
   /** 有算進去的類型數與全部類型數。How many types count, out of all. */
   included: number
@@ -378,9 +378,9 @@ export interface ScopedCounts extends Omit<DashboardCounts, 'by_type' | 'by_deck
 
 /**
  * 只算沒被排除的卡片類型時的數量：把這些類型的數量加起來，每個搜尋語句加上類型範圍。沒有排除任何類型
- * （或排除的類型已經不存在）時原樣回傳整個收藏的數量；全部都被排除時也當作全部都算。
+ * （或排除的類型已經不存在）時原樣回傳整個收藏的數量；全部都被排除時數量都是 0、`included` 為 0。
  * The counts for the card types not hidden: their rows added up, every search limited to them. Returns the
- * collection's counts unchanged when nothing (that still exists) is hidden, or when everything is.
+ * collection's counts unchanged when nothing (that still exists) is hidden; all zeros when everything is.
  * @param counts - 後端的卡片數量。The counts.
  * @param hidden - 不算的類型識別鍵。The hidden type keys.
  * @returns 只算這些類型的數量。The scoped counts.
@@ -388,11 +388,11 @@ export interface ScopedCounts extends Omit<DashboardCounts, 'by_type' | 'by_deck
 export function scopeCounts(counts: DashboardCounts, hidden: ReadonlySet<string>): ScopedCounts {
   const rows = counts.by_type.filter((row) => !hidden.has(typeKey(row)))
   const total = counts.by_type.length
-  if (rows.length === 0 || rows.length === total) {
+  if (rows.length === total) {
     const { notes, cards, states, added_7, added_30 } = counts
     return { notes, cards, states, added_7, added_30, scope: null, included: total, total }
   }
-  const scope = `(${rows.map((row) => row.notes.query).join(' OR ')})`
+  const scope = rows.length > 0 ? `(${rows.map((row) => row.notes.query).join(' OR ')})` : null
   const sum = (pick: (row: DashboardTypeRow) => number) => rows.reduce((acc, row) => acc + pick(row), 0)
   const scoped = (count: number, query: string): DashboardCount => ({ count, query: withTypeScope(query, scope) })
   const cards = sum((row) => row.cards)
