@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { Button } from '../components/ui/button'
 import { InfoPopover } from '../components/shared/InfoPopover'
+import { CardBreakdownSection } from '../components/dashboard/CardBreakdownSection'
 import { CardCountsSection } from '../components/dashboard/CardCountsSection'
 import { PendingSection } from '../components/dashboard/PendingSection'
 import { ReviewTrendSection } from '../components/dashboard/ReviewTrendSection'
@@ -175,6 +176,7 @@ export default function Dashboard() {
           </>
         )}
         <SystemSection system={data?.system} generatedAt={data?.generated_at} backendError={backendError} />
+        {!backendError && <CardBreakdownSection section={data?.counts} onRetry={reload} retrying={busy} />}
       </div>
     </div>
   )

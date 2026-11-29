@@ -1,15 +1,26 @@
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { cardsLink, stateSegments } from '../../lib/dashboard'
+import { Eye, EyeOff } from 'lucide-react'
+import {
+  cardsLink,
+  readHiddenTypes,
+  scopeCounts,
+  stateSegments,
+  TABLE_LINK,
+  typeKey,
+  writeHiddenTypes,
+  type ScopedCounts,
+} from '../../lib/dashboard'
+import { TINT_PRESSED_OUTLINE } from '../../lib/interactionStyles'
 import { cn } from '../../lib/utils'
-import type { DashboardCounts, DashboardSection } from '../../types/api'
+import type { DashboardCounts, DashboardSection, DashboardTypeRow } from '../../types/api'
 import { SectionCard, SectionErrorNotice, SectionSkeleton, StatTile } from './parts'
 
-/** 表格裡可點的數字或名稱。A link inside the tables. */
-const TABLE_LINK = 'underline-offset-4 hover:text-tint-foreground hover:underline'
-
 /**
- * 卡片數量：總數、新增、狀態分布，以及依卡片類型、依頂層牌組的數量。
- * Card counts: totals, recent additions, the state breakdown, and counts per card type and per deck.
+ * 卡片數量：總數、新增與狀態分布；上方的卡片類型可以點眼睛切換算不算進來（記在這個瀏覽器）。
+ * 依類型、依牌組的表格在頁面最下方的 `CardBreakdownSection`。
+ * Card counts: totals, recent additions, and the state breakdown, limited to the card types whose eye is
+ * on (remembered in this browser). The per-type and per-deck tables are in `CardBreakdownSection`.
  * @param props.section - 後端的數量區塊；讀取中為 undefined。The section, or undefined while loading.
  * @param props.onRetry - 重新整理儀表板。Refreshes the dashboard.
  * @param props.retrying - 是否正在重新整理。Whether a refresh is running.
@@ -24,53 +35,120 @@ export function CardCountsSection({
   onRetry: () => void
   retrying: boolean
 }) {
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set(readHiddenTypes()))
+  const data = section?.ok ? section.data : null
+  const scoped = useMemo(() => (data ? scopeCounts(data, hidden) : null), [data, hidden])
+
+  const toggle = (key: string) => {
+    const next = new Set(hidden)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    setHidden(next)
+    writeHiddenTypes([...next])
+  }
+
+  const description = scoped?.scope
+    ? `只算 ${scoped.included}／${scoped.total} 種卡片類型（全部牌組）`
+    : '整個收藏（全部牌組）'
+
   return (
-    <SectionCard title="卡片數量" description="整個收藏（全部牌組）" className="lg:col-span-2">
+    <SectionCard title="卡片數量" description={description} className="lg:col-span-2">
       {!section ? (
-        <SectionSkeleton height="h-[24rem]" />
+        <SectionSkeleton height="h-[29.5rem] sm:h-[20rem] lg:h-[15.5rem]" />
       ) : !section.ok ? (
         <SectionErrorNotice error={section.error} onRetry={onRetry} retrying={retrying} />
       ) : (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatTile label="筆記" value={section.data.notes} title="收藏中的筆記數" />
-            <StatTile
-              label="卡片"
-              value={section.data.cards}
-              to={cardsLink({})}
-              title="收藏中的卡片數；一則筆記可能產生多張卡"
-            />
-            <StatTile
-              label="最近 7 天新增"
-              value={section.data.added_7.count}
-              unit="張卡"
-              to={cardsLink({ query: section.data.added_7.query })}
-            />
-            <StatTile
-              label="最近 30 天新增"
-              value={section.data.added_30.count}
-              unit="張卡"
-              to={cardsLink({ query: section.data.added_30.query })}
-            />
+        scoped && (
+          <div className="space-y-6">
+            <TypeToggles rows={section.data.by_type} hidden={hidden} onToggle={toggle} />
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <StatTile label="筆記" value={scoped.notes} title="筆記數" />
+              <StatTile
+                label="卡片"
+                value={scoped.cards}
+                to={cardsLink({ query: scoped.scope ?? undefined })}
+                title="卡片數；一則筆記可能產生多張卡"
+              />
+              <StatTile
+                label="最近 7 天新增"
+                value={scoped.added_7.count}
+                unit="張卡"
+                to={cardsLink({ query: scoped.added_7.query })}
+              />
+              <StatTile
+                label="最近 30 天新增"
+                value={scoped.added_30.count}
+                unit="張卡"
+                to={cardsLink({ query: scoped.added_30.query })}
+              />
+            </div>
+            <StateBreakdown counts={scoped} />
           </div>
-          <StateBreakdown counts={section.data} />
-          <div className="grid gap-6 md:grid-cols-2">
-            <TypeTable counts={section.data} />
-            <DeckTable counts={section.data} />
-          </div>
-        </div>
+        )
       )}
     </SectionCard>
   )
 }
 
 /**
+ * 卡片類型的開關：眼睛睜著表示算進來。只剩一種算進來時那一顆不能關（全部關掉沒有意義）。
+ * One toggle per card type; an open eye means it counts. The last counted type cannot be turned off.
+ * @param props.rows - 卡片類型。The card types.
+ * @param props.hidden - 不算的類型識別鍵。The hidden type keys.
+ * @param props.onToggle - 切換一種類型。Toggles one type.
+ * @returns 開關列 JSX。Toggle row JSX.
+ */
+function TypeToggles({
+  rows,
+  hidden,
+  onToggle,
+}: {
+  rows: DashboardTypeRow[]
+  hidden: ReadonlySet<string>
+  onToggle: (key: string) => void
+}) {
+  if (rows.length < 2) return null
+  const counted = rows.filter((row) => !hidden.has(typeKey(row))).length
+  return (
+    <div className="flex flex-wrap gap-2" role="group" aria-label="要統計的卡片類型">
+      {rows.map((row) => {
+        const key = typeKey(row)
+        const on = !hidden.has(key) || counted === 0
+        const last = on && counted <= 1
+        const Icon = on ? Eye : EyeOff
+        return (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={on}
+            disabled={last}
+            onClick={() => onToggle(key)}
+            title={last ? '至少要統計一種卡片類型' : on ? `不統計${row.title}` : `統計${row.title}`}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
+              'disabled:cursor-not-allowed',
+              TINT_PRESSED_OUTLINE,
+              !on && 'text-muted-foreground',
+            )}
+          >
+            <Icon className="h-4 w-4 shrink-0" aria-hidden />
+            {row.title}
+            <span className="text-xs tabular-nums text-muted-foreground">{row.cards.toLocaleString('zh-TW')}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
  * 卡片狀態的分布：一條堆疊橫條，下面是每一段的名稱、數量與比例（顏色不單獨傳達意思）。
  * The state breakdown: one stacked bar, with every segment named and counted below it.
- * @param props.counts - 卡片數量。The counts.
+ * @param props.counts - 卡片數量（可能只算部分類型）。The counts, possibly scoped.
  * @returns 分布 JSX。Breakdown JSX.
  */
-function StateBreakdown({ counts }: { counts: DashboardCounts }) {
+function StateBreakdown({ counts }: { counts: ScopedCounts }) {
   const segments = stateSegments(counts.states, counts.cards)
   const visible = segments.filter((segment) => segment.count > 0)
   return (
@@ -110,80 +188,6 @@ function StateBreakdown({ counts }: { counts: DashboardCounts }) {
           </li>
         )}
       </ul>
-    </div>
-  )
-}
-
-/**
- * 依卡片類型的筆記數。
- * Notes per card type.
- * @param props.counts - 卡片數量。The counts.
- * @returns 表格 JSX。Table JSX.
- */
-function TypeTable({ counts }: { counts: DashboardCounts }) {
-  return (
-    <div className="min-w-0">
-      <h4 className="mb-2 text-sm font-medium">依卡片類型</h4>
-      <table className="w-full text-sm">
-        <thead className="text-xs text-muted-foreground">
-          <tr className="border-b">
-            <th scope="col" className="py-1.5 text-left font-normal">類型</th>
-            <th scope="col" className="whitespace-nowrap py-1.5 text-right font-normal">筆記</th>
-          </tr>
-        </thead>
-        <tbody>
-          {counts.by_type.map((row) => (
-            <tr key={row.handler ?? '(other)'} className="border-b last:border-b-0">
-              <td className={cn('py-1.5 pr-2', !row.handler && 'text-muted-foreground')}>{row.title}</td>
-              <td className="py-1.5 text-right tabular-nums">
-                <Link to={cardsLink({ query: row.notes.query })} className={TABLE_LINK}>
-                  {row.notes.count.toLocaleString('zh-TW')}
-                </Link>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-/**
- * 依頂層牌組的卡片數與今天到期數。
- * Cards and today's due count per top-level deck.
- * @param props.counts - 卡片數量。The counts.
- * @returns 表格 JSX。Table JSX.
- */
-function DeckTable({ counts }: { counts: DashboardCounts }) {
-  return (
-    <div className="min-w-0">
-      <h4 className="mb-2 text-sm font-medium">依頂層牌組</h4>
-      <table className="w-full text-sm">
-        <thead className="text-xs text-muted-foreground">
-          <tr className="border-b">
-            <th scope="col" className="py-1.5 text-left font-normal">牌組</th>
-            <th scope="col" className="whitespace-nowrap py-1.5 text-right font-normal">卡片</th>
-            <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-normal" title="依每日上限">
-              今天到期
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {counts.by_deck.map((row) => (
-            <tr key={row.name} className="border-b last:border-b-0">
-              <td className="w-full max-w-0 truncate py-1.5 pr-2" title={row.name}>
-                <Link to={cardsLink({ deck: row.name })} className={TABLE_LINK}>
-                  {row.name}
-                </Link>
-              </td>
-              <td className="py-1.5 text-right tabular-nums">{row.cards.toLocaleString('zh-TW')}</td>
-              <td className={cn('py-1.5 pl-3 text-right tabular-nums', row.due === 0 && 'text-muted-foreground')}>
-                {row.due.toLocaleString('zh-TW')}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   )
 }

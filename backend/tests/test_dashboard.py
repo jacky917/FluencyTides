@@ -165,6 +165,10 @@ def _populate(anki: FakeAnki) -> None:
         'deck:"Default"': [1],
         'deck:"日本語"': [2, 3, 4, 5, 6, 7],
         'deck:"English"': [8, 9, 10],
+        # 各卡片類型的卡片，加起來剛好是整個收藏。Each card type's cards; together they are the whole collection.
+        scoped(r'(note:"Expression\_Master\_Dark")'): [1, 2, 3, 4, 7, 8],
+        scoped(r'(note:"Speaking\_Coach\_Dark")'): [5, 6],
+        scoped(r'(note:"Basic")'): [9, 10],
     })
     anki.note_ids.update({
         "deck:*": [101, 102, 103, 104, 105, 106],
@@ -268,6 +272,21 @@ def test_counts_by_type_groups_note_types_by_handler_and_others_last(client):
         (None, "其他", 1),  # Basic 不屬於任何 handler；沒有筆記類型的 handler 不列
     ]
     assert rows[0]["notes"]["query"] == '(note:"Expression\\_Master\\_Dark")'
+
+
+def test_counts_by_type_splits_every_card_count(client):
+    """每個類型的卡片、狀態與新增數是它的卡片和整個收藏各項計數的交集，各類型加起來等於整個收藏。"""
+    counts = client.get("/api/v1/dashboard").json()["counts"]["data"]
+    rows = counts["by_type"]
+
+    assert [(row["cards"], row["states"], row["added_7"], row["added_30"]) for row in rows] == [
+        (6, {"new": 2, "learn": 1, "young": 1, "mature": 2, "suspended": 0}, 2, 4),
+        (2, {"new": 0, "learn": 0, "young": 2, "mature": 0, "suspended": 0}, 0, 0),
+        (2, {"new": 0, "learn": 0, "young": 0, "mature": 1, "suspended": 1}, 0, 0),
+    ]
+    assert sum(row["cards"] for row in rows) == counts["cards"]
+    for key in ("new", "learn", "young", "mature", "suspended"):
+        assert sum(row["states"][key] for row in rows) == counts["states"][key]["count"]
 
 
 def test_counts_by_deck_lists_top_level_decks_with_due(client):

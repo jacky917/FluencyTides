@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { DashboardCardStates, DashboardResponse, DashboardSyncFailureKind } from '../types/api'
+import type {
+  DashboardCardStates,
+  DashboardCounts,
+  DashboardResponse,
+  DashboardSyncFailureKind,
+  DashboardTypeRow,
+} from '../types/api'
 import {
   BAR_GAP,
   MIN_BAR_HEIGHT,
@@ -12,8 +18,10 @@ import {
   syncLine,
   monthDay,
   relativeTime,
+  scopeCounts,
   shortSha,
   stateSegments,
+  withTypeScope,
   topRoundedBarPath,
 } from './dashboard'
 import { isDashboardEntry, parseBrowseParams, searchToRemember } from './cardBrowse'
@@ -109,6 +117,80 @@ describe('stateSegments', () => {
 
   it('gives zero shares for an empty collection', () => {
     expect(stateSegments(states, 0).every((s) => s.share === 0)).toBe(true)
+  })
+})
+
+describe('scopeCounts', () => {
+  const row = (
+    handler: string | null,
+    query: string,
+    cards: number,
+    states: [number, number, number, number, number],
+  ): DashboardTypeRow => ({
+    handler,
+    title: handler ?? '其他',
+    notes: { count: cards - 1, query },
+    cards,
+    states: { new: states[0], learn: states[1], young: states[2], mature: states[3], suspended: states[4] },
+    added_7: states[0],
+    added_30: states[0] + 1,
+  })
+  const counts: DashboardCounts = {
+    notes: 17,
+    cards: 20,
+    states: {
+      new: { count: 6, query: 'is:new' },
+      learn: { count: 2, query: 'is:learn' },
+      young: { count: 4, query: 'is:young' },
+      mature: { count: 7, query: 'is:mature' },
+      suspended: { count: 1, query: 'is:suspended' },
+      other: 0,
+    },
+    added_7: { count: 6, query: 'added:7' },
+    added_30: { count: 9, query: 'added:30' },
+    by_type: [
+      row('expression', '(note:"A")', 10, [4, 1, 2, 3, 0]),
+      row('speaking', '(note:"B")', 6, [2, 0, 2, 2, 0]),
+      row(null, '(note:"C" OR note:"D")', 4, [0, 1, 0, 2, 1]),
+    ],
+    by_deck: [],
+  }
+
+  it('returns the whole collection when nothing is hidden', () => {
+    const scoped = scopeCounts(counts, new Set())
+    expect(scoped).toMatchObject({ notes: 17, cards: 20, scope: null, included: 3, total: 3 })
+    expect(scoped.states.new.query).toBe('is:new')
+  })
+
+  it('ignores hidden keys of types that no longer exist', () => {
+    expect(scopeCounts(counts, new Set(['gone'])).scope).toBeNull()
+  })
+
+  it('treats hiding every type as hiding none', () => {
+    expect(scopeCounts(counts, new Set(['expression', 'speaking', '(other)'])).cards).toBe(20)
+  })
+
+  it('adds up the counted types and limits every search to them', () => {
+    const scoped = scopeCounts(counts, new Set(['speaking']))
+    expect(scoped).toMatchObject({ notes: 12, cards: 14, included: 2, total: 3 })
+    expect(scoped.scope).toBe('((note:"A") OR (note:"C" OR note:"D"))')
+    expect(scoped.states.new).toEqual({ count: 4, query: '(is:new) ((note:"A") OR (note:"C" OR note:"D"))' })
+    expect(scoped.states.mature.count).toBe(5)
+    expect(scoped.states.other).toBe(0)
+    expect(scoped.added_7).toEqual({ count: 4, query: '(added:7) ((note:"A") OR (note:"C" OR note:"D"))' })
+    expect(scoped.added_30.count).toBe(6)
+  })
+
+  it('hides the "other" row by its key', () => {
+    expect(scopeCounts(counts, new Set(['(other)'])).cards).toBe(16)
+  })
+})
+
+describe('withTypeScope', () => {
+  it('leaves a search alone without a scope and uses the scope alone for an empty search', () => {
+    expect(withTypeScope('is:new', null)).toBe('is:new')
+    expect(withTypeScope('', '(note:"A")')).toBe('(note:"A")')
+    expect(withTypeScope('is:new', '(note:"A")')).toBe('(is:new) (note:"A")')
   })
 })
 

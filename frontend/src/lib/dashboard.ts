@@ -9,9 +9,11 @@ import type {
   DashboardCallStatus,
   DashboardCardStates,
   DashboardCount,
+  DashboardCounts,
   DashboardResponse,
   DashboardReviewDay,
   DashboardSyncStatus,
+  DashboardTypeRow,
   DraftStatus,
 } from '../types/api'
 import { DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE } from './cardBrowse'
@@ -305,6 +307,113 @@ export function stateSegments(states: DashboardCardStates, total: number): State
     const { count, query } = states[meta.key]
     return { ...meta, count, query, share: total > 0 ? count / total : 0 }
   })
+}
+
+/** 儀表板清單與表格裡可點的文字（滑過加底線）。A link inside the dashboard's lists and tables. */
+export const TABLE_LINK = 'underline-offset-4 hover:text-tint-foreground hover:underline'
+
+/** 「其他」類型（沒有 handler）的識別鍵。The key of the "other" card type, which has no handler. */
+export const OTHER_TYPE_KEY = '(other)'
+
+/**
+ * 卡片類型的識別鍵：handler 名稱，「其他」用 `OTHER_TYPE_KEY`。
+ * A card type's key: its handler name, or `OTHER_TYPE_KEY`.
+ * @param row - 卡片類型那一列。The type row.
+ * @returns 識別鍵。The key.
+ */
+export function typeKey(row: DashboardTypeRow): string {
+  return row.handler ?? OTHER_TYPE_KEY
+}
+
+/** 卡片數量區塊不算的卡片類型存在 localStorage 的鍵。localStorage key of the hidden card types. */
+export const HIDDEN_TYPES_KEY = 'dashboard_hidden_types'
+
+/**
+ * 讀出卡片數量區塊不算的卡片類型；讀不到或格式不對時當作全部都算。
+ * Reads the hidden card types; anything unreadable means none are hidden.
+ * @returns 類型識別鍵。The type keys.
+ */
+export function readHiddenTypes(): string[] {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(HIDDEN_TYPES_KEY) ?? '[]')
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 記下卡片數量區塊不算的卡片類型（存不了時略過，只影響下次打開時是否還記得）。
+ * Stores the hidden card types, ignoring failures.
+ * @param keys - 類型識別鍵。The type keys.
+ */
+export function writeHiddenTypes(keys: readonly string[]): void {
+  try {
+    window.localStorage.setItem(HIDDEN_TYPES_KEY, JSON.stringify(keys))
+  } catch {
+    // 只影響下次打開時是否還記得
+  }
+}
+
+/**
+ * 在搜尋語句後面加上類型範圍；沒有範圍時原樣回傳。
+ * Adds the type scope to a search; unchanged without one.
+ * @param query - 搜尋語句，可為空字串。The search, possibly empty.
+ * @param scope - 類型範圍的搜尋語句，或 null。The scope, or null.
+ * @returns 搜尋語句。The search.
+ */
+export function withTypeScope(query: string, scope: string | null): string {
+  if (!scope) return query
+  return query ? `(${query}) ${scope}` : scope
+}
+
+/** 只算部分卡片類型時的卡片數量。The card counts limited to some card types. */
+export interface ScopedCounts extends Omit<DashboardCounts, 'by_type' | 'by_deck'> {
+  /** 類型範圍的搜尋語句；全部類型都算時為 null。The type scope, or null when every type counts. */
+  scope: string | null
+  /** 有算進去的類型數與全部類型數。How many types count, out of all. */
+  included: number
+  total: number
+}
+
+/**
+ * 只算沒被排除的卡片類型時的數量：把這些類型的數量加起來，每個搜尋語句加上類型範圍。沒有排除任何類型
+ * （或排除的類型已經不存在）時原樣回傳整個收藏的數量；全部都被排除時也當作全部都算。
+ * The counts for the card types not hidden: their rows added up, every search limited to them. Returns the
+ * collection's counts unchanged when nothing (that still exists) is hidden, or when everything is.
+ * @param counts - 後端的卡片數量。The counts.
+ * @param hidden - 不算的類型識別鍵。The hidden type keys.
+ * @returns 只算這些類型的數量。The scoped counts.
+ */
+export function scopeCounts(counts: DashboardCounts, hidden: ReadonlySet<string>): ScopedCounts {
+  const rows = counts.by_type.filter((row) => !hidden.has(typeKey(row)))
+  const total = counts.by_type.length
+  if (rows.length === 0 || rows.length === total) {
+    const { notes, cards, states, added_7, added_30 } = counts
+    return { notes, cards, states, added_7, added_30, scope: null, included: total, total }
+  }
+  const scope = `(${rows.map((row) => row.notes.query).join(' OR ')})`
+  const sum = (pick: (row: DashboardTypeRow) => number) => rows.reduce((acc, row) => acc + pick(row), 0)
+  const scoped = (count: number, query: string): DashboardCount => ({ count, query: withTypeScope(query, scope) })
+  const cards = sum((row) => row.cards)
+  const states = {
+    new: scoped(sum((row) => row.states.new), counts.states.new.query),
+    learn: scoped(sum((row) => row.states.learn), counts.states.learn.query),
+    young: scoped(sum((row) => row.states.young), counts.states.young.query),
+    mature: scoped(sum((row) => row.states.mature), counts.states.mature.query),
+    suspended: scoped(sum((row) => row.states.suspended), counts.states.suspended.query),
+  }
+  const stateTotal = Object.values(states).reduce((acc, item) => acc + item.count, 0)
+  return {
+    notes: sum((row) => row.notes.count),
+    cards,
+    states: { ...states, other: Math.max(0, cards - stateTotal) },
+    added_7: scoped(sum((row) => row.added_7), counts.added_7.query),
+    added_30: scoped(sum((row) => row.added_30), counts.added_30.query),
+    scope,
+    included: rows.length,
+    total,
+  }
 }
 
 /** 長條圖的一根。One bar of the review chart. */
