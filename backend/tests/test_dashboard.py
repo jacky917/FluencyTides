@@ -1,4 +1,4 @@
-"""儀表板 API 與服務的測試（計畫書 docs/wip/dashboard_stats_FEAT_2026-11-28.md）。
+"""儀表板 API 與服務的測試（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
 
 Tests for ``GET /api/v1/dashboard`` and ``dashboard_service`` against a fake
 AnkiConnect: every section's numbers, the disjoint state searches, sections

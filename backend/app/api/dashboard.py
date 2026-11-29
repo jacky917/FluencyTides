@@ -1,6 +1,6 @@
 """Web dashboard API.
 
-網頁儀表板 API（計畫書 docs/wip/dashboard_stats_FEAT_2026-11-28.md）。
+網頁儀表板 API（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
 
 - ``GET /api/v1/dashboard``: today's reviews, card counts, the review trend, system status, and pending items in
   one response; each section reports its own failure, so the status code is 200 even when Anki is down

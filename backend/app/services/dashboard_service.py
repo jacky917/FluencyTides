@@ -1,6 +1,6 @@
 """The web dashboard: card counts, today's reviews, the review trend, and system status.
 
-網頁儀表板：卡片數量、今日複習、複習趨勢與系統狀態（計畫書 docs/wip/dashboard_stats_FEAT_2026-11-28.md）。
+網頁儀表板：卡片數量、今日複習、複習趨勢與系統狀態（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
 
 Every section is read in parallel. The three Anki sections and the leech count each have their own timeout,
 and a failure only marks that section as failed; the system status and the creation draft catch every error

@@ -1,6 +1,6 @@
 """Response models for the web dashboard.
 
-網頁儀表板的回應模型（計畫書 docs/wip/dashboard_stats_FEAT_2026-11-28.md）。
+網頁儀表板的回應模型（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
 
 The dashboard is one response made of independent sections; each one either carries its data or says why it
 could not be read, so Anki being down still leaves the other sections visible (plan D1).

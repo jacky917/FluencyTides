@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { DashboardCardStates } from '../types/api'
+import type { DashboardCardStates, DashboardResponse } from '../types/api'
 import {
   BAR_GAP,
   MIN_BAR_HEIGHT,
   barLayout,
   cardsLink,
   clockTime,
+  failedParts,
   monthDay,
   relativeTime,
   shortSha,
@@ -148,5 +149,52 @@ describe('topRoundedBarPath', () => {
 
   it('draws nothing for a zero-height bar', () => {
     expect(topRoundedBarPath({ x: 0, y: 100, width: 10, height: 0 })).toBe('')
+  })
+})
+
+describe('failedParts', () => {
+  const ok = <T,>(data: T) => ({ ok: true as const, data, error: null })
+  const down = { ok: false as const, data: null, error: { code: 'ANKI_UNREACHABLE' as const, message: 'down' } }
+  const healthy = (): DashboardResponse => ({
+    generated_at: '2026-11-29T09:00:00+09:00',
+    today: ok({} as never),
+    counts: ok({} as never),
+    reviews: ok({} as never),
+    system: {
+      git_sha: 'abc',
+      anki: { reachable: true, version: 6, latency_ms: 100, error: null },
+      last_sync: { at: '2026-11-29T08:00:00+09:00', ok: true, error: null },
+      database: { reachable: true, error: null },
+      models: [],
+      models_db_ok: true,
+      models_error: null,
+    },
+    pending: { draft: null, draft_error: null, leeches: ok({ count: 0, query: 'tag:leech' }) },
+  })
+
+  it('is empty when everything answered, including before the first sync', () => {
+    expect(failedParts(healthy())).toEqual([])
+    expect(failedParts({ ...healthy(), system: { ...healthy().system, last_sync: null } })).toEqual([])
+  })
+
+  it('lists every failed part in page order', () => {
+    const data = healthy()
+    const broken: DashboardResponse = {
+      ...data,
+      today: down,
+      counts: down,
+      reviews: down,
+      pending: { ...data.pending, draft_error: 'x', leeches: down },
+      system: {
+        ...data.system,
+        anki: { reachable: false, version: null, latency_ms: null, error: 'down' },
+        last_sync: { at: data.generated_at, ok: false, error: 'x' },
+        database: { reachable: false, error: 'x' },
+        models_error: 'x',
+      },
+    }
+    expect(failedParts(broken)).toEqual([
+      '今日', '複習趨勢', '卡片數量', '頑固卡', '建卡草稿', 'AnkiConnect', 'AnkiWeb 同步', '語料資料庫', '模型設定',
+    ])
   })
 })

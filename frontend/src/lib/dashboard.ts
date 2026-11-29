@@ -1,11 +1,17 @@
 /**
  * 儀表板的純函式：跳到卡片頁的網址、時間與版本的顯示、卡片狀態分段、長條圖的幾何
- * （`docs/wip/dashboard_stats_FEAT_2026-11-28.md`）。
+ * （`docs/archive/dashboard_stats_FEAT_2026-11-28.md`）。
  * Pure helpers for the dashboard: card page links, time and version display,
  * the state breakdown, and the bar chart geometry.
  */
 
-import type { DashboardCardStates, DashboardCount, DashboardReviewDay, DraftStatus } from '../types/api'
+import type {
+  DashboardCardStates,
+  DashboardCount,
+  DashboardResponse,
+  DashboardReviewDay,
+  DraftStatus,
+} from '../types/api'
 import { DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE } from './cardBrowse'
 
 /**
@@ -75,6 +81,28 @@ export function monthDay(day: string): string {
   const [, month, date] = day.split('-')
   if (!month || !date) return day
   return `${Number(month)}/${Number(date)}`
+}
+
+/**
+ * 後端讀得到時，裡面哪些部分出了問題（頁首的黃燈用）；空串列表示全部正常。
+ * 和後端決定能不能快取的條件相同（`DashboardResponse.cacheable`），另外加上草稿讀不到與最後一次同步失敗。
+ * The parts that failed although the backend answered, for the header's amber light; empty when all is well.
+ * @param data - 儀表板。The dashboard.
+ * @returns 出問題的部分，依畫面上的順序。The failed parts, in page order.
+ */
+export function failedParts(data: DashboardResponse): string[] {
+  const checks: [boolean, string][] = [
+    [!data.today.ok, '今日'],
+    [!data.reviews.ok, '複習趨勢'],
+    [!data.counts.ok, '卡片數量'],
+    [!data.pending.leeches.ok, '頑固卡'],
+    [data.pending.draft_error !== null, '建卡草稿'],
+    [!data.system.anki.reachable, 'AnkiConnect'],
+    [data.system.last_sync !== null && !data.system.last_sync.ok, 'AnkiWeb 同步'],
+    [!data.system.database.reachable, '語料資料庫'],
+    [data.system.models_error !== null, '模型設定'],
+  ]
+  return checks.filter(([failed]) => failed).map(([, name]) => name)
 }
 
 /** 建卡草稿的狀態名稱。Display names of the draft statuses. */
