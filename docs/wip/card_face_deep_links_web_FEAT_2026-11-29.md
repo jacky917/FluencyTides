@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-11-29 |
 | **性質** | 後端：把 TG 流程裡的卡片操作抽成共用能力並開放網頁 API；前端：可重用的操作元件；最後在卡面 iframe 攔下 TG 深連結，改由網頁處理 |
-| **狀態** | 📝 設計定案（2026-11-29，§11 全部照建議，使用者確認），待實作 P1 |
+| **狀態** | 🚧 P1 完成（2026-11-29，分支 `claude/card-face-deep-links-p1-dc2335`，未合併）；待 P2。實作紀錄見 §12 |
 | **範圍** | 後端：具名動作 API、口說卡的刪除與加音檔、人脈卡的標籤開關與 AI 話題、筆記詳情的指紋與開關狀態；TG 對應的流程改呼叫同一份能力。前端：API、編輯視窗定位、人脈卡項目／欄位選單、加音檔、AI 話題對話框；卡面橋接腳本與深連結路由 |
 | **不做** | `rec`（錄音評分）：明確不做網頁版，照舊開 TG。`ttsaudio`（AI 語音）：未來和 TG 一起做，這次照舊開 TG。Anki 卡面模板不改 |
 | **實作順序** | 先補齊所有能力（P1 後端、P2 前端），能力都能從一般入口使用、驗過之後，才做攔截（P3） |
@@ -243,8 +243,8 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 
 ## 10. 驗收
 
-- [ ] P1：新 API 的測試（成功、參數錯誤 422、筆記不歸這個 handler、動作不開放、媒體檔在失敗時不寫入）
-- [ ] P1：TG 的刪除錄音、加音檔、遮名字開關、欄位隱藏、AI 話題，行為和改之前一樣
+- [x] P1：新 API 的測試（成功、參數錯誤 422、筆記不歸這個 handler、動作不開放、媒體檔在失敗時不寫入）
+- [ ] P1：TG 的刪除錄音、加音檔、遮名字開關、欄位隱藏、AI 話題，行為和改之前一樣（既有測試全過，改寫的 TG 測試改成經過真的 NoteService；還沒在 TG 上實際點過，見 §12 的行為差異）
 - [ ] P2：每個前端能力從一般入口完成一次
 - [ ] P3：卡面上每種網頁處理的動作各點一次，結果正確，沒有開 TG
 - [ ] P3：`rec`、`ttsaudio` 點了照舊開 TG，沒有提示
@@ -261,3 +261,50 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 | Q4 | 加音檔對話框只收上傳檔案，還是也能直接用麥克風錄（TG 可以傳語音訊息） | 只收上傳檔案；網頁的麥克風留給發音評分 |
 | Q5 | 深連結的共用測試案例放哪裡（D7） | 根目錄 `shared/deep_link_cases.json`，前後端的 CI 都看它 |
 | Q6 | 口說卡的 `delete_recording` 要不要由 `delete_entry` 完全取代 | 取代，呼叫端一併改掉，不留兩個做同一件事的動作 |
+
+## 12. 實作紀錄
+
+### P1 後端能力（2026-11-29，分支 `claude/card-face-deep-links-p1-dc2335`）
+
+**做了什麼**
+
+| # | 內容 | 位置 |
+|---|---|---|
+| B1 | `POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}`，body 是動作參數，回 `NoteActionResponse`（`GenericNoteDetail` 加 `sync_warning`） | `api/handlers.py`、`NoteService.run_note_action` |
+| B1 | handler 宣告 `ACTION_PARAMS`（每個動作一個 `ActionParams` 子類別）與 `ACTION_MEDIA`（哪些參數可以填網頁上傳檔名）；registry 檢查每個動作都有模型、媒體參數在模型裡 | `task_handlers/base.py`、`registry.py` |
+| B2 | 口說卡 `delete_entry`（對話卡：`Recordings`、`References`、`Prompt_Audios`；三語卡：`Prompt_Audios`、`Recordings_XX`、`References_XX`），取代 `delete_recording`；規則在 `speaking_actions.locate_entry` | `task_handlers/shared/speaking_actions.py` |
+| B3 | `add_audio` 的參數模型（兩種口說卡各自檢查欄位與位置）；`GET /api/v1/avatars`、`GET /api/v1/avatars/{filename}`；`avatar_service`（內建頭像清單、存進 Anki、TG 自訂照片存檔） | `api/avatars.py`、`services/avatar_service.py` |
+| B4 | `CardToggle` 宣告、筆記詳情的 `toggles`、基底的 `set_toggle` 動作；人脈卡宣告 `text_unmasked`（`AI內文不遮名字`）與 `hidden`（`人脈卡隱藏::<欄位>`，只有 `HIDEABLE_TEXT_FIELDS`） | `capabilities.py`、`base.py`、`person_profile_handler.py` |
+| B5 | `person_profile_topics.prepare`（讀卡片、決定遮不遮名字）與 `TopicsRequest.suggest`；`POST /api/v1/handlers/person_profile/notes/{note_id}/topics`，回 `LLMPersonTopicsResult`；LLM 錯誤照原本的例外種類回 422／500／502 | `services/person_profile_topics.py`、`api/handlers.py` |
+| B6 | `JsonFieldState.fingerprints`（和 `items` 一一對應） | `note_service.json_field_state` |
+
+外語糾錯卡的 `add_audio` 也補了參數模型（`Answer_Audios`、`Phrase_Audios`），因為 registry 要求每個動作都有模型。
+
+**TG 改成呼叫同一份能力**
+
+- 刪除連結（`commands._handle_delete_entry`）：先以 `NoteService.check_action` 確認這張卡能刪這一欄、序號格式對，再用 `locate_entry` 找出那一筆（刪完要顯示），最後 `run_action("delete_entry")`。
+- 加音檔：`callbacks._execute_final_update` 不再自己存頭像，改由 `add_audio` 動作呼叫 `avatar_service.store_avatar`；頭像清單與 TG 自訂照片存檔改用 `avatar_service`。
+- 遮名字（`_set_text_mask`）、卡面隱藏（`_set_field_hidden`）：改呼叫 `run_action("set_toggle")`。
+- AI 話題（`_send_topics`）：改用 `topics_service.prepare` 與 `request.suggest`。
+
+**和改之前不同的地方（都是格式不對或卡片過時的邊緣情況）**
+
+- `add_audio` 加到不存在的參考回答（`References` 空的或序號超出範圍）：以前默默什麼都沒寫、TG 照樣回「已上傳」；現在回「那一筆不在了」（409），TG 顯示寫回失敗。
+- `add_audio` 的欄位不認得：以前把清單原樣寫回；現在參數錯誤。外語糾錯卡的欄位限定為 `Answer_Audios`、`Phrase_Audios`。
+- TG 刪除連結的序號不是數字也不是 `last`、或欄位不是這種卡能刪的（例如對話卡的 `Recordings_JA`）：以前分別回「這筆資料已不存在」「已經沒有資料」；現在都回「這個刪除連結不支援，請回 Anki 重新點」。模板產生的連結不會有這兩種情況。
+- 說話者名稱最長 200 字。
+- 頭像目錄改成以模組位置算出的絕對路徑（`app/assets/avatars`），不再依賴工作目錄。
+- 網頁上傳的自訂頭像只經暫存區存進 Anki，不像 TG 的照片那樣加進頭像清單。
+- 人脈卡切換開關不更新 `Updated_At`（和 TG 原本一樣，只加減標籤）。
+
+**驗證**
+
+```powershell
+cd backend
+python -m ruff check app scripts tests
+python -m pytest tests -q
+```
+
+- 後端 2804 項測試通過（原本 2747 項；新增 `tests/test_note_actions_api.py` 42 項；TG 刪除連結另補 6 項、registry 的動作宣告檢查 9 項）。
+- 改寫的 TG 測試（刪除連結、遮名字、卡面隱藏）改成經過真的 `NoteService` 與 handler，檢查最後加減的標籤、寫回的 JSON 與同步。
+- 沒有連真的 Anki，也沒有呼叫 LLM（話題的測試把 `suggest` 換掉）。
