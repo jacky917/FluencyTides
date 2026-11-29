@@ -279,21 +279,27 @@ describe('system lines', () => {
   const at = '2026-11-29T08:57:00+09:00'
   const failedSync = (kind: DashboardSyncFailureKind) => ({ at, ok: false as const, kind, error: '原因' })
 
-  it('colours the sync line; a past sync never makes it red', () => {
+  it('colours the sync line, keeps long explanations behind "!", and is never red for a past sync', () => {
     expect(syncLine(null, now)).toMatchObject({ tone: 'idle', status: '這次啟動後還沒同步' })
     expect(syncLine({ at, ok: true, kind: 'ok', error: null }, now)).toEqual({
       tone: 'ok',
       status: '3 分鐘前成功',
       detail: null,
     })
-    expect(syncLine(failedSync('full_sync'), now)).toEqual({ tone: 'warn', status: '需要手動同步', detail: '原因' })
+    expect(syncLine(failedSync('full_sync'), now)).toEqual({
+      tone: 'warn',
+      status: '需要手動同步',
+      detail: null,
+      explain: '原因',
+    })
     expect(syncLine(failedSync('not_logged_in'), now).tone).toBe('warn')
     expect(syncLine(failedSync('unreachable'), now)).toMatchObject({ tone: 'warn', status: '3 分鐘前Anki 連不上' })
     expect(syncLine(failedSync('timeout'), now)).toMatchObject({ tone: 'warn', status: '3 分鐘前Anki 沒有回應' })
     expect(syncLine(failedSync('failed'), now)).toEqual({
       tone: 'warn',
       status: '3 分鐘前失敗',
-      detail: '原因（請到電腦版 Anki 手動同步一次確認）',
+      detail: null,
+      explain: '原因（請到電腦版 Anki 手動同步一次確認）',
     })
   })
 
@@ -310,11 +316,12 @@ describe('system lines', () => {
     expect(callLine({ ...base, last_success_at: at }, now).status).toBe('3 分鐘前成功')
     expect(
       callLine({ ...base, last_failure_at: at, last_error: '認證過期', last_failure_source: '(x) m', failing: true }, now),
-    ).toEqual({ tone: 'warn', status: '3 分鐘前失敗', detail: '認證過期', title: '失敗的是 (x) m' })
+    ).toEqual({ tone: 'warn', status: '3 分鐘前失敗', detail: null, explain: '認證過期', title: '失敗的是 (x) m' })
     expect(callLine({ ...base, failing: true, problem: '套件未安裝' }, now)).toEqual({
       tone: 'warn',
       status: '設定有問題',
-      detail: '套件未安裝',
+      detail: null,
+      explain: '套件未安裝',
     })
   })
 })

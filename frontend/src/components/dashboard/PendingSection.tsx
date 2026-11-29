@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { FilePenLine, Flame } from 'lucide-react'
+import { InfoPopover } from '../shared/InfoPopover'
 import { cardsLink, DRAFT_STATUS_LABELS } from '../../lib/dashboard'
 import { createFormPath, readRememberedSearch } from '../../lib/cardBrowse'
 import { TINT_HOVER } from '../../lib/interactionStyles'
@@ -46,7 +47,14 @@ export function PendingSection({ pending }: { pending: DashboardPending | undefi
             </Link>
           </li>
         )}
-        {draftError && <li className="text-sm text-muted-foreground">讀不到建卡草稿：{draftError}</li>}
+        {draftError && (
+          <li className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            讀不到建卡草稿
+            <InfoPopover label="讀不到建卡草稿的原因" tone="warn">
+              {draftError}
+            </InfoPopover>
+          </li>
+        )}
         {leechCount && leechCount.count > 0 && (
           <li>
             <Link to={cardsLink({ query: leechCount.query })} className={ROW} title="Anki 標了 leech 的卡：答錯太多次">
@@ -57,7 +65,14 @@ export function PendingSection({ pending }: { pending: DashboardPending | undefi
             </Link>
           </li>
         )}
-        {!leeches.ok && <li className="text-sm text-muted-foreground">讀不到頑固卡：{leeches.error.message}</li>}
+        {!leeches.ok && (
+          <li className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            讀不到頑固卡
+            <InfoPopover label="讀不到頑固卡的原因" tone="warn">
+              {leeches.error.message}
+            </InfoPopover>
+          </li>
+        )}
         {empty && <li className="py-2 text-sm text-muted-foreground">沒有待處理的事</li>}
       </ul>
     </SectionCard>

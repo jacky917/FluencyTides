@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { Button } from '../components/ui/button'
+import { InfoPopover } from '../components/shared/InfoPopover'
 import { CardCountsSection } from '../components/dashboard/CardCountsSection'
 import { PendingSection } from '../components/dashboard/PendingSection'
 import { ReviewTrendSection } from '../components/dashboard/ReviewTrendSection'
@@ -142,8 +143,11 @@ export default function Dashboard() {
       </div>
 
       {backendError ? (
-        <div role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">
-          讀不到儀表板：{backendError.message}
+        <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/40 p-4 text-sm text-destructive">
+          讀不到儀表板
+          <InfoPopover label="讀不到儀表板的原因" tone="error">
+            {backendError.message}
+          </InfoPopover>
         </div>
       ) : null}
 

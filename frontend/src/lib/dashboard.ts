@@ -200,6 +200,8 @@ export interface StatusLineContent {
   detail: string | null
   /** 滑過狀態時的說明，例如失敗的模型。The tooltip, for example the model that failed. */
   title?: string
+  /** 太長、收在「!」裡的說明（錯誤訊息、處理建議）。The long explanation behind "!". */
+  explain?: string
 }
 
 /**
@@ -215,15 +217,20 @@ export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLin
   if (sync.ok) return { tone: 'ok', status: `${when}成功`, detail: null }
   switch (sync.kind) {
     case 'full_sync':
-      return { tone: 'warn', status: '需要手動同步', detail: sync.error }
+      return { tone: 'warn', status: '需要手動同步', detail: null, explain: sync.error }
     case 'not_logged_in':
-      return { tone: 'warn', status: '未登入 AnkiWeb', detail: sync.error }
+      return { tone: 'warn', status: '未登入 AnkiWeb', detail: null, explain: sync.error }
     case 'unreachable':
-      return { tone: 'warn', status: `${when}Anki 連不上`, detail: sync.error }
+      return { tone: 'warn', status: `${when}Anki 連不上`, detail: null, explain: sync.error }
     case 'timeout':
-      return { tone: 'warn', status: `${when}Anki 沒有回應`, detail: sync.error }
+      return { tone: 'warn', status: `${when}Anki 沒有回應`, detail: null, explain: sync.error }
     default:
-      return { tone: 'warn', status: `${when}失敗`, detail: `${sync.error}（請到電腦版 Anki 手動同步一次確認）` }
+      return {
+        tone: 'warn',
+        status: `${when}失敗`,
+        detail: null,
+        explain: `${sync.error}（請到電腦版 Anki 手動同步一次確認）`,
+      }
   }
 }
 
@@ -235,12 +242,13 @@ export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLin
  * @returns 這一列的內容。The line.
  */
 export function callLine(call: DashboardCallStatus, now: Date): StatusLineContent {
-  if (call.problem) return { tone: 'warn', status: '設定有問題', detail: call.problem }
+  if (call.problem) return { tone: 'warn', status: '設定有問題', detail: null, explain: call.problem }
   if (call.failing && call.last_failure_at) {
     return {
       tone: 'warn',
       status: `${relativeTime(call.last_failure_at, now)}失敗`,
-      detail: call.last_error,
+      detail: null,
+      explain: call.last_error ?? undefined,
       title: call.last_failure_source ? `失敗的是 ${call.last_failure_source}` : undefined,
     }
   }

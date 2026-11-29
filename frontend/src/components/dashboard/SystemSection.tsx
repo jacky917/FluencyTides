@@ -1,3 +1,4 @@
+import { InfoPopover } from '../shared/InfoPopover'
 import { callLine, shortSha, syncLine, type StatusLineContent } from '../../lib/dashboard'
 import type { DashboardSystem } from '../../types/api'
 import { SectionCard, SectionSkeleton, StatusLine } from './parts'
@@ -43,7 +44,7 @@ export function SystemSection({
             name="後端"
             tone="error"
             status={backendError.status ? `回應錯誤（HTTP ${backendError.status}）` : '連不上'}
-            detail={backendError.message}
+            explain={backendError.message}
           />
         </ul>
       </SectionCard>
@@ -63,7 +64,7 @@ export function SystemSection({
   const now = new Date(generatedAt)
   const ankiLine: StatusLineContent = anki.reachable
     ? { tone: 'ok', status: '連得到', detail: `v${anki.version}，往返 ${anki.latency_ms} ms` }
-    : { ...(ANKI_FAILURES[anki.kind] ?? ANKI_UNKNOWN_FAILURE), detail: anki.error }
+    : { ...(ANKI_FAILURES[anki.kind] ?? ANKI_UNKNOWN_FAILURE), detail: null, explain: anki.error }
   const sync = syncLine(system.last_sync, now)
   const text = callLine(system.text_llm, now)
   const speech = callLine(system.speech_eval, now)
@@ -77,12 +78,17 @@ export function SystemSection({
           name="語料資料庫"
           tone={database.reachable ? 'ok' : 'warn'}
           status={database.reachable ? '連得到' : '連不上'}
-          detail={database.error}
+          explain={database.error ?? undefined}
         />
         <StatusLine name="文字 LLM" to="/tools" {...text} />
         <StatusLine name="語音評分" to="/tools" {...speech} />
         {system.llm_settings_error && (
-          <li className="py-2 text-xs text-muted-foreground">讀不到模型設定，無法檢查：{system.llm_settings_error}</li>
+          <li className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+            讀不到模型設定，無法檢查
+            <InfoPopover label="讀不到模型設定的原因" tone="warn">
+              {system.llm_settings_error}
+            </InfoPopover>
+          </li>
         )}
       </ul>
     </SectionCard>
