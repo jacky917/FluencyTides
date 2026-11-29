@@ -98,6 +98,9 @@ class HandlerInfo(BaseModel):
     json_field_specs: dict[str, "JsonFieldSpecOut"] = Field(
         default_factory=dict, description="能以表單編輯的 JSON 欄位：標題與每一筆的 JSON Schema"
     )
+    card_sections: dict[str, list[str]] = Field(
+        default_factory=dict, description="卡面各區塊的「+」（深連結 psec）對應的欄位，鍵是模板用的區塊代號"
+    )
     action_schemas: dict[str, dict[str, Any]] = Field(
         default_factory=dict,
         description=(

@@ -188,6 +188,7 @@ class NoteService:
                 "json_fields": list(handler.JSON_FIELDS),
                 "json_field_specs": json_field_specs(handler),
                 "action_schemas": web_action_schemas(handler),
+                "card_sections": {code: list(fields) for code, fields in handler.CARD_SECTIONS.items()},
                 "media_fields": dict(handler.MEDIA_FIELDS),
                 "search_fields": [
                     {"key": f.key, "title": f.title} for f in handler.search_fields()

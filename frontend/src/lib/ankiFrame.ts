@@ -33,6 +33,8 @@
  * nothing reaches an Anki running on the viewer's machine.
  */
 
+import { deepLinkStart } from './deepLinks'
+
 /**
  * 卡面文件的 CSP：不准發出連線與送出表單（卡面不需要；媒體經 postMessage）。
  * The card document's CSP: no connections, no form submissions.
@@ -98,6 +100,20 @@ export interface ScrollGestureMessage {
   nonce: string
   gesture: ScrollGesture
 }
+
+/**
+ * iframe → 網頁：使用者點了網頁處理的 TG 深連結（`docs/wip/card_face_deep_links_web_FEAT_2026-11-29.md` D1）。
+ * Frame → parent: the user clicked a Telegram deep link the web handles.
+ */
+export interface DeepLinkMessage {
+  type: 'anki-deep-link'
+  nonce: string
+  /** 連結的 `start` 參數。The link's `start` parameter. */
+  start: string
+}
+
+/** 深連結 `start` 參數的長度上限（TG 只收 64 字元，留餘裕）。Max `start` length. */
+export const MAX_DEEP_LINK_LENGTH = 256
 
 /** iframe → 網頁：模板呼叫了網頁版不支援的 AnkiConnect 動作。Frame → parent: an unsupported call. */
 export interface FrameNoticeMessage {
@@ -224,7 +240,7 @@ export function isBareMediaName(name: string): boolean {
 
 /**
  * 注入 iframe 的腳本（放在 `<head>` 最前面，比模板腳本先執行）。`__NONCE__` 由
- * {@link buildCardDocument} 換成這份文件的識別碼。
+ * {@link buildCardDocument} 換成這份文件的識別碼，`__DEEP_LINK_ACTIONS__` 換成網頁處理的深連結動作。
  *
  * - 攔下媒體 `src`（見模組說明），同一檔名只請求一次（失敗也會記住，重新打開卡面才重試）；
  *   超過 30 秒沒有回覆視為失敗。
@@ -238,6 +254,11 @@ export function isBareMediaName(name: string): boolean {
  *   播放鈕，以及游標是手指（`cursor: pointer`）的元素——模板的按鈕多半是設了 `onclick` 的
  *   `div`，只能從樣式判斷；選取文字時不算。等一下雙擊的時間才通知，雙擊選字不會翻面。
  * - 回報內容高度，並把 iframe 內的腳本錯誤轉給網頁顯示。
+ * - TG 深連結（D1）：在 `window` 的 capture 階段攔點擊，往上找到 `<a href>`；是 `t.me`／`tg://` 連結、動作在名單內、
+ *   而且使用者真的點過（`navigator.userActivation`；模板自己發出的跳轉不算）時才 `preventDefault`，把 `start`
+ *   參數交給網頁（`anki-deep-link`）。其他連結完全不碰，瀏覽器照原本的方式開 TG。模板的三種跳法都會經過這裡：
+ *   一般連結、長按時的 `a.click()`（程式觸發的點擊一樣有 capture 階段）、口說卡在 body 的 capture 階段
+ *   「先存檔再改網址」（`window` 的 capture 比它早）。
  *
  * The bridge script, injected before the template scripts.
  */
@@ -363,6 +384,24 @@ export const FRAME_BRIDGE_SCRIPT = String.raw`(() => {
         forward({ kind: 'touch', phase, y: touch ? touch.screenY : undefined });
       }, { passive: true });
     }
+    // TG 深連結：名單內的動作交給網頁處理，其他照舊開 TG（D1）
+    const deepLinkActions = new Set(__DEEP_LINK_ACTIONS__);
+    const startOf = ${deepLinkStart.toString()};
+    window.addEventListener('click', (event) => {
+      if (deepLinkActions.size === 0) return;
+      const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!anchor) return;
+      const start = startOf(anchor.getAttribute('href'));
+      if (start === null || start.length > ${MAX_DEEP_LINK_LENGTH}) return;
+      const cut = start.indexOf('-');
+      if (cut < 0 || !deepLinkActions.has(start.slice(0, cut))) return;
+      // 沒有 userActivation 的瀏覽器照樣攔；有的話只攔使用者剛點過的（模板自己發出的跳轉照舊）
+      const activation = navigator.userActivation;
+      if (activation && !activation.isActive) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      post({ type: 'anki-deep-link', start });
+    }, true);
     // 點卡面空白處：通知網頁。播放鈕的處理在前面，已 preventDefault，這裡會略過
     const controlSelector = 'a, button, input, textarea, select, label, summary, audio, video, [onclick], [role=button], [contenteditable], [data-anki-sound]';
     const hasSelection = () => {
@@ -505,15 +544,24 @@ const FRAME_BASE_STYLE = `html{overflow-wrap:anywhere}
  * @param faceHtml - Anki 渲染好的正面或背面 HTML。The rendered face.
  * @param ord - 卡片模板序號（0 起算）。Template ordinal.
  * @param nonce - 這份文件的識別碼，只含英數字。Document identifier (alphanumeric).
+ * @param deepLinkActions - 網頁處理的深連結動作（只含英數字）；空的時不攔任何深連結。The deep-link actions the
+ *   web handles; none are intercepted when empty.
  * @returns 完整的 HTML 文件。The full document.
  */
-export function buildCardDocument(faceHtml: string, ord: number, nonce: string): string {
+export function buildCardDocument(
+  faceHtml: string,
+  ord: number,
+  nonce: string,
+  deepLinkActions: readonly string[] = [],
+): string {
+  // 名單會嵌進腳本：只放英數字的動作名稱
+  const actions = JSON.stringify(deepLinkActions.filter((action) => /^[a-z0-9]+$/i.test(action)))
   return [
     '<!doctype html>',
     `<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CARD_FRAME_CSP}">`,
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<base target="_blank">',
-    `<script>${FRAME_BRIDGE_SCRIPT.replace('__NONCE__', nonce)}</script>`,
+    `<script>${FRAME_BRIDGE_SCRIPT.replace('__NONCE__', nonce).replace('__DEEP_LINK_ACTIONS__', actions)}</script>`,
     `<style>${FRAME_BASE_STYLE}</style>`,
     '</head>',
     `<body class="card card${ord + 1}">`,
@@ -543,6 +591,8 @@ export interface FrameMessageDeps {
   onFaceClick: () => void
   /** 卡面內的捲動手勢。A scroll gesture inside the face. */
   onScrollGesture: (gesture: ScrollGesture) => void
+  /** 使用者點了網頁處理的深連結（`start` 參數）。The user clicked a deep link the web handles. */
+  onDeepLink?: (start: string) => void
   /** 這份文件是否仍是目前顯示的那份（換文件後，進行中的下載不再回覆）。Still current? */
   isActive: () => boolean
 }
@@ -574,6 +624,7 @@ export function createFrameMessageHandler(deps: FrameMessageDeps): (event: Messa
       name?: unknown
       query?: unknown
       gesture?: unknown
+      start?: unknown
     } | null
     if (typeof data !== 'object' || data === null || data.nonce !== deps.nonce) return
 
@@ -598,6 +649,12 @@ export function createFrameMessageHandler(deps: FrameMessageDeps): (event: Messa
     if (data.type === 'anki-scroll-gesture') {
       const gesture = parseScrollGesture(data.gesture)
       if (gesture) deps.onScrollGesture(gesture)
+      return
+    }
+    if (data.type === 'anki-deep-link') {
+      if (typeof data.start === 'string' && data.start !== '' && data.start.length <= MAX_DEEP_LINK_LENGTH) {
+        deps.onDeepLink?.(data.start)
+      }
       return
     }
     if (data.type === 'anki-browse') {

@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-11-29 |
 | **性質** | 後端：把 TG 流程裡的卡片操作抽成共用能力並開放網頁 API；前端：可重用的操作元件；最後在卡面 iframe 攔下 TG 深連結，改由網頁處理 |
-| **狀態** | 🚧 P1、P2 完成（2026-11-29，分支 `claude/card-face-deep-links-p1-dc2335`，只 commit、未開 PR）；待 P3。P1–P3 全部做完後做一次總結審查。實作紀錄見 §12 |
+| **狀態** | 🚧 P1–P3 完成（2026-11-29，分支 `claude/card-face-deep-links-p1-dc2335`，只 commit、未開 PR）；待總結審查與 P4 在真的 Anki、TG 上驗收。實作紀錄見 §12 |
 | **範圍** | 後端：具名動作 API、口說卡的刪除與加音檔、人脈卡的標籤開關與 AI 話題、筆記詳情的指紋與開關狀態；TG 對應的流程改呼叫同一份能力。前端：API、編輯視窗定位、人脈卡項目／欄位選單、加音檔、AI 話題對話框；卡面橋接腳本與深連結路由 |
 | **不做** | `rec`（錄音評分）：明確不做網頁版，照舊開 TG。`ttsaudio`（AI 語音）：未來和 TG 一起做，這次照舊開 TG。Anki 卡面模板不改 |
 | **實作順序** | 先補齊所有能力（P1 後端、P2 前端），能力都能從一般入口使用、驗過之後，才做攔截（P3） |
@@ -151,7 +151,7 @@ POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}
 ### D7 深連結的格式只解析一次，兩邊用同一份測試案例
 
 - 前端需要把 `start` 參數拆成動作、欄位、序號、Card_ID（格式見 `DeepLinkParser`）。這是很薄的一層，前端寫一個對應的解析函式。
-- 為了不讓兩邊漸行漸遠，把測試案例放在一份共用的 JSON（例如 `shared/deep_link_cases.json`，含各種動作、壞格式、舊版 `gen_`），後端的 pytest 與前端的 vitest 都讀它。CI 的路徑過濾要把這個檔案同時算進前端與後端。
+- 為了不讓兩邊漸行漸遠，把測試案例放在一份共用的 JSON（例如 `shared/deep_link_cases.json`，含各種動作、壞格式、舊版 `gen_`），後端的 pytest 與前端的 vitest 都讀它。CI 的 lint／測試 job 每次都跑（路徑過濾只決定要不要重建映像、部署），所以改這份案例一定會被前後端的測試跑到；不把它加進路徑過濾，免得只改測試案例也重建、部署前後端（§12 P3）。
 
 ## 6. 能力清單
 
@@ -246,10 +246,10 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 - [x] P1：新 API 的測試（成功、參數錯誤 422、筆記不歸這個 handler、動作不開放、媒體檔在失敗時不寫入）
 - [ ] P1：TG 的刪除錄音、加音檔、遮名字開關、欄位隱藏、AI 話題，行為和改之前一樣（既有測試全過，改寫的 TG 測試改成經過真的 NoteService；還沒在 TG 上實際點過，見 §12 的行為差異）
 - [x] P2：每個前端能力從一般入口完成一次（接假 Anki 的真實後端，在瀏覽器點過；見 §12）
-- [ ] P3：卡面上每種網頁處理的動作各點一次，結果正確，沒有開 TG
-- [ ] P3：`rec`、`ttsaudio` 點了照舊開 TG，沒有提示
-- [ ] P3：手機寬度（`tg://` 連結）同樣正確
-- [ ] 前後端測試、型別檢查、建置全過
+- [ ] P3：卡面上每種網頁處理的動作各點一次，結果正確，沒有開 TG（假後端的卡面已點過主要幾種，見 §12；真的模板要在 P4 點）
+- [x] P3：`rec`、`ttsaudio` 點了照舊開 TG，沒有提示（假卡面的 `rec` 照舊送出 t.me 連結；`ttsaudio` 同樣不在名單）
+- [x] P3：手機寬度（`tg://` 連結）同樣正確（假卡面的 `tg://` 連結在手機寬度攔下、打開加音檔）
+- [x] 前後端測試、型別檢查、建置全過
 
 ## 11. 已決定（2026-11-29，全部照建議）
 
@@ -259,7 +259,7 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 | Q2 | 能力是否都要有一般入口（§6.2 最右欄），還是只從卡面用 | 都要：P2 才能單獨驗收，也才是真的重用 |
 | Q3 | `pend`、`pdone`、項目選單的刪除，網頁要不要和 TG 一樣先確認 | 和 TG 一致：刪除、標成完成先確認（TG 的 `_confirm_delete`、`_confirm_done`）；劃掉直接做（TG 的 `_set_history_status` 不確認，可以取消劃掉） |
 | Q4 | 加音檔對話框只收上傳檔案，還是也能直接用麥克風錄（TG 可以傳語音訊息） | 只收上傳檔案；網頁的麥克風留給發音評分 |
-| Q5 | 深連結的共用測試案例放哪裡（D7） | 根目錄 `shared/deep_link_cases.json`，前後端的 CI 都看它 |
+| Q5 | 深連結的共用測試案例放哪裡（D7） | 根目錄 `shared/deep_link_cases.json`，前後端的測試都讀它 |
 | Q6 | 口說卡的 `delete_recording` 要不要由 `delete_entry` 完全取代 | 取代，呼叫端一併改掉，不留兩個做同一件事的動作 |
 
 ## 12. 實作紀錄
@@ -385,4 +385,76 @@ python -m pytest tests -q
 - 用真實的 FastAPI app、只把 AnkiConnect 換成記憶體裡的假 Anki（AI 話題回固定的假結果，不呼叫 LLM）在瀏覽器點過：人脈卡的卡面隱藏開關、待追蹤的「⋯」→ 標成完成（確認後狀態變成已完成）、對話卡的清單與刪除、加音檔（選位置、上傳、選內建頭像、說話者自動帶入，寫入的內容正確）、三語卡的清單與刪除、AI 話題與遮名字開關（切換後再分析，後端收到不遮）。
 - 點的時候抓到一個錯：待追蹤與目標的動作不收 `field`，網頁原本有送，被後端 422 擋下；已修正並補測試。
 - 沒有連真的 Anki；F2 的定位要到 P3 才有實際的入口（目前只有 `focus` 參數，沒有一般入口會帶它）。
+
+### P3 攔截（2026-11-29，同一個分支）
+
+**做了什麼**
+
+- **解析與路由**（`frontend/src/lib/deepLinks.ts`，有測試）：
+  - `deepLinkStart`：從 `https://t.me/…?start=`（也收 `telegram.me`）或 `tg://resolve?…&start=` 取出 `start` 參數；會原樣注入卡面 iframe。
+  - `parseDeepLink`：和後端 `DeepLinkParser` 相同（Card_ID 可以含 `-`、舊版 `gen_`、不認得的前綴回 null）。
+  - `WEB_DEEP_LINK_ACTIONS`：§7.2 的名單（不含 `rec`、`ttsaudio`）。
+  - `planDeepLink`：每種動作對到 P2 的能力，見下表；Card_ID 對不上目前的筆記時是錯誤。
+- **D7 共用案例**：`shared/deep_link_cases.json`。後端 `tests/test_deep_link_cases.py` 與前端 `src/lib/deepLinks.test.ts` 都讀它；後端另外檢查每個認得的前綴都有案例。
+- **橋接腳本**（`lib/ankiFrame.ts`）：建立卡面時注入名單（只收英數字）。在 `window` 的 capture 階段攔點擊，往上找到 `<a href>`，符合下面三個條件才 `preventDefault`、`stopImmediatePropagation`，並送出 `anki-deep-link`：
+  - 是 TG 連結。
+  - 動作在名單內。
+  - 使用者真的點過（`navigator.userActivation`）。
+
+  其他連結完全不碰。網頁端只收不超過 256 字元的 `start`。`CardFrame` 有 `onDeepLink` 才交出名單，沒有時卡面照舊。
+- **卡片頁**（`hooks/useCardDeepLinks.tsx`）：收到連結後流程如下：
+  1. 重新讀這張筆記（卡面可能過時）。
+  2. 比對 Card_ID。
+  3. 依計畫打開編輯視窗定位、執行動作（需要時先確認）、打開加音檔或 AI 話題。
+  4. 動作完成後，卡面跟著重新讀取（`useNoteAction`）。
+
+| 動作 | 網頁的處理 |
+|---|---|
+| `pview` | 打開編輯視窗 |
+| `padd` | 打開編輯視窗、在那一欄新增一列並標出 |
+| `psec` | 區塊只有一欄時同 `padd`（文字欄位是放上游標修改）；多欄時先選（`FieldChooser`，標題用清單的中文名） |
+| `pitm` | 定位到那一筆、標出並展開它的選單 |
+| `pdone` | 確認後標成完成 |
+| `pend` | 直接劃掉（職位是標成離職） |
+| `pdel` | 確認後刪除 |
+| `pedit`、`pfld`、`pphoto` | 定位到那一欄（欄位旁有卡面隱藏開關；照片欄可以換照片） |
+| `pmask` | 切換內文遮名字（連結的 `on` 是切換後要遮） |
+| `ptopic` | AI 分析與話題 |
+| `del` | 確認後刪掉那一筆（`last` 換成實際序號，帶上看到的那一筆） |
+| `addaudio` | 加音檔對話框，預選那個位置（`none` 是正面語音最後） |
+
+**後端的小補充**：`psec` 的區塊 → 欄位對照原本只在 TG（`view.SECTION_FIELDS`）。現在搬到 `schemas/person_profile.PERSON_CARD_SECTIONS`：人脈卡 handler 宣告 `CARD_SECTIONS`，經 `GET /handlers` 的 `card_sections` 給網頁，TG 沿用同一份。
+
+**修掉的問題**：卡面的「＋」新增一列原本用「只跑一次」的 effect。開發模式 StrictMode 把 effect 跑兩次時，第二次「回到讀取時的內容」會蓋掉那一列，筆記重新讀取時也會。改成在「回到讀取時的內容」裡就接上那一列，直到儲存或放棄修改為止。
+
+**驗證**
+
+```powershell
+cd frontend
+npx tsc -b
+npx vitest run
+npx eslint .
+npm run build
+```
+
+```powershell
+cd backend
+python -m ruff check app scripts tests
+python -m pytest tests -q
+```
+
+- 前端 554 項測試（`deepLinks.test.ts` 43 項，`ankiFrame.test.ts` 新增 2 項）、tsc、build 通過，eslint 沒有新增 warning；後端 2871 項測試通過。
+- 用 P2 的假後端（真的 app，只換掉 AnkiConnect；卡面加上和模板相同寫法的連結）在瀏覽器點過：
+  - 人脈卡：
+    - `pdone`：確認後標成完成。
+    - `pitm`：捲到職位、標出並展開選單，顯示「離職」。
+    - `psec`：多欄時先選，選學歷後新增一列。
+    - Card_ID 不同：提示對不上，沒有開 TG。
+    - 模板的 `a.click()`：一樣被攔下，打開待追蹤那一筆的選單。
+  - 對話卡：
+    - `del`：確認對話框，內容是那一筆。
+    - `tg://` 的 `addaudio`：加音檔對話框，預選正面語音。
+    - `rec`：沒被攔，照舊送出 t.me 連結。
+  - 手機寬度：`tg://` 連結同樣攔下。
+- 沒有在真的 Anki 卡面、TG 上驗收（P4）。`pmask`、`ptopic`、`pend`、`pdel`、`pedit`、`pfld`、`pphoto`、`padd` 只有單元測試，沒有在瀏覽器逐一點過。
 

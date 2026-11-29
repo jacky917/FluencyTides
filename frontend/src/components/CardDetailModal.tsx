@@ -59,7 +59,7 @@ interface WriteTarget {
  * Builds the person item menu for one item of a list.
  * @returns 選單 JSX。Menu JSX.
  */
-function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, disabledReason }: {
+function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, initiallyOpen, disabledReason }: {
   handler: HandlerInfo
   noteId: number
   field: string
@@ -67,6 +67,7 @@ function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, disabled
   state: JsonFieldState
   index: number
   onEdit: () => void
+  initiallyOpen: boolean
   disabledReason: string | null
 }) {
   const item = state.items[index]
@@ -86,6 +87,7 @@ function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, disabled
       spec={spec}
       available={(action) => canRunAction(handler, action)}
       onEdit={onEdit}
+      initiallyOpen={initiallyOpen}
       disabledReason={disabledReason}
     />
   )
@@ -407,7 +409,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                     addOnOpen={focus?.field === name && focus.add === true}
                     renderItemMenu={
                       handler && canRunAction(handler, 'remove_item')
-                        ? ({ index, dirty, onEdit }) => (
+                        ? ({ index, dirty, highlighted, onEdit }) => (
                             <ItemMenu
                               handler={handler}
                               noteId={target.noteId}
@@ -416,6 +418,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                               state={jsonStates[name]}
                               index={index}
                               onEdit={onEdit}
+                              initiallyOpen={highlighted && focus?.field === name && focus.menu === true}
                               disabledReason={dirty ? '先儲存或放棄這個清單的修改' : actionBlocked}
                             />
                           )

@@ -36,6 +36,7 @@ from app.schemas.person_profile import (
     HIDDEN_TAG_PREFIX,
     HIDEABLE_TEXT_FIELDS,
     HISTORY_PERIOD_KEYS,
+    PERSON_CARD_SECTIONS,
     ITEM_EDIT_KEYS,
     PERSON_HISTORY_FIELDS,
     PERSON_JSON_ITEMS,
@@ -424,6 +425,7 @@ class PersonProfileHandler(BaseHandler):
     #: ``set_photo`` 可以填網頁上傳的檔名，動作成功時才存進 Anki。
     ACTION_MEDIA = {"set_photo": {"filename": "image"}}
     CARD_TOGGLES = PERSON_CARD_TOGGLES
+    CARD_SECTIONS = PERSON_CARD_SECTIONS
     JSON_FIELDS = (*PERSON_JSON_ITEMS, *HISTORY_FIELDS)
     JSON_FIELD_SPECS = {
         **{name: JsonFieldSpec(item=model, title=title) for name, (model, title) in PERSON_JSON_ITEMS.items()},

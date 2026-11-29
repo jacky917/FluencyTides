@@ -96,6 +96,15 @@ describe('bridge script', () => {
     expect(doc).not.toContain('__NONCE__')
     expect(doc).toContain('<body class="card card2">')
     expect(doc).toContain('<base target="_blank">')
+    // 沒有給名單時不攔任何深連結
+    expect(doc).toContain('const deepLinkActions = new Set([]);')
+  })
+
+  it('injects the deep-link actions the web handles, alphanumeric only', () => {
+    const doc = buildCardDocument('x', 0, 'n0nce', ['padd', 'del', "x');alert(1);//"])
+    expect(doc).toContain('const deepLinkActions = new Set(["padd","del"]);')
+    expect(doc).not.toContain('__DEEP_LINK_ACTIONS__')
+    expect(() => new Function(FRAME_BRIDGE_SCRIPT.replace('__NONCE__', 'abc').replace('__DEEP_LINK_ACTIONS__', '["padd"]'))).not.toThrow()
   })
 })
 
@@ -177,6 +186,19 @@ describe('createFrameMessageHandler', () => {
     send({ type: 'anki-face-click', nonce: 'old' })
 
     expect(deps.onFaceClick).toHaveBeenCalledOnce()
+  })
+
+  it('forwards clicked deep links, and only well-formed ones', () => {
+    const onDeepLink = vi.fn()
+    const { send } = setup({ onDeepLink })
+
+    send({ type: 'anki-deep-link', nonce: 'n1', start: 'del-Recordings-0-SC_1' })
+    send({ type: 'anki-deep-link', nonce: 'n1', start: '' })
+    send({ type: 'anki-deep-link', nonce: 'n1', start: 'x'.repeat(300) })
+    send({ type: 'anki-deep-link', nonce: 'n1', start: 42 })
+    send({ type: 'anki-deep-link', nonce: 'old', start: 'del-Recordings-0-SC_1' })
+
+    expect(onDeepLink.mock.calls).toEqual([['del-Recordings-0-SC_1']])
   })
 
   it('opens the notes of a nid: search and explains other searches', () => {

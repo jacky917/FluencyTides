@@ -18,6 +18,8 @@ interface PersonItemMenuProps {
   onEdit: () => void
   /** 清單有未儲存的修改：先不能用（動作會換掉這一欄的內容）。Disabled while the list has unsaved edits. */
   disabledReason?: string | null
+  /** 一開始就展開（卡面長按這一筆時）。Starts open. */
+  initiallyOpen?: boolean
 }
 
 /**
@@ -26,8 +28,17 @@ interface PersonItemMenuProps {
  * The person card's per-item menu, the same as TG's long-press menu.
  * @returns 選單 JSX。Menu JSX.
  */
-export function PersonItemMenu({ handlerName, noteId, target, spec, available, onEdit, disabledReason }: PersonItemMenuProps) {
-  const [open, setOpen] = useState(false)
+export function PersonItemMenu({
+  handlerName,
+  noteId,
+  target,
+  spec,
+  available,
+  onEdit,
+  disabledReason,
+  initiallyOpen = false,
+}: PersonItemMenuProps) {
+  const [open, setOpen] = useState(initiallyOpen)
   const [confirming, setConfirming] = useState<Extract<ItemMenuEntry, { kind: 'action' }> | null>(null)
   const run = useNoteAction(() => setOpen(false))
   const entries = personItemMenu(target, spec, available)

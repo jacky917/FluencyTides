@@ -1250,6 +1250,27 @@ def is_hidden(item: object) -> bool:
     return isinstance(item, dict) and item.get("hidden") is True
 
 
+#: The fields behind the "+" of each section on the card back (deep link ``psec``): when there are several,
+#: Telegram first asks which one to add (date-added plan §4.4). Keys must match the codes in the template's
+#: ``addLink({ section: ... })``. Besides lists, text fields (``EDITABLE_FIELDS``) may be listed too; their
+#: button opens that field in "edit data". Sections that map to a single field (family, interactions and so
+#: on) use ``padd`` directly.
+#: 卡片背面區塊的「+」（深連結 ``psec``）對應的欄位：多個時 TG 先問新增哪一項（登錄日計畫書 §4.4）。
+#: 鍵要與模板 ``addLink({ section: ... })`` 的代號相同。清單之外也可以放文字欄位（``EDITABLE_FIELDS``），
+#: 按鈕會進「改資料」的那個欄位。
+#: 只對應一個欄位的區塊（家庭、互動等）直接用 ``padd``。
+PERSON_CARD_SECTIONS: dict[str, tuple[str, ...]] = {
+    "must": ("Followups_JSON", "Dietary"),
+    "interests": ("Interests", "Experiences", "Food_Drink", "Dislikes"),
+    "work": ("Company", "Education"),
+    "personality": ("Personality_Values", "Praise", "Ask_Advice", "Needs"),
+    "contacts": ("Contacts_JSON", "Comm_Prefs"),
+    # 生日是文字欄位：沒填時卡片上沒有那一列可以長按，從這裡新增（走改資料）
+    "dates": ("Birthday", "Key_Dates_JSON"),
+    "context": ("Residence", "Daily_Life", "Languages", "Credentials", "Timezone", "Relationship", "Closeness"),
+}
+
+
 #: The tag prefix that hides a text field on the card, as in ``人脈卡隱藏::Appearance`` (work history plan D8; a tag
 #: is used so the note type does not change).
 #: 文字欄位在卡面隱藏的標籤前綴：``人脈卡隱藏::Appearance``（工作經歷計畫書 D8；用標籤不改筆記類型）。

@@ -57,6 +57,8 @@ export interface NoteFocus {
   fingerprint?: string
   /** 打開時在這一欄新增一筆。Adds a new item to the field. */
   add?: boolean
+  /** 打開那一筆的選單（卡面的長按一筆）。Opens the item's menu. */
+  menu?: boolean
 }
 
 /** 一個 JSON 欄位在編輯視窗裡的區塊 id（定位用）。The section id of a JSON field. */

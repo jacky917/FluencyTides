@@ -101,6 +101,8 @@ export interface HandlerInfo {
    * The named actions the web may call and their parameter schemas.
    */
   action_schemas?: Record<string, Record<string, unknown>>;
+  /** 卡面各區塊的「+」（深連結 `psec`）對應的欄位，鍵是模板用的區塊代號。The fields behind each section's "+". */
+  card_sections?: Record<string, string[]>;
   /**
    * 媒體欄位 → 種類：欄位彈窗顯示上傳元件，修改時只能填 `POST /media` 命名格式的檔名、原值或空白。
    * 建卡表單不看這裡，看 `create_schema` 的 `x-ui`（只有標準建立會自動標上）。

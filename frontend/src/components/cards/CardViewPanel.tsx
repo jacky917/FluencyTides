@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowUp, MessageCircle, Sparkles } from 'lucide-react'
 import { FluencyTidesAPI } from '../../api/client'
+import { useCardDeepLinks } from '../../hooks/useCardDeepLinks'
 import { useFaceSettings } from '../../hooks/useFaceSettings'
 import { retryTransient } from '../../lib/apiError'
 import type { CardSide } from '../../lib/cardBrowse'
@@ -152,6 +153,13 @@ export function CardViewPanel({
     setFieldsFocus(focus)
     onFieldsOpen(true)
   }
+  // 卡面上的 TG 按鈕（名單內的）改在網頁處理（P3）
+  const deepLinks = useCardDeepLinks({
+    noteId: card?.note_id ?? null,
+    handlers,
+    openFields,
+    openTopics: setTopicsNote,
+  })
   const noteId = card?.note_id ?? null
   const {
     data: noteDetail,
@@ -200,6 +208,7 @@ export function CardViewPanel({
         }
         onHeight={onReady}
         onScrollGesture={(gesture) => scrollRef.current?.handleGesture(gesture)}
+        onDeepLink={deepLinks.handle}
         onStatus={(status) => recordStatus(face, status)}
       />
     )
@@ -347,6 +356,7 @@ export function CardViewPanel({
         focus={fieldsFocus}
       />
       <PersonTopicsDialog noteId={topicsNote} onClose={() => setTopicsNote(null)} />
+      {deepLinks.element}
     </Card>
   )
 }
