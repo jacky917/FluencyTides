@@ -275,6 +275,13 @@ class BaseHandler(ABC):
             每個動作的媒體參數，以及各自從網頁能填什麼（``ActionMediaKind``）。網頁 API 只收那個種類的上傳
             （``POST /media``）、``avatar`` 另收內建頭像，或空白，並在動作成功時才把上傳存進 Anki（``media_commit``）。
             TG 的呼叫不在這裡檢查：它的檔案已經在 Anki 裡。
+        INTERNAL_ACTIONS: actions offered to internal callers only (TG, scripts), never to the web API, for example
+            ``add_recording``, which only TG's scoring flow may write
+            只給內部呼叫端（TG、腳本）、不給網頁 API 的動作，例如只有 TG 評分流程能寫的 ``add_recording``
+        WEB_REQUIRED_PARAMS: per action, the parameters the web must send although internal callers may leave them
+            out, for example ``delete_entry``'s ``expected`` (the page always knows which entry it shows)
+            每個動作裡網頁一定要送、內部呼叫端可以省略的參數，例如 ``delete_entry`` 的 ``expected``（網頁一定知道
+            自己顯示的是哪一筆）
         CARD_TOGGLES: the card-face switches stored as tags (card_face_deep_links plan D4); declaring any requires
             the ``set_toggle`` action
             存在標籤裡的卡面開關（card_face_deep_links 計畫書 D4）；有宣告就要開放 ``set_toggle`` 動作
@@ -283,6 +290,8 @@ class BaseHandler(ABC):
     CAPABILITIES: ClassVar[HandlerCapabilities] = HandlerCapabilities()
     ACTION_PARAMS: ClassVar[Mapping[str, type[ActionParams]]] = {}
     ACTION_MEDIA: ClassVar[Mapping[str, Mapping[str, ActionMediaKind]]] = {}
+    INTERNAL_ACTIONS: ClassVar[tuple[str, ...]] = ()
+    WEB_REQUIRED_PARAMS: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     CARD_TOGGLES: ClassVar[tuple[CardToggle, ...]] = ()
     GRAPH: ClassVar[GraphSpec] = GraphSpec()
     RELATION_LABEL_FIELD: ClassVar[str | None] = None

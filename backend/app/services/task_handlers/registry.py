@@ -553,6 +553,17 @@ def _action_problems(handler: BaseHandler) -> list[str]:
         bad_kinds = {name: kind for name, kind in media.items() if kind not in ACTION_MEDIA_KINDS}
         if bad_kinds:
             problems.append(f"ACTION_MEDIA 的種類只能是 {list(ACTION_MEDIA_KINDS)}：{bad_kinds}")
+    internal = [action for action in handler.INTERNAL_ACTIONS if action not in actions]
+    if internal:
+        problems.append(f"INTERNAL_ACTIONS 的 {internal} 不在 CAPABILITIES.actions 內")
+    for action, names in handler.WEB_REQUIRED_PARAMS.items():
+        model = handler.ACTION_PARAMS.get(action)
+        if not (isinstance(model, type) and issubclass(model, ActionParams)):
+            problems.append(f"WEB_REQUIRED_PARAMS 的 {action} 沒有參數模型")
+            continue
+        unknown = [name for name in names if name not in model.model_fields]
+        if unknown:
+            problems.append(f"WEB_REQUIRED_PARAMS 的 {action} 有參數模型沒有的參數 {unknown}")
     if bool(handler.CARD_TOGGLES) != (SET_TOGGLE in actions):
         problems.append("CARD_TOGGLES 與 set_toggle 動作要一起宣告")
     toggle_model = handler.ACTION_PARAMS.get(SET_TOGGLE)

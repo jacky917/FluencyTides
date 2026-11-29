@@ -72,6 +72,28 @@ def system_avatars() -> list[str]:
     return sorted(names)
 
 
+#: The file names :func:`save_custom_avatar` gives TG photos (they carry the sender's chat ID).
+#: ``save_custom_avatar`` 給 TG 照片的檔名（帶傳送者的 chat ID）。
+_TG_PHOTO = re.compile(r"avatar_-?[0-9]+_[0-9]{8}_[0-9]{6}\.jpg")
+
+
+def web_avatars() -> list[str]:
+    """Return the avatars the web may list and use: the built-in ones, without TG users' photos.
+
+    回傳網頁能列出、能使用的頭像：內建的那些，不含 TG 使用者的照片。
+
+    TG photos stay usable on TG (they are in :func:`system_avatars`), but the web does not show them: their names
+    carry the sender's chat ID, and they are someone's personal photos.
+
+    TG 的照片在 TG 照樣能選（在 ``system_avatars`` 裡），網頁不顯示：檔名帶傳送者的 chat ID，而且是個人照片。
+
+    Returns:
+        the file names, sorted
+        檔名，已排序
+    """
+    return [name for name in system_avatars() if not _TG_PHOTO.fullmatch(name)]
+
+
 def avatar_path(filename: str) -> Path | None:
     """Return the path of an avatar in the list, or ``None`` for any other name (including paths).
 

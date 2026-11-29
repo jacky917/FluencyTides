@@ -192,6 +192,10 @@ class SpeakingCoachHandler(BaseHandler):
     )
     ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": AddRecordingParams, "delete_entry": _DeleteEntry}
     ACTION_MEDIA = {"add_audio": {"audio": "audio", "avatar": "avatar"}}
+    #: Recordings are written only by TG's scoring flow; the web must say which entry it is deleting.
+    #: 錄音只由 TG 的評分流程寫入；網頁刪除時一定要說明是哪一筆。
+    INTERNAL_ACTIONS = ("add_recording",)
+    WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_COACH, _recording_target)
 
     @property

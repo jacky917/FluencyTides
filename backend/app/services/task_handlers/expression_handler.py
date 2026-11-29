@@ -240,10 +240,19 @@ class _AddAudio(ActionParams):
     """``add_audio`` on a correction card: the AI clip of the master's answer or a micro card's phrase.
 
     外語糾錯卡的 ``add_audio``：母卡答案或子卡片語的 AI 音檔。
+
+    TG's audio-upload flow always also sends ``index``, ``speaker`` and ``avatar``; they are accepted and ignored (the
+    clip is always the AI's, in the first slot), as before.
+
+    TG 的上傳語音流程一定會另外送 ``index``、``speaker``、``avatar``：收下但不使用（一律是 AI 的音檔、放在第一格），
+    和以前一樣。
     """
 
     field_name: Literal["Answer_Audios", "Phrase_Audios"] = Field(description="母卡是 Answer_Audios，子卡是 Phrase_Audios")
     audio: MediaFileName = Field(description="音檔檔名")
+    index: str | None = Field(default=None, description="不使用（TG 的上傳流程會送）")
+    speaker: str | None = Field(default=None, description="不使用（一律是 AI）")
+    avatar: str | None = Field(default=None, description="不使用")
 
 
 @register_handler

@@ -252,10 +252,9 @@ class AvatarOut(BaseModel):
 
     口說卡的一個內建說話者頭像。
 
-    The list includes the photos TG users saved as custom avatars (``avatar_<chat>_<time>.jpg``); their default
-    speaker is that file name.
+    TG users' custom photos are not listed (they stay selectable on TG only).
 
-    清單也包含 TG 使用者存下的自訂照片（``avatar_<chat>_<時間>.jpg``），它們預設的說話者就是那個檔名。
+    不含 TG 使用者的自訂照片（那些只在 TG 能選）。
     """
 
     filename: str = Field(description="頭像檔名：加音檔時填進 avatar；圖檔用 GET /avatars/{filename} 讀")

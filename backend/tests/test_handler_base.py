@@ -339,6 +339,22 @@ class TestRegistryChecks:
                 },
                 "同一個標籤",
             ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("add_audio",)),
+                    "ACTION_PARAMS": {"add_audio": _AudioParams},
+                    "INTERNAL_ACTIONS": ("add_recording",),
+                },
+                "INTERNAL_ACTIONS",
+            ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("add_audio",)),
+                    "ACTION_PARAMS": {"add_audio": _AudioParams},
+                    "WEB_REQUIRED_PARAMS": {"add_audio": ("expected",)},
+                },
+                "WEB_REQUIRED_PARAMS",
+            ),
             ({"CARD_TOGGLES": (CardToggle("x", "X", "tag"),)}, "CARD_TOGGLES 與 set_toggle"),
             ({"CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
               "ACTION_PARAMS": {"set_toggle": SetToggleParams}}, "CARD_TOGGLES 與 set_toggle"),
@@ -360,7 +376,7 @@ class TestRegistryChecks:
             ),
         ],
         ids=["missing-model", "model-without-action", "not-a-model", "unknown-media", "unknown-media-kind",
-             "toggle-model", "shared-tag", "toggles-without-action", "action-without-toggles", "duplicate-toggle",
+             "toggle-model", "shared-tag", "unknown-internal", "unknown-web-required", "toggles-without-action", "action-without-toggles", "duplicate-toggle",
              "unknown-toggle-field"],
     )
     def test_action_declarations_are_checked(self, attrs, problem):

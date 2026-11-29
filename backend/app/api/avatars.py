@@ -2,9 +2,11 @@
 
 口說卡的內建說話者頭像（card_face_deep_links 計畫書 B3）。
 
-"Built-in" means the avatar directory, which also holds the photos TG users saved as custom avatars.
+"Built-in" means the avatar directory, without the photos TG users saved there as custom avatars: those stay
+selectable on TG only (their names carry the sender's chat ID; ``avatar_service.web_avatars``).
 
-「內建」指頭像目錄，裡面也有 TG 使用者存下的自訂照片。
+「內建」指頭像目錄，但不含 TG 使用者存在那裡的自訂照片：那些只在 TG 能選（檔名帶傳送者的 chat ID；
+``avatar_service.web_avatars``）。
 
 - ``GET /api/v1/avatars``: the avatars to choose from when adding an audio clip, the same list TG shows
 - ``GET /api/v1/avatars/{filename}``: one avatar image (for the web picker)
@@ -45,7 +47,7 @@ async def list_avatars() -> list[dict[str, str]]:
         ``[{"filename", "speaker"}]``
         ``[{"filename", "speaker"}]``
     """
-    return [{"filename": name, "speaker": avatar_service.speaker_of(name)} for name in avatar_service.system_avatars()]
+    return [{"filename": name, "speaker": avatar_service.speaker_of(name)} for name in avatar_service.web_avatars()]
 
 
 @router.get(
@@ -62,10 +64,11 @@ async def read_avatar(filename: str) -> Response:
 
     回傳一個內建頭像的圖檔。
 
-    Only names in the list are served, so a name can never reach outside the avatar directory. Like
+    Only names in the web list are served (``web_avatars``: no TG photos), so a name can never reach outside the
+    avatar directory. Like
     ``/anki-media``, the response carries ``nosniff`` and ``CSP: sandbox``.
 
-    只給清單上的名稱，名稱不可能指到頭像目錄外面。和 ``/anki-media`` 一樣帶 ``nosniff`` 與 ``CSP: sandbox``。
+    只給網頁清單上的名稱（``web_avatars``：不含 TG 照片），名稱不可能指到頭像目錄外面。和 ``/anki-media`` 一樣帶 ``nosniff`` 與 ``CSP: sandbox``。
 
     Args:
         filename: the avatar file name
@@ -79,7 +82,7 @@ async def read_avatar(filename: str) -> Response:
         MediaFileNotFoundError: if there is no such avatar
             若沒有這個頭像
     """
-    path = avatar_service.avatar_path(filename)
+    path = avatar_service.avatar_path(filename) if filename in avatar_service.web_avatars() else None
     if path is None:
         raise MediaFileNotFoundError(f"沒有這個頭像：{filename}")
     try:

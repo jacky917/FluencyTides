@@ -136,7 +136,8 @@ def _error(response) -> tuple[int, str]:
 
 class TestActionApi:
     def test_success_returns_the_note_after_the_change(self, client):
-        response = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Recordings", "index": 0})
+        response = _act(client, "speaking_coach", 1, "delete_entry",
+                        {"field_name": "Recordings", "index": 0, "expected": RECORDINGS[0]})
         assert response.status_code == 200
         body = response.json()
         assert body["note_id"] == 1 and body["handler"] == "speaking_coach" and body["sync_warning"] is None
@@ -175,11 +176,33 @@ class TestActionApi:
         assert _error(_act(client, "speaking_coach", 404, "delete_entry", {"field_name": "Recordings", "index": 0}))[0] == 404
 
     def test_stale_entry_is_409(self, client):
-        response = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Recordings", "index": 5})
+        response = _act(client, "speaking_coach", 1, "delete_entry",
+                        {"field_name": "Recordings", "index": 5, "expected": RECORDINGS[0]})
         assert _error(response) == (409, "JSON_ITEM_CHANGED")
-        empty = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Prompt_Audios", "index": "last"})
+        empty = _act(client, "speaking_coach", 1, "delete_entry",
+                     {"field_name": "Prompt_Audios", "index": "last", "expected": {"audio": "a.mp3"}})
         assert _error(empty) == (409, "JSON_LIST_EMPTY")
         assert client.anki.updated == []
+
+    def test_web_delete_must_say_which_entry(self, client):
+        """網頁刪除一定要帶 expected（看到的那一筆），只給序號會刪到位移後的別筆；TG 可以省略。"""
+        response = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Recordings", "index": 0})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "expected"]
+        assert client.anki.updated == []
+
+    def test_recordings_are_written_by_tg_only(self, client):
+        """錄音只由 TG 的評分流程寫入：網頁呼叫 add_recording 回 400，什麼都不寫。"""
+        body = {"recording": {"date": "2026-11-29", "score": 100}}
+        assert _error(_act(client, "speaking_coach", 1, "add_recording", body)) == (400, "HANDLER_OPERATION_UNSUPPORTED")
+        assert _error(_act(client, "speaking_trilingual", 2, "add_recording", {**body, "lang": "JA"})) == (
+            400, "HANDLER_OPERATION_UNSUPPORTED")
+        assert client.anki.updated == []
+
+    def test_note_problems_are_reported_before_parameter_problems(self, client):
+        """筆記不存在或不歸這個 handler 時，不論 body 是什麼都照實回報（404、400），不是 422。"""
+        assert _error(_act(client, "person_profile", 1, "set_toggle", {}))[0] == 400
+        assert _error(_act(client, "speaking_coach", 404, "delete_entry", {}))[0] == 404
 
     def test_action_in_the_body_is_refused(self, client):
         """動作名稱在網址上：body 帶 action（想換成別的動作）回 422，不會被默默蓋掉。"""
@@ -202,7 +225,8 @@ class TestActionApi:
         from app.services.note_service import NoteService
 
         with mock.patch.object(NoteService, "get", mock.AsyncMock(side_effect=broken)):
-            response = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Recordings", "index": 0})
+            response = _act(client, "speaking_coach", 1, "delete_entry",
+                            {"field_name": "Recordings", "index": 0, "expected": RECORDINGS[0]})
         assert response.status_code == 500
 
     def test_delete_with_the_entry_seen_refuses_a_shifted_index(self, client):
@@ -367,6 +391,13 @@ class TestSpeakingActions:
             _run(_service(anki).run_action(note_id, "add_audio", params))
         assert anki.updated == []
 
+    def test_correction_card_accepts_the_tg_upload_flow(self):
+        """TG 上傳語音一定另外送 index、speaker、avatar：外語糾錯卡收下但不使用，照樣寫成 AI 的音檔。"""
+        anki = ActionAnki([_model_note(5, "Expression_Master_Dark", Answer_Audios="[]")])
+        _run(_service(anki).run_action(5, "add_audio", {"field_name": "Answer_Audios", "index": "none",
+                                                        "audio": "rec_a.ogg", "speaker": "User", "avatar": ""}))
+        assert anki.items(5, "Answer_Audios") == [{"audio": "rec_a.ogg", "speaker": "AI", "avatar": "none"}]
+
     def test_reference_audio_on_a_missing_answer_is_refused(self):
         """參考回答不存在時拒絕（JSON_ITEM_CHANGED），什麼都不寫。"""
         anki = ActionAnki([_coach(References="[]")])
@@ -404,6 +435,17 @@ class TestAvatars:
     def test_avatar_path_only_resolves_listed_names(self, avatars, name):
         (avatars / "My Avatar.png").write_bytes(PNG)
         assert avatar_service.avatar_path(name) is None
+
+    def test_tg_photos_stay_on_tg(self, client, avatars, staging):
+        """TG 使用者的自訂照片（檔名帶 chat ID）：TG 照樣能選，網頁不列、不給圖、加音檔不能用。"""
+        photo = "avatar_123456789_20261129_101500.jpg"
+        (avatars / photo).write_bytes(b"\xff\xd8\xff\xe0me")
+        assert photo in avatar_service.system_avatars()
+        assert photo not in [item["filename"] for item in client.get("/api/v1/avatars").json()]
+        assert client.get(f"/api/v1/avatars/{photo}").status_code == 404
+        staging.put(AUDIO, MP3)
+        body = {"field_name": "Prompt_Audios", "audio": AUDIO, "avatar": photo}
+        assert _error(_act(client, "speaking_coach", 1, "add_audio", body)) == (422, "MEDIA_FIELD_INVALID")
 
     def test_names_a_card_cannot_hold_are_not_listed(self, avatars):
         """含空白、括號的檔名卡片存不下：不列出來，免得選了之後加音檔失敗。"""

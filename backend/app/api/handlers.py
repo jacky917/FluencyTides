@@ -523,7 +523,8 @@ async def update_json_field(
     summary="執行具名動作",
     description=(
         "body 是動作參數，不含 action（動作在網址上）。各動作的格式目前只寫在後端各 handler 的 ACTION_PARAMS"
-        "（backend/app/services/task_handlers/）；能用哪些動作見 GET /handlers 的 capabilities.actions。"
+        "（backend/app/services/task_handlers/）；能用哪些動作見 GET /handlers 的 capabilities.actions，其中 INTERNAL_ACTIONS"
+        "（例如錄音評分寫回的 add_recording）只給 TG，網頁呼叫回 400。delete_entry 要帶 expected（看到的那一筆）。"
         "媒體參數只收 POST /media 上傳的檔名（種類要對；頭像另收 GET /avatars 的內建頭像）或空白；"
         "上傳檔在動作成功時才存進 Anki，失敗時撤回。回傳修改後的完整筆記與同步提醒。"
     ),
@@ -586,7 +587,7 @@ async def run_note_action(
             "input": body["action"],
         }])
     try:
-        note_service.validate_note_action(handler_name, action, body)
+        await note_service.validate_note_action(handler_name, note_id, action, body)
     except ValidationError as exc:
         # 模型的 action 由服務層填入，錯誤不會指到它；只接上 body 前綴
         errors = [

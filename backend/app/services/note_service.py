@@ -26,7 +26,7 @@ import logging
 from functools import cache
 from typing import TYPE_CHECKING, Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, create_model
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, create_model
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -984,21 +984,28 @@ class NoteService:
         _require_action(handler, action)
         handler.parse_action({**params, "action": action})
 
-    def validate_note_action(self, handler_name: str, action: str, params: Mapping[str, object]) -> None:
-        """Validate a web action's parameters with the action's model, before anything is read or written.
+    async def validate_note_action(
+        self, handler_name: str, note_id: int, action: str, params: Mapping[str, object]
+    ) -> None:
+        """Check a web action before anything is written: offered to the web, the note is its own, parameters fit.
 
-        在讀寫任何東西之前，以動作的模型驗證網頁送來的參數。
+        寫入任何東西之前檢查網頁的動作：開放給網頁、筆記歸這個 handler、參數符合。
 
-        Kept apart from :meth:`run_note_action` so the REST layer turns exactly this step into a 422 with field
-        locations; a ``ValidationError`` raised later (for example from parsing Anki's reply after writing) must not
-        be reported as "your parameters are wrong".
+        The order matters: a note that does not exist or belongs to another handler is reported as such (404, 400)
+        whatever the body holds; only then are the parameters checked against the action's model and the
+        parameters the web must send (``WEB_REQUIRED_PARAMS``). Kept apart from :meth:`run_note_action` so the REST
+        layer turns exactly the parameter check into a 422 with field locations; a ``ValidationError`` raised later
+        (for example from parsing Anki's reply after writing) must not be reported as "your parameters are wrong".
 
-        和 ``run_note_action`` 分開，REST 層只把這一步轉成帶欄位位置的 422；之後才拋的 ``ValidationError``（例如寫入後
-        解析 Anki 的回應）不能被說成「參數錯了」。
+        順序有意義：筆記不存在或不歸這個 handler 時，不論 body 是什麼都照實回報（404、400）；之後才以動作的模型與
+        網頁必送的參數（``WEB_REQUIRED_PARAMS``）檢查參數。和 ``run_note_action`` 分開，REST 層只把參數檢查轉成帶欄位
+        位置的 422；之後才拋的 ``ValidationError``（例如寫入後解析 Anki 的回應）不能被說成「參數錯了」。
 
         Args:
             handler_name: the handler name
                 handler 名稱
+            note_id: the note ID
+                筆記 ID
             action: the action name
                 動作名稱
             params: the action parameters (without ``action``)
@@ -1007,14 +1014,29 @@ class NoteService:
         Raises:
             HandlerNotFoundError: if the handler does not exist
                 若 handler 不存在
-            HandlerOperationUnsupportedError: if the action is not offered
-                若動作不開放
-            pydantic.ValidationError: if the parameters fail the action's model
-                若參數不符動作的模型
+            HandlerOperationUnsupportedError: if the action is not offered, or only to internal callers such as TG
+                (``INTERNAL_ACTIONS``)
+                若動作不開放，或只給 TG 等內部呼叫端（``INTERNAL_ACTIONS``）
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            pydantic.ValidationError: if the parameters fail the action's model, or a parameter the web must send is
+                missing
+                若參數不符動作的模型，或少了網頁必送的參數
         """
         handler = self.registry.get_handler(handler_name)
-        _require_action(handler, action)
-        handler.ACTION_PARAMS[action].model_validate({**params, "action": action})
+        _require_web_action(handler, action)
+        note = await self.card_service.get_note(note_id)
+        _require_owned(handler, str(note["modelName"]))
+        parameters = {**params, "action": action}
+        handler.ACTION_PARAMS[action].model_validate(parameters)
+        missing = [name for name in handler.WEB_REQUIRED_PARAMS.get(action, ()) if parameters.get(name) is None]
+        if missing:
+            raise ValidationError.from_exception_data(
+                handler.ACTION_PARAMS[action].__name__,
+                [{"type": "missing", "loc": (name,), "input": dict(params)} for name in missing],
+            )
 
     async def run_note_action(
         self, handler_name: str, note_id: int, action: str, params: Mapping[str, object]
@@ -1023,7 +1045,7 @@ class NoteService:
 
         網頁執行具名動作（card_face_deep_links 計畫書 D3），回傳修改後的筆記。
 
-        Steps: the handler exists and offers the action → the note is its own → each media parameter
+        Steps: the handler exists and offers the action to the web → the note is its own → each media parameter
         (``ACTION_MEDIA``) holds an upload of its kind, a built-in avatar where allowed, or blank → the uploads are
         stored in Anki and the action runs; if it fails they are taken back out and the staged files stay, so the same
         request can simply be sent again (a built-in avatar copied by the action stays: it is the same file every
@@ -1031,7 +1053,7 @@ class NoteService:
         layer checks them first with :meth:`validate_note_action` to answer 422 with field locations. TG runs the
         same handler action through :meth:`run_action`.
 
-        步驟：handler 存在且開放這個動作 → 筆記歸它 → 每個媒體參數（``ACTION_MEDIA``）是那個種類的上傳、允許的地方
+        步驟：handler 存在且對網頁開放這個動作 → 筆記歸它 → 每個媒體參數（``ACTION_MEDIA``）是那個種類的上傳、允許的地方
         是內建頭像，或空白 → 上傳存進 Anki，執行動作；失敗就撤回，暫存檔留著，可以直接重送（動作複製進去的內建頭像
         留著：每次都是同一個檔案）→ 同步。參數本身由動作檢查（``BaseHandler.parse_action``）；REST 層先以
         ``validate_note_action`` 驗證，才能回帶欄位位置的 422。TG 經 ``run_action`` 執行同一個 handler 動作。
@@ -1059,8 +1081,9 @@ class NoteService:
                 ``JsonItemChangedError``（上傳檔會撤回）
             HandlerNotFoundError: if the handler does not exist
                 若 handler 不存在
-            HandlerOperationUnsupportedError: if the action is not offered (nothing is written)
-                若動作不開放（什麼都沒寫）
+            HandlerOperationUnsupportedError: if the action is not offered, or only to internal callers (nothing is
+                written)
+                若動作不開放，或只給內部呼叫端（什麼都沒寫）
             MediaFieldInvalidError: if a media parameter is not an upload of its kind, an allowed built-in avatar, or
                 blank (nothing is written)
                 若媒體參數不是那個種類的上傳、允許的內建頭像或空白（什麼都沒寫）
@@ -1072,7 +1095,7 @@ class NoteService:
                 若筆記不歸這個 handler
         """
         handler = self.registry.get_handler(handler_name)
-        _require_action(handler, action)
+        _require_web_action(handler, action)
         note = await self.card_service.get_note(note_id)
         _require_owned(handler, str(note["modelName"]))
         parameters = {**params, "action": action}
@@ -1444,7 +1467,7 @@ def _check_web_media(parameters: Mapping[str, object], media: Mapping[str, str])
         uploaded = uploaded_media_kind(text)
         if uploaded == ("image" if kind == "avatar" else kind):
             continue
-        if kind == "avatar" and avatar_service.avatar_path(text) is not None:
+        if kind == "avatar" and text in avatar_service.web_avatars():
             continue
         expected = {"audio": "音檔", "image": "圖片", "avatar": "圖片或內建頭像"}[kind]
         raise MediaFieldInvalidError(f"{name} 要填上傳的{expected}（POST /media{'、GET /avatars' if kind == 'avatar' else ''}）：{text}")
@@ -1457,6 +1480,16 @@ def _require_action(handler: BaseHandler, action: str) -> None:
     """
     if action not in handler.CAPABILITIES.actions:
         raise HandlerOperationUnsupportedError(f"「{handler.title}」不支援動作：{action}")
+
+
+def _require_web_action(handler: BaseHandler, action: str) -> None:
+    """Raise unless the handler offers this named action to the web (offered and not in ``INTERNAL_ACTIONS``).
+
+    handler 沒有對網頁開放這個具名動作時拋錯（要開放，而且不在 ``INTERNAL_ACTIONS``）。
+    """
+    _require_action(handler, action)
+    if action in handler.INTERNAL_ACTIONS:
+        raise HandlerOperationUnsupportedError(f"「{handler.title}」的 {action} 只給 TG 使用，網頁不能呼叫")
 
 
 def _require_owned(handler: BaseHandler, note_type: str) -> None:

@@ -282,7 +282,7 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 
 和 D3 的差別：網頁走 `NoteService.run_note_action`（另外檢查筆記歸屬、媒體參數的種類，並經 `media_commit`），TG 仍走 `run_action`；兩者執行的是同一個 handler 動作。REST 層先以 `validate_note_action` 驗證，只有這一步轉成帶 `loc` 的 422，寫入之後才拋的 `ValidationError` 照樣是 500。
 
-網頁的媒體參數只收那個種類的上傳（`POST /media`）、頭像另收內建頭像，或空白；其他名稱回 422 `MEDIA_FIELD_INVALID`。`delete_entry` 可以帶 `expected`（看到的那一筆），序號指到別筆時不刪（409）；P2 刪除時要帶上。
+網頁的媒體參數只收那個種類的上傳（`POST /media`）、頭像另收內建頭像，或空白；其他名稱回 422 `MEDIA_FIELD_INVALID`。`delete_entry` 帶 `expected`（看到的那一筆），序號指到別筆時不刪（409）；網頁一定要帶（`WEB_REQUIRED_PARAMS`，少了回 422），TG 可以省略。`add_recording` 只給 TG 的評分流程（`INTERNAL_ACTIONS`），網頁呼叫回 400。網頁的動作 API 先檢查筆記存在、歸這個 handler，才檢查參數：筆記有問題時一律回 404／400，不會因為 body 不對而先回 422。
 
 **TG 改成呼叫同一份能力**
 
@@ -307,6 +307,8 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 - TG 的自訂照片會存進 Anki 兩次（存檔一次，`add_audio` 再一次，內容相同）。
 - 頭像目錄改成以模組位置算出的絕對路徑（`app/assets/avatars`）：舊的相對路徑在工作目錄不是 `backend/` 時找不到頭像。
 - 網頁上傳的自訂頭像只經暫存區存進 Anki，不像 TG 的照片那樣加進頭像清單。
+- TG 使用者的自訂照片（`avatar_<chat_id>_<時間>.jpg`）只在 TG 能選：`GET /avatars` 不列、不給圖，網頁加音檔也不能用（`avatar_service.web_avatars`）。
+- 外語糾錯卡的 `add_audio` 收下 TG 上傳流程另外送的 `index`、`speaker`、`avatar`（不使用），和以前一樣能寫。
 - 人脈卡切換開關不更新 `Updated_At`（和 TG 原本一樣，只加減標籤）。
 
 **驗證**
@@ -317,7 +319,7 @@ python -m ruff check app scripts tests
 python -m pytest tests -q
 ```
 
-- 後端 2837 項測試通過（原本 2747 項；新增 `tests/test_note_actions_api.py`；TG 刪除連結、說話者名稱、registry 的動作宣告與卡面開關的檢查另補）。
+- 後端 2844 項測試通過（原本 2747 項；新增 `tests/test_note_actions_api.py`；TG 刪除連結、說話者名稱、registry 的動作宣告與卡面開關的檢查另補）。
 - 改寫的 TG 測試（刪除連結、遮名字、卡面隱藏）改成經過真的 `NoteService` 與 handler，檢查最後加減的標籤、寫回的 JSON 與同步。
 - 沒有連真的 Anki，也沒有呼叫 LLM（話題的測試把 `suggest` 換掉）。
 
@@ -331,4 +333,13 @@ python -m pytest tests -q
 - 錯誤處理：TG 讀頭像失敗分開處理、刪除連結被拒時記 log、刪除時欄位壞掉回「資料無法解析」、外語糾錯卡不支援的動作改成業務錯誤、頭像在列出到讀檔之間被刪回 404。
 - 註解：`execute_update`、`run_note_action` 的契約與 Raises 補齊；拿掉指向已不存在的 `delete_recording` 與「以前」的說法。
 - 測試補強：媒體種類錯配、四種加音檔位置都會存內建頭像、每個宣告的開關都能切換、帶 `expected` 連刪兩次、TG 讀完到刪除之間被改、非口說卡的刪除連結、寫入後的 `ValidationError` 是 500、模板錯誤 500 並記堆疊、`avatar_path` 只認清單上的名稱。
-- 沒有採納：讓 `add_recording` 不開放給網頁（要另外區分「只限內部」的動作，留給之後；錄音已改用 `RecordingItem` 驗證）；speaking 卡的項目指紋（`item_fingerprint` 是人脈卡的鍵，改用 `expected`）。
+- 沒有採納：speaking 卡的項目指紋（`item_fingerprint` 是人脈卡的鍵，改用 `expected`）。
+
+**`/code-review` 後的修正**
+
+- 網頁可以不經評分寫入錄音：handler 宣告 `INTERNAL_ACTIONS`，口說卡的 `add_recording` 只給 TG，網頁呼叫回 400。
+- 網頁刪除不帶 `expected` 時可能刪到位移後的別筆：handler 宣告 `WEB_REQUIRED_PARAMS`，口說卡的 `delete_entry` 在網頁一定要帶 `expected`。
+- 外語糾錯卡的 TG 上傳語音被新模型擋下：模型收下 `index`、`speaker`、`avatar`（不使用）。
+- 參數錯誤的 422 比筆記不存在、不歸這個 handler 先回：`validate_note_action` 先查筆記，再查參數。
+- 頭像 API 會列出 TG 使用者的照片（檔名帶 chat ID）：網頁只用 `web_avatars`。
+- registry 另外檢查 `INTERNAL_ACTIONS`、`WEB_REQUIRED_PARAMS` 宣告的動作與參數存在；補對應的測試。
