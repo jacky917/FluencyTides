@@ -30,11 +30,11 @@ export function TodaySection({
       }
     >
       {!section ? (
-        <SectionSkeleton height="h-[11.5rem] sm:h-[5.5rem]" />
+        <SectionSkeleton height="h-[11.5rem]" />
       ) : !section.ok ? (
         <SectionErrorNotice error={section.error} onRetry={onRetry} retrying={retrying} />
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3">
           <StatTile
             label="新卡"
             value={section.data.new.count}
