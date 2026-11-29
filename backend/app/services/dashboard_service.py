@@ -1,17 +1,21 @@
 """The web dashboard: card counts, today's reviews, the review trend, and system status.
 
-網頁儀表板：卡片數量、今日複習、複習趨勢與系統狀態（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
+網頁儀表板：卡片數量、今日複習、複習趨勢與系統狀態（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md、
+docs/wip/dashboard_health_FEAT_2026-11-29.md）。
 
 Every section is read in parallel. The three Anki sections and the leech count each have their own timeout,
 and a failure only marks that section as failed; the system status and the creation draft catch every error
 themselves, so the response is always 200 (plan D1). Anki is queried through ``multi`` so each section costs
 one or two round trips to the NAS (D3). The whole response is cached for 60 seconds, but only when nothing
-in it failed, so a recovered service shows up on the next request (D5); the draft is always read fresh.
+in it failed, so a recovered service shows up on the next request (D5); the in-memory parts (the draft, the
+last sync, the model call records) are always read fresh. Everything here only reads, except ``sync_now``,
+which syncs with AnkiWeb for the refresh button.
 
 每個區塊平行讀取。三個 Anki 區塊與頑固卡數量各有逾時，失敗只會把那一塊標成失敗；系統狀態與建卡草稿自己
 接住所有錯誤，所以回應一定是 200（計畫書 D1）。Anki 透過 ``multi`` 查詢，每個區塊只需要一兩次到 NAS 的
 往返（D3）。整份回應快取 60 秒，但只有裡面沒有任何失敗時才快取，服務恢復後下一次請求就看得到（D5）；
-草稿每次都重新讀。
+記憶體裡的部分（草稿、最後一次同步、模型呼叫紀錄）每次都重新讀。這裡都只讀取，只有 ``sync_now`` 例外，
+它為重新整理按鈕和 AnkiWeb 同步。
 """
 
 from __future__ import annotations
@@ -28,18 +32,25 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core import clock
-from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError
+from app.infrastructure.anki.client import (
+    AnkiActionError,
+    AnkiClient,
+    AnkiConnectError,
+    AnkiConnectTimeoutError,
+    SyncRecord,
+)
+from app.infrastructure.call_record import CallRecord, speech_eval_calls, text_llm_calls
 from app.infrastructure.anki.search import deck_term, note_types_query
 from app.infrastructure.llm.routing import GLOBAL_ROUTE_KEY, VOICE_GLOBAL_ROUTE_KEY
 from app.schemas.dashboard import (
     AnkiStatus,
+    CallStatus,
     CardCounts,
     CardStates,
     Count,
     DashboardResponse,
     DatabaseStatus,
     DeckRow,
-    ModelStatus,
     PendingDraft,
     PendingItems,
     ReviewDay,
@@ -519,15 +530,23 @@ async def _probe_anki(anki: AnkiClient) -> AnkiStatus:
     started = time.perf_counter()
     try:
         version = await asyncio.wait_for(anki.get_version(), PROBE_TIMEOUT)
-    except TimeoutError:
+    except (TimeoutError, AnkiConnectTimeoutError):
         logger.warning("儀表板：AnkiConnect 的 version 探測逾時（超過 %g 秒）", PROBE_TIMEOUT)
-        return AnkiStatus(reachable=False, error=f"逾時（超過 {PROBE_TIMEOUT:g} 秒）")
+        return AnkiStatus(reachable=False, kind="timeout", error=f"沒有回應（超過 {PROBE_TIMEOUT:g} 秒）")
+    except AnkiActionError as exc:
+        return AnkiStatus(reachable=False, kind="error", error=str(exc))
     except AnkiConnectError as exc:
-        return AnkiStatus(reachable=False, error=str(exc))
+        # Refused, HTTP errors (a proxy's 502), a dropped network: all unreachable.
+        # 連線被拒、HTTP 錯誤（例如代理回 502）、網路中斷：都是連不上。
+        return AnkiStatus(reachable=False, kind="unreachable", error=str(exc))
     except Exception as exc:  # noqa: BLE001 - the system section must always answer (plan D1) 系統狀態一定要回得來
         logger.exception("儀表板：AnkiConnect 的 version 探測發生未預期的錯誤")
-        return AnkiStatus(reachable=False, error=f"AnkiConnect 的回應無法解讀（{type(exc).__name__}），詳見後端 log")
-    return AnkiStatus(reachable=True, version=version, latency_ms=round((time.perf_counter() - started) * 1000))
+        return AnkiStatus(
+            reachable=False, kind="error", error=f"AnkiConnect 的回應無法解讀（{type(exc).__name__}），詳見後端 log"
+        )
+    return AnkiStatus(
+        reachable=True, kind="ok", version=version, latency_ms=round((time.perf_counter() - started) * 1000)
+    )
 
 
 async def check_database() -> DatabaseStatus:
@@ -560,38 +579,106 @@ async def check_database() -> DatabaseStatus:
     return DatabaseStatus(reachable=True)
 
 
-async def read_global_models() -> tuple[list[ModelStatus], bool, str | None]:
-    """Read the models in effect for the text and voice globals; never raises.
+async def read_llm_settings() -> tuple[str | None, str | None, str | None]:
+    """Check whether the text and voice global settings can be used; never raises.
 
-    讀取文字與語音全域目前生效的模型；不會拋出例外。
+    檢查文字與語音全域設定能不能用；不會拋出例外。
 
-    ``list_routes`` itself handles an unreadable database (it returns the ``.env`` defaults), so only a timeout
-    or a bug ends up in the error.
+    Uses the same check as the tool settings page (``RouteView.problem``: a package the endpoint needs is
+    missing, or the ``.env`` layer is misconfigured). ``list_routes`` handles an unreadable database itself
+    (it returns the ``.env`` defaults), so only a timeout or a bug ends up in the error.
 
+    沿用工具設定頁的檢查（``RouteView.problem``：端點需要的套件沒裝、``.env`` 那一層設定錯誤）。
     ``list_routes`` 自己會處理資料庫讀不到的情況（回傳 ``.env`` 預設），所以只有逾時或程式錯誤會成為錯誤訊息。
 
     Returns:
-        ``(models, whether the stored settings were read, why nothing could be listed)``; the error is ``None``
-        whenever the models were listed
-        ``(模型, 是否讀到存的設定, 列不出來的原因)``；列得出來時錯誤為 ``None``
+        ``(the first problem among the text global's capabilities, the same for the voice global, why the
+        settings could not be read)``; each is ``None`` when fine
+        ``(文字全域各能力中的第一個問題, 語音全域的同上, 讀不到設定的原因)``；沒有問題時各為 ``None``
     """
     from app.services import capability_route_service
 
     try:
-        key_views, read_ok = await asyncio.wait_for(capability_route_service.list_routes(), PROBE_TIMEOUT)
+        # Whether the stored settings were read does not matter here: unreadable stored settings fall back to
+        # the .env defaults, which are what is in effect, and the database line shows the database itself.
+        # 有沒有讀到存的設定在這裡不重要：讀不到時回到 .env 預設，那正是目前生效的設定；資料庫那一列會顯示資料庫本身。
+        key_views, _ = await asyncio.wait_for(capability_route_service.list_routes(), PROBE_TIMEOUT)
     except TimeoutError:
         logger.warning("儀表板：讀取全域模型設定逾時（超過 %g 秒）", PROBE_TIMEOUT)
-        return [], False, f"讀取模型設定逾時（超過 {PROBE_TIMEOUT:g} 秒）"
-    except Exception as exc:  # noqa: BLE001 - one missing row must not hide the other statuses 少一列不能影響其他狀態
+        return None, None, f"讀取模型設定逾時（超過 {PROBE_TIMEOUT:g} 秒）"
+    except Exception as exc:  # noqa: BLE001 - a settings problem must not hide the other statuses 不能影響其他狀態
         logger.exception("儀表板：讀取全域模型設定時發生未預期的錯誤")
-        return [], False, f"讀取模型設定失敗（{type(exc).__name__}），詳見後端 log"
-    models = [
-        ModelStatus(route_key=view.route_key, capability=view.capability, label=view.label, problem=view.problem)
-        for key_view in key_views
-        if key_view.route_key in (GLOBAL_ROUTE_KEY, VOICE_GLOBAL_ROUTE_KEY)
-        for view in key_view.views
-    ]
-    return models, read_ok, None
+        return None, None, f"讀取模型設定失敗（{type(exc).__name__}），詳見後端 log"
+
+    def first_problem(route_key: str) -> str | None:
+        for key_view in key_views:
+            if key_view.route_key == route_key:
+                return next((view.problem for view in key_view.views if view.problem), None)
+        logger.warning("儀表板：能力路由清單裡沒有全域鍵 %s，無法檢查它的設定", route_key)
+        return None
+
+    return first_problem(GLOBAL_ROUTE_KEY), first_problem(VOICE_GLOBAL_ROUTE_KEY), None
+
+
+def _iso(timestamp: float) -> str:
+    """Format a Unix timestamp as ISO 8601 in ``APP_TIMEZONE``.
+
+    把 Unix 時間戳格式化成 ``APP_TIMEZONE`` 的 ISO 8601。
+
+    Args:
+        timestamp: seconds since the epoch
+            自 epoch 起的秒數
+
+    Returns:
+        the time to the second
+        到秒的時間
+    """
+    return datetime.fromtimestamp(timestamp, clock.app_timezone()).isoformat(timespec="seconds")
+
+
+def call_status(record: CallRecord, problem: str | None) -> CallStatus:
+    """Summarize the in-memory record of one kind of model call.
+
+    整理某一種模型呼叫的記憶體紀錄。
+
+    Args:
+        record: the call record
+            呼叫紀錄
+        problem: the settings problem, from ``read_llm_settings``
+            設定的問題，來自 ``read_llm_settings``
+
+    Returns:
+        the status; ``failing`` when the latest failure is later than the latest success
+        狀態；最近一次失敗晚於最近一次成功時 ``failing`` 為真
+    """
+    failure = record.last_failure
+    failing = failure is not None and (record.last_success is None or failure.at > record.last_success)
+    return CallStatus(
+        last_success_at=_iso(record.last_success) if record.last_success is not None else None,
+        last_failure_at=_iso(failure.at) if failure else None,
+        last_error=failure.error if failure else None,
+        last_failure_source=failure.source if failure else None,
+        failing=failing,
+        problem=problem,
+    )
+
+
+def sync_status(record: SyncRecord | None) -> SyncStatus | None:
+    """Convert the Anki client's last sync record for the dashboard.
+
+    把 Anki 客戶端最後一次同步的紀錄轉成儀表板的格式。
+
+    Args:
+        record: the record, or ``None`` if no sync since the backend started
+            紀錄；後端啟動後還沒同步過時為 ``None``
+
+    Returns:
+        the sync status, or ``None``
+        同步狀態，或 ``None``
+    """
+    if record is None:
+        return None
+    return SyncStatus(at=_iso(record.at), ok=record.ok, kind=record.kind, error=record.error)
 
 
 async def read_system(anki: AnkiClient) -> SystemStatus:
@@ -607,22 +694,17 @@ async def read_system(anki: AnkiClient) -> SystemStatus:
         the system status
         系統狀態
     """
-    anki_status, database, (models, models_db_ok, models_error) = await asyncio.gather(
-        _probe_anki(anki), check_database(), read_global_models()
+    anki_status, database, (text_problem, voice_problem, settings_error) = await asyncio.gather(
+        _probe_anki(anki), check_database(), read_llm_settings()
     )
-    record = anki.last_sync
-    last_sync = None
-    if record is not None:
-        at = datetime.fromtimestamp(record.at, clock.app_timezone()).isoformat(timespec="seconds")
-        last_sync = SyncStatus(at=at, ok=record.ok, error=record.error)
     return SystemStatus(
         git_sha=git_sha(),
         anki=anki_status,
-        last_sync=last_sync,
+        last_sync=sync_status(anki.last_sync),
         database=database,
-        models=models,
-        models_db_ok=models_db_ok,
-        models_error=models_error,
+        text_llm=call_status(text_llm_calls, text_problem),
+        speech_eval=call_status(speech_eval_calls, voice_problem),
+        llm_settings_error=settings_error,
     )
 
 
@@ -733,26 +815,93 @@ async def build_dashboard(anki: AnkiClient, registry: HandlerRegistry, session: 
     )
 
 
-def with_current_draft(response: DashboardResponse, session: CreateSession, registry: HandlerRegistry) -> DashboardResponse:
-    """Return ``response`` with the draft read again, since its status changes faster than the cache expires.
+def with_live_state(
+    response: DashboardResponse, anki: AnkiClient, session: CreateSession, registry: HandlerRegistry
+) -> DashboardResponse:
+    """Return ``response`` with the in-memory parts read again: the draft, the last sync, and the model calls.
 
-    回傳重新讀過草稿的 ``response``：草稿狀態變得比快取過期還快。
+    回傳重新讀過記憶體部分的 ``response``：草稿、最後一次同步與模型呼叫紀錄。
+
+    They change faster than the cache expires (a sync from the refresh button, a draft finishing) and cost
+    nothing to read; the settings problems come from the cached response. ``generated_at`` keeps the cached
+    value, so these times can be later than it (by up to the cache's 60 seconds).
+
+    它們變得比快取過期還快（按重新整理的同步、草稿生成完成），而且讀起來不花成本；設定的問題沿用快取的回應。
+    ``generated_at`` 維持快取的值，所以這些時間可能比它晚（最多快取的 60 秒）。
 
     Args:
         response: the dashboard, possibly from the cache
             儀表板，可能來自快取
+        anki: the AnkiConnect client, for its last sync record
+            AnkiConnect 客戶端，取它最後一次同步的紀錄
         session: the site-wide create session
             全站共用的建卡工作階段
         registry: the handler registry
             handler 註冊表
 
     Returns:
-        a copy with the current draft; ``response`` itself is not changed
-        換上目前草稿的副本；``response`` 本身不變
+        a copy with the current values; ``response`` itself is not changed
+        換上目前狀態的副本；``response`` 本身不變
     """
     draft, draft_error = read_draft(session, registry)
-    pending = response.pending.model_copy(update={"draft": draft, "draft_error": draft_error})
-    return response.model_copy(update={"pending": pending})
+    system = response.system
+    return response.model_copy(
+        update={
+            "pending": response.pending.model_copy(update={"draft": draft, "draft_error": draft_error}),
+            "system": system.model_copy(
+                update={
+                    "last_sync": sync_status(anki.last_sync),
+                    "text_llm": call_status(text_llm_calls, system.text_llm.problem),
+                    "speech_eval": call_status(speech_eval_calls, system.speech_eval.problem),
+                }
+            ),
+        }
+    )
+
+
+# One manual sync at a time: the refresh button is disabled only in its own page, so two tabs or devices could
+# otherwise start overlapping forced syncs, and the later one could fail and overwrite the real result.
+# 同一時間只有一次手動同步：重新整理按鈕只在自己那一頁停用，不擋的話兩個分頁或裝置會同時強制同步，
+# 後到的那次可能失敗，蓋掉真正的結果。
+_manual_sync_lock = asyncio.Lock()
+
+
+async def sync_now(anki: AnkiClient) -> SyncStatus | None:
+    """Sync with AnkiWeb right away, ignoring the debounce; never raises.
+
+    馬上和 AnkiWeb 同步，不受防抖限制；不會拋出例外。
+
+    When a manual sync is already running, this waits for it and returns its outcome instead of starting
+    another one.
+
+    已經有一次手動同步在跑時，等它結束並回傳它的結果，不另外再同步一次。
+
+    For the dashboard's refresh button (plan D1). Waits about ``AnkiClient.SYNC_TIMEOUT`` at most (a dropped
+    connection is retried); the outcome is recorded on the client either way, so the dashboard shows it.
+
+    給儀表板的重新整理按鈕用（計畫書 D1）。最長大約等 ``AnkiClient.SYNC_TIMEOUT``（連線中斷會重試）；
+    結果不論成敗都記在客戶端，儀表板會顯示。
+
+    Args:
+        anki: the AnkiConnect client
+            AnkiConnect 客戶端
+
+    Returns:
+        the latest recorded sync, normally this one (a sync triggered elsewhere at the same moment may have
+        finished later); ``None`` only if nothing was recorded
+        最近一次記下的同步，通常就是這一次（同一時間別處觸發的同步可能比較晚結束）；什麼都沒記下時為 ``None``
+    """
+    if _manual_sync_lock.locked():
+        async with _manual_sync_lock:
+            # 只是等前一次結束，不再同步。Only waits for the running sync to finish.
+            logger.info("儀表板：已經有一次手動同步在跑，等它結束並沿用結果")
+        return sync_status(anki.last_sync)
+    async with _manual_sync_lock:
+        try:
+            await anki.sync(raise_errors=False, force=True)
+        except Exception:  # noqa: BLE001 - recorded on the client; the button must get an answer 客戶端已記錄，按鈕要拿到結果
+            logger.exception("儀表板：手動同步時發生未預期的錯誤")
+    return sync_status(anki.last_sync)
 
 
 class DashboardCache:

@@ -9,6 +9,7 @@ import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from 'lucide-react
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card'
 import { Button } from '../ui/button'
 import { Skeleton } from '../ui/skeleton'
+import { InfoPopover, type InfoPopoverTone } from '../shared/InfoPopover'
 import { TINT_HOVER } from '../../lib/interactionStyles'
 import { cn } from '../../lib/utils'
 import type { DashboardSectionError } from '../../types/api'
@@ -54,11 +55,19 @@ export function SectionSkeleton({ height }: { height: string }) {
   return <Skeleton className={cn('w-full', height)} />
 }
 
+/** 各錯誤代碼的簡短說明；完整訊息收在「!」裡。Short texts per error code; the message is behind "!". */
+const SECTION_ERROR_TEXTS: Record<DashboardSectionError['code'], string> = {
+  ANKI_UNREACHABLE: '讀不到 Anki',
+  ANKI_ERROR: 'Anki 回報錯誤',
+  TIMEOUT: '讀取逾時',
+  INTERNAL: '發生未預期的錯誤',
+}
+
 /**
- * 區塊讀不到時的說明與重試。
- * Why a section could not be read, with a retry button.
+ * 區塊讀不到時的簡短原因與重試；完整的錯誤訊息收在「!」的說明框裡。
+ * Why a section could not be read, briefly, with a retry button; the full message is behind "!".
  * @param props.error - 錯誤。The error.
- * @param props.onRetry - 重試（重新整理整個儀表板）。Retries the whole dashboard.
+ * @param props.onRetry - 重試：重新讀取整個儀表板（不同步 AnkiWeb）。Reloads the dashboard without syncing.
  * @param props.retrying - 是否正在重試。Whether a retry is running.
  * @returns 說明 JSX。Notice JSX.
  */
@@ -73,9 +82,12 @@ export function SectionErrorNotice({
 }) {
   return (
     <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4 text-sm">
-      <div className="flex items-start gap-2 text-destructive">
-        <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-        <span>{error.message}</span>
+      <div className="flex items-center gap-2 text-destructive">
+        <XCircle className="h-4 w-4 shrink-0" aria-hidden />
+        <span>{SECTION_ERROR_TEXTS[error.code] ?? '讀不到這個區塊'}</span>
+        <InfoPopover label="錯誤的詳細說明" tone="error">
+          {error.message}
+        </InfoPopover>
       </div>
       <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying}>
         重試
@@ -142,6 +154,9 @@ export function StatTile({
 /** 狀態列的四種狀態。The four states of a status line. */
 export type StatusTone = 'ok' | 'warn' | 'error' | 'idle'
 
+/** 「!」的顏色跟著這一列的狀態。The "!" colour follows the line's state. */
+const EXPLAIN_TONES: Record<StatusTone, InfoPopoverTone> = { ok: 'muted', warn: 'warn', error: 'error', idle: 'muted' }
+
 const TONE_ICONS: Record<StatusTone, { icon: typeof CheckCircle2; className: string; label: string }> = {
   ok: { icon: CheckCircle2, className: 'text-success-foreground', label: '正常' },
   warn: { icon: AlertTriangle, className: 'text-warning-foreground', label: '注意' },
@@ -157,6 +172,8 @@ const TONE_ICONS: Record<StatusTone, { icon: typeof CheckCircle2; className: str
  * @param props.status - 狀態文字，例如「連得到」。The status text.
  * @param props.detail - 細節，例如版本或錯誤訊息。Details.
  * @param props.to - 項目名稱的連結。Where the name links to.
+ * @param props.title - 滑過狀態時的說明。The tooltip of the status.
+ * @param props.explain - 太長、收在「!」裡的說明（錯誤訊息、處理建議）。The long explanation behind "!".
  * @returns 狀態列 JSX。Status line JSX.
  */
 export function StatusLine({
@@ -165,12 +182,16 @@ export function StatusLine({
   status,
   detail,
   to,
+  title,
+  explain,
 }: {
   name: string
   tone: StatusTone
   status: string
   detail?: ReactNode
   to?: string
+  title?: string
+  explain?: ReactNode
 }) {
   const { icon: Icon, className, label } = TONE_ICONS[tone]
   return (
@@ -188,9 +209,14 @@ export function StatusLine({
       </span>
       <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
         {/* 文字用一般文字色，狀態色只給圖示（不只靠顏色）。Status colour on the icon only. */}
-        <span className="flex items-center gap-1.5 font-medium">
+        <span className="flex items-center gap-1.5 font-medium" title={title}>
           <Icon className={cn('h-4 w-4 shrink-0 self-center', className)} aria-label={label} />
           {status}
+          {explain ? (
+            <InfoPopover label={`${name}的說明`} tone={EXPLAIN_TONES[tone]}>
+              {explain}
+            </InfoPopover>
+          ) : null}
         </span>
         {detail && <span className="min-w-0 break-words text-muted-foreground">{detail}</span>}
       </span>
