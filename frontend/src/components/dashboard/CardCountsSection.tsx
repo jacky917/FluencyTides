@@ -35,15 +35,21 @@ export function CardCountsSection({
   onRetry: () => void
   retrying: boolean
 }) {
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set(readHiddenTypes()))
+  const [stored, setStored] = useState<ReadonlySet<string>>(() => new Set(readHiddenTypes()))
   const data = section?.ok ? section.data : null
+  // 記住的清單若把目前所有類型都排除了（例如類型改過，或兩個分頁各關了不同的），當作全部都算，
+  // 開關才不會全部停用。Hiding every current type counts as hiding none, so the toggles stay usable.
+  const hidden = useMemo<ReadonlySet<string>>(
+    () => (data && data.by_type.every((row) => stored.has(typeKey(row))) ? new Set() : stored),
+    [data, stored],
+  )
   const scoped = useMemo(() => (data ? scopeCounts(data, hidden) : null), [data, hidden])
 
   const toggle = (key: string) => {
     const next = new Set(hidden)
     if (next.has(key)) next.delete(key)
     else next.add(key)
-    setHidden(next)
+    setStored(next)
     writeHiddenTypes([...next])
   }
 
@@ -113,7 +119,7 @@ function TypeToggles({
     <div className="flex flex-wrap gap-2" role="group" aria-label="要統計的卡片類型">
       {rows.map((row) => {
         const key = typeKey(row)
-        const on = !hidden.has(key) || counted === 0
+        const on = !hidden.has(key)
         const last = on && counted <= 1
         const Icon = on ? Eye : EyeOff
         return (

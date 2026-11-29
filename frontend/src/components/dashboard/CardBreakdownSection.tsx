@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronDown } from 'lucide-react'
-import { cardsLink, TABLE_LINK } from '../../lib/dashboard'
+import { cardsLink, TABLE_LINK, typeKey } from '../../lib/dashboard'
 import { cn } from '../../lib/utils'
 import type { DashboardCounts, DashboardSection } from '../../types/api'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card'
@@ -89,7 +89,7 @@ function TypeTable({ counts }: { counts: DashboardCounts }) {
         </thead>
         <tbody>
           {counts.by_type.map((row) => (
-            <tr key={row.handler ?? '(other)'} className="border-b last:border-b-0">
+            <tr key={typeKey(row)} className="border-b last:border-b-0">
               <td className={cn('w-full max-w-0 truncate py-1.5 pr-2', !row.handler && 'text-muted-foreground')}>
                 {row.title}
               </td>
