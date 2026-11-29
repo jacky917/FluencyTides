@@ -18,6 +18,33 @@ const DASHBOARD_KEY = ['dashboard'] as const
 const STALE_MS = 60_000
 
 /**
+ * 頁首的後端燈號：最近一次讀取成功是綠燈，失敗（整頁讀不到、背景重抓或按重新整理失敗）是閃爍的紅燈，第一次讀取中是灰燈。
+ * 燈號旁有隱藏文字與滑過說明，不只靠顏色。
+ * The backend light in the header: green when the last fetch worked, pulsing red when it failed,
+ * grey while loading; it carries text for screen readers and a tooltip, not colour alone.
+ * @param props.loaded - 是否已經有資料。Whether there is data.
+ * @param props.failed - 最近一次讀取是否失敗。Whether the last fetch failed.
+ * @returns 燈號 JSX。Light JSX.
+ */
+function BackendStatus({ loaded, failed }: { loaded: boolean; failed: boolean }) {
+  let label = '連線中'
+  let className = 'bg-muted-foreground/40 animate-pulse'
+  if (failed) {
+    label = '後端連不上或回應錯誤'
+    className = 'bg-destructive animate-pulse'
+  } else if (loaded) {
+    label = '後端正常'
+    className = 'bg-status-good'
+  }
+  return (
+    <span role="status" title={label} className="flex items-center">
+      <span className={cn('h-2.5 w-2.5 rounded-full', className)} aria-hidden />
+      <span className="sr-only">{label}</span>
+    </span>
+  )
+}
+
+/**
  * 儀表板（總覽）：今日、複習趨勢、卡片數量、待處理、系統狀態
  * （`docs/wip/dashboard_stats_FEAT_2026-11-28.md`）。每個區塊各自顯示讀不到的原因，其他照常。
  * The dashboard: each section shows its own failure while the rest stay visible.
@@ -25,7 +52,7 @@ const STALE_MS = 60_000
  */
 export default function Dashboard() {
   const queryClient = useQueryClient()
-  const { data, isError, error } = useQuery({
+  const { data, isError, error, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: DASHBOARD_KEY,
     queryFn: () => FluencyTidesAPI.getDashboard(),
     staleTime: STALE_MS,
@@ -43,15 +70,17 @@ export default function Dashboard() {
   const failure = isError ? describeApiError(error) : null
   const backendError = failure && !data ? failure : null
   const staleError = failure && data ? failure.message : null
+  // 燈號看最近一次讀取的結果：自動重抓或按「重新整理」，哪一次比最後一次拿到資料還晚失敗就是紅燈。
+  // The light follows the latest attempt: red when a refetch or a manual refresh failed after the last data.
+  const refreshFailedAt = refresh.isError ? refresh.submittedAt : 0
+  const lastFailed = Math.max(isError ? errorUpdatedAt : 0, refreshFailedAt) > dataUpdatedAt
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-3xl font-bold tracking-tight">總覽</h2>
-          <p className="mt-2 text-muted-foreground">今天的複習、卡片數量與系統狀態。數字點下去會到卡片頁列出那些卡。</p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-3xl font-bold tracking-tight">總覽</h2>
         <div className="flex items-center gap-3">
+          <BackendStatus loaded={Boolean(data)} failed={lastFailed} />
           {data && (
             <span className="text-xs text-muted-foreground" title="後端最多快取 60 秒">
               更新於 {clockTime(data.generated_at)}

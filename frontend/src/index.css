@@ -115,6 +115,7 @@
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-warning-border: var(--warning-border);
+  --color-status-good: var(--status-good);
 
   /* 儀表板的圖表色（儀表板計畫書 D8、D9） */
   --color-chart-bar: var(--chart-bar);
@@ -187,6 +188,8 @@
     --warning: #fffbeb;
     --warning-foreground: #b45309;
     --warning-border: #fcd34d;
+    /* 狀態燈號的綠（dataviz 狀態色的 good，兩種主題同值）。The green of status lights. */
+    --status-good: #0ca30c;
 
     /*
      * 圖表色（dataviz 預設色盤，已用驗證腳本對白底與暗色底檢查）：複習長條是單一數列（藍），今天還在進行中，
@@ -254,6 +257,7 @@
     --warning: rgb(250 178 25 / 0.14);
     --warning-foreground: #fab219;
     --warning-border: rgb(250 178 25 / 0.4);
+    --status-good: #0ca30c;
 
     --chart-bar: #3987e5;
     --chart-bar-today: #184f95;
