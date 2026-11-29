@@ -26,7 +26,7 @@ export function TodaySection({
     <SectionCard
       title="今日"
       description={
-        data ? `今天還要做 ${due.toLocaleString('zh-TW')} 張（依牌組的每日上限，和 Anki 主畫面相同）` : '今天要做與已做的數量'
+        data ? `今天還有 ${due.toLocaleString('zh-TW')} 張待複習（依牌組的每日上限，與 Anki 主畫面一致）` : '今天的待複習與已複習數量'
       }
     >
       {!section ? (

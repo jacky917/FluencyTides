@@ -105,7 +105,7 @@ export interface HeaderStatus {
   issues: HeaderIssue[]
 }
 
-/** 各區塊的名稱，給「部分資料讀不到」列出是哪些。Section names for the partial-failure issue. */
+/** 各區塊的名稱，給「部分資料無法讀取」列出是哪些。Section names for the partial-failure issue. */
 const SECTION_NAMES: readonly [keyof Pick<DashboardResponse, 'today' | 'reviews' | 'counts'>, string][] = [
   ['today', '今日'],
   ['reviews', '複習趨勢'],
@@ -123,15 +123,15 @@ function syncIssue(sync: DashboardSyncStatus | null): HeaderIssue | null {
   if (!sync || sync.ok) return null
   switch (sync.kind) {
     case 'full_sync':
-      return { text: 'Anki需要手動同步' }
+      return { text: 'Anki 需要手動同步' }
     case 'not_logged_in':
-      return { text: 'Anki未登入AnkiWeb' }
+      return { text: 'AnkiWeb 未登入' }
     case 'unreachable':
     case 'timeout':
-      return { text: '上次同步Anki沒回應' }
+      return { text: '上次同步無回應' }
     default:
       // failed，以及之後新增、這裡還不認得的原因：一律當成失敗。Unknown kinds count as failures too.
-      return { text: 'AnkiWeb同步失敗' }
+      return { text: 'AnkiWeb 同步失敗' }
   }
 }
 
@@ -152,8 +152,8 @@ export function headerStatus(
 ): HeaderStatus {
   if (state.lastFailed) {
     // 已經有資料時畫面上留著舊資料，要說清楚是什麼時候的。Old data stays on screen; say how old.
-    const detail = data ? `顯示的是 ${clockTime(data.generated_at)} 的資料` : undefined
-    return { tone: 'error', text: '後端連不上', issues: [{ text: '後端連不上或回應錯誤', detail }] }
+    const detail = data ? `目前顯示 ${clockTime(data.generated_at)} 的資料` : undefined
+    return { tone: 'error', text: '後端無法連線', issues: [{ text: '後端無法連線或回應錯誤', detail }] }
   }
   if (!data) return { tone: 'loading', text: null, issues: [] }
 
@@ -161,24 +161,24 @@ export function headerStatus(
   const errors: HeaderIssue[] = []
   const warnings: HeaderIssue[] = []
   const ankiDown = system.anki.kind === 'unreachable' || system.anki.kind === 'timeout'
-  if (system.anki.kind === 'unreachable') errors.push({ text: 'Anki連不上' })
-  if (system.anki.kind === 'timeout') errors.push({ text: 'Anki沒有回應' })
+  if (system.anki.kind === 'unreachable') errors.push({ text: 'Anki 無法連線' })
+  if (system.anki.kind === 'timeout') errors.push({ text: 'Anki 無回應' })
 
   if (state.syncRequestError) warnings.push({ text: '同步請求失敗', detail: state.syncRequestError })
   const fromSync = syncIssue(system.last_sync)
   // Anki 現在就連不上時，上次同步的「沒回應」不另外列。Not repeated while Anki is down right now.
-  if (fromSync && !(ankiDown && fromSync.text === '上次同步Anki沒回應')) warnings.push(fromSync)
-  if (system.anki.kind === 'error') warnings.push({ text: 'AnkiConnect回應異常' })
-  if (!system.database.reachable) warnings.push({ text: '資料庫連不上' })
-  if (system.text_llm.failing || system.speech_eval.failing) warnings.push({ text: 'LLM最近失敗' })
-  if (system.text_llm.problem || system.speech_eval.problem) warnings.push({ text: 'LLM設定有問題' })
-  if (system.llm_settings_error) warnings.push({ text: '讀不到模型設定' })
-  if (pending.draft_error) warnings.push({ text: '建卡草稿讀不到' })
+  if (fromSync && !(ankiDown && fromSync.text === '上次同步無回應')) warnings.push(fromSync)
+  if (system.anki.kind === 'error') warnings.push({ text: 'AnkiConnect 回應異常' })
+  if (!system.database.reachable) warnings.push({ text: '資料庫無法連線' })
+  if (system.text_llm.failing || system.speech_eval.failing) warnings.push({ text: 'LLM 呼叫失敗' })
+  if (system.text_llm.problem || system.speech_eval.problem) warnings.push({ text: 'LLM 設定有誤' })
+  if (system.llm_settings_error) warnings.push({ text: '無法讀取模型設定' })
+  if (pending.draft_error) warnings.push({ text: '無法讀取建卡草稿' })
   // Anki 現在連不上時各區塊一定讀不到，原因已經在紅燈裡，不另外列。Sections fail anyway while Anki is down.
   if (!ankiDown) {
     const failed = SECTION_NAMES.filter(([key]) => !data[key].ok).map(([, name]) => name)
     if (!pending.leeches.ok) failed.push('頑固卡')
-    if (failed.length > 0) warnings.push({ text: '部分資料讀不到', detail: failed.join('、') })
+    if (failed.length > 0) warnings.push({ text: '部分資料無法讀取', detail: failed.join('、') })
   }
 
   const issues = [...errors, ...warnings]
@@ -211,27 +211,27 @@ export interface StatusLineContent {
 /**
  * 「AnkiWeb 同步」那一列：要人工處理、上次同步時連不上都是黃色（現在連不連得到看 AnkiConnect 那一列）。
  * The AnkiWeb sync line; a past sync's problems are amber, the AnkiConnect line tells the present.
- * @param sync - 最後一次同步；這次啟動後還沒同步時為 null。The last sync, or null.
+ * @param sync - 最後一次同步；尚未同步時為 null。The last sync, or null.
  * @param now - 現在（算相對時間）。Now, for relative times.
  * @returns 這一列的內容。The line.
  */
 export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLineContent {
-  if (!sync) return { tone: 'idle', status: '這次啟動後還沒同步', detail: '按右上角的重新整理會同步' }
+  if (!sync) return { tone: 'idle', status: '尚未同步', detail: '按右上角「重新整理」即可同步' }
   const when = relativeTime(sync.at, now)
-  if (sync.ok) return { tone: 'ok', status: `${when}成功`, detail: null }
+  if (sync.ok) return { tone: 'ok', status: `${when}同步完成`, detail: null }
   switch (sync.kind) {
     case 'full_sync':
       return { tone: 'warn', status: '需要手動同步', detail: null, explain: sync.error }
     case 'not_logged_in':
       return { tone: 'warn', status: '未登入 AnkiWeb', detail: null, explain: sync.error }
     case 'unreachable':
-      return { tone: 'warn', status: `${when}Anki 連不上`, detail: null, explain: sync.error }
+      return { tone: 'warn', status: `${when}同步時無法連線`, detail: null, explain: sync.error }
     case 'timeout':
-      return { tone: 'warn', status: `${when}Anki 沒有回應`, detail: null, explain: sync.error }
+      return { tone: 'warn', status: `${when}同步時無回應`, detail: null, explain: sync.error }
     default:
       return {
         tone: 'warn',
-        status: `${when}失敗`,
+        status: `${when}同步失敗`,
         detail: null,
         explain: `${sync.error}（請到電腦版 Anki 手動同步一次確認）`,
       }
@@ -246,24 +246,24 @@ export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLin
  * @returns 這一列的內容。The line.
  */
 export function callLine(call: DashboardCallStatus, now: Date): StatusLineContent {
-  if (call.problem) return { tone: 'warn', status: '設定有問題', detail: null, explain: call.problem }
+  if (call.problem) return { tone: 'warn', status: '設定有誤', detail: null, explain: call.problem }
   if (call.failing && call.last_failure_at) {
     return {
       tone: 'warn',
       status: `${relativeTime(call.last_failure_at, now)}失敗`,
       detail: null,
       explain: call.last_error ?? undefined,
-      title: call.last_failure_source ? `失敗的是 ${call.last_failure_source}` : undefined,
+      title: call.last_failure_source ? `失敗來源：${call.last_failure_source}` : undefined,
     }
   }
   if (call.last_success_at) return { tone: 'ok', status: `${relativeTime(call.last_success_at, now)}成功`, detail: null }
-  return { tone: 'idle', status: '這次啟動後還沒用過', detail: null }
+  return { tone: 'idle', status: '啟動後尚未使用', detail: null }
 }
 
 /** 建卡草稿的狀態名稱。Display names of the draft statuses. */
 export const DRAFT_STATUS_LABELS: Record<DraftStatus, string> = {
   generating: '生成中',
-  ready: '等你確認',
+  ready: '待確認',
   failed: '生成失敗',
   creating: '建立中',
   form_creating: '填表建卡中',
