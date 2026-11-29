@@ -62,6 +62,12 @@ export const StoryAPI = {
   createSave: (gameId: string, body: { line_id: number; slot: string; route_preset?: string | null }): Promise<Blob> =>
     storyClient.post(`${game(gameId)}/saves`, body, { responseType: 'blob' }).then((r) => r.data),
 
+  /**
+   * 遊戲宣傳圖網址（同源，給 `<img>` 用；`name` 例 `cover-640x360`，由 `backend/scripts/story/make_game_art.py` 產生）。
+   * 沒有圖時後端回 404，呼叫端要準備沒有圖的樣式。Game art URL; a 404 means no art.
+   */
+  artUrl: (gameId: string, name: string): string => `/api/v1/story${game(gameId)}/art/${encodeURIComponent(name)}`,
+
   /** 縮圖網址（同源，給 `<img>` 用）。Thumbnail URL. */
   thumbUrl: (gameId: string, thumb: string): string => `/api/v1/story${game(gameId)}/thumbs/${encodeURIComponent(thumb)}`,
 

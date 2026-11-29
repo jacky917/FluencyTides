@@ -16,6 +16,7 @@ require ``verify_api_key``; business errors become ``{"error_code", "message"}``
 - ``GET  /story/games/{game}/voices/{voice}``: line voice MP3 (same as above; ``voice`` is
   ``game_lines.voice_file``)
 - ``GET  /story/games/{game}/bgm/{code}``: BGM audio (reserved; ``code`` is ``game_bgm_tracks.code``)
+- ``GET  /story/games/{game}/art/{name}``: game art WebP for the game list (``cover-640x360`` and so on)
 
 ``{game}`` must match ``[A-Za-z0-9_-]{1,64}``; anything else is a 404 (it goes into asset object
 keys).
@@ -36,6 +37,11 @@ match ``[A-Za-z0-9_]{1,32}`` without an extension; the backend tries ``story/{ga
 then ``.mp3``, and ``Content-Type`` follows the file found. Likewise, files are not kept in the
 memory cache and get a one-year ``immutable`` cache.
 
+Game art is not part of a build: ``backend/scripts/story/make_game_art.py`` writes
+``story/{game}/art/{name}.webp``, and it may be replaced at any time, so it is not kept in the memory cache and
+gets a one-day cache instead of ``immutable``. Names must match ``[a-z][a-z0-9-]{0,39}`` (optionally with
+``.webp``); a missing image is a 404 and the frontend falls back to a card without art.
+
 計畫 docs/wip/story_flowchart_FEAT_2026-10-31.md D11。所有端點都在 ``/api/v1/story`` 之下、需要
 ``verify_api_key``；業務錯誤轉成 ``{"error_code", "message"}``。
 
@@ -49,6 +55,7 @@ memory cache and get a one-year ``immutable`` cache.
 - ``GET  /story/games/{game}/thumbs/{hash}``             縮圖（後端代讀，見下）
 - ``GET  /story/games/{game}/voices/{voice}``            台詞語音 MP3（同上，``voice`` 是 ``game_lines.voice_file``）
 - ``GET  /story/games/{game}/bgm/{code}``                BGM 音檔（預留；``code`` 是 ``game_bgm_tracks.code``）
+- ``GET  /story/games/{game}/art/{name}``                遊戲清單用的宣傳圖 WebP（``cover-640x360`` 等）
 
 ``{game}`` 只接受 ``[A-Za-z0-9_-]{1,64}``，其他一律 404（它會進素材的物件鍵）。
 
@@ -62,6 +69,10 @@ BGM 是預留的端點：音檔還沒有（在遊戲的加密封包裡，不解�
 ``bgm_audio`` 時才提供（``capabilities.bgm`` 同一個開關），否則一律 404。代號只接受
 ``[A-Za-z0-9_]{1,32}``、不帶副檔名；後端依序找 ``story/{game}/bgm/{code}.ogg``、``.mp3``，
 ``Content-Type`` 跟著找到的檔案。同樣不進記憶體快取、帶一年的 ``immutable`` 快取。
+
+遊戲宣傳圖不屬於建置版本：由 ``backend/scripts/story/make_game_art.py`` 寫成
+``story/{game}/art/{name}.webp``，隨時可能被換掉，所以不進記憶體快取，改帶一天的快取而不是 ``immutable``。
+圖名只接受 ``[a-z][a-z0-9-]{0,39}``（可帶 ``.webp``）；圖不存在時 404，前端改顯示沒有圖的卡片。
 """
 
 from __future__ import annotations
@@ -83,6 +94,7 @@ router = APIRouter(prefix="/story", tags=["Story"], dependencies=[Depends(verify
 _NOT_FOUND = {404: {"model": ErrorResponse, "description": "遊戲、版本、節點或台詞不存在"}}
 _UNAVAILABLE = {503: {"model": ErrorResponse, "description": "素材來源（本機資料夾或 MinIO）暫時讀不到"}}
 _IMMUTABLE = {"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"}
+_ART_CACHE = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
 
 
 def get_story_service(request: Request) -> StoryService:
@@ -397,3 +409,26 @@ async def read_bgm(game_id: str, code: str, service: StoryService = Depends(get_
     """
     data, media_type = await service.bgm(game_id, code)
     return Response(content=data, media_type=media_type, headers=_IMMUTABLE)
+
+
+@router.get("/games/{game_id}/art/{name}", summary="遊戲宣傳圖", response_class=Response,
+            responses={200: {"content": {"image/webp": {}}}, **_NOT_FOUND, **_UNAVAILABLE})
+async def read_art(game_id: str, name: str, service: StoryService = Depends(get_story_service)) -> Response:
+    """Return a piece of game art (WebP) for the game list.
+
+    回傳遊戲清單用的遊戲宣傳圖（WebP）。
+
+    Args:
+        game_id: the game ID
+            遊戲 ID
+        name: the art name, optionally with ``.webp``, for example ``cover-640x360``
+            圖名，可帶 ``.webp``，例 ``cover-640x360``
+        service: the shared story service
+            共用的劇情服務
+
+    Returns:
+        the WebP with a one-day cache header (art can be replaced, so it is not ``immutable``)
+        帶一天快取標頭的 WebP（宣傳圖可能被換掉，所以不是 ``immutable``）
+    """
+    data = await service.art(game_id, name.removesuffix(".webp"))
+    return Response(content=data, media_type="image/webp", headers=_ART_CACHE)

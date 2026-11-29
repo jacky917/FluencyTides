@@ -71,7 +71,8 @@ BGM_CODE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 #: BGM suffixes tried in the API's order; only the first match is uploaded.
 BGM_SUFFIXES = (".ogg", ".mp3")
 #: 上傳到 MinIO 時依副檔名設定的 Content-Type。Content types by suffix.
-CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".mp3": "audio/mpeg", ".ogg": "audio/ogg"}
+CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".mp3": "audio/mpeg", ".ogg": "audio/ogg",
+                 ".webp": "image/webp"}
 
 
 # ============================================================================
