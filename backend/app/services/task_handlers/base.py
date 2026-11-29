@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -43,6 +43,13 @@ from app.services.task_handlers.capabilities import (
 #: The named action that flips a card-face switch (``CARD_TOGGLES``); the base class implements it.
 #: 切換卡面開關（``CARD_TOGGLES``）的具名動作；由基底實作。
 SET_TOGGLE = "set_toggle"
+
+#: What a media parameter of a named action takes from the web (``ACTION_MEDIA``): an ``audio`` or ``image`` upload,
+#: or ``avatar``: an image upload or one of the built-in avatars (``GET /avatars``). Blank is always allowed.
+#: 具名動作的媒體參數從網頁能填什麼（``ACTION_MEDIA``）：``audio``、``image`` 的上傳，或 ``avatar``：圖片上傳或內建
+#: 頭像（``GET /avatars``）之一。空白一律可以。
+ActionMediaKind = Literal["audio", "image", "avatar"]
+ACTION_MEDIA_KINDS: tuple[str, ...] = get_args(ActionMediaKind)
 
 
 class ActionParams(BaseModel):
@@ -76,10 +83,11 @@ def parse_action_params[P: BaseModel](model: type[P], parameters: Mapping[str, o
 
     在 handler 裡驗證動作參數，失敗時轉成業務錯誤。
 
-    TG and other internal callers get the same Chinese message as before; the web API validates first in
-    ``NoteService.run_note_action`` and answers 422 with field locations instead.
+    Internal callers such as TG get an ``InvalidNoteFieldsError`` worded 「{action} 的參數不正確：欄位：原因」; the web
+    API validates first (``NoteService.validate_note_action``) and answers 422 with field locations instead.
 
-    TG 等內部呼叫端拿到和以前一樣的中文訊息；網頁 API 先在 ``NoteService.run_note_action`` 驗證，回 422 並指出欄位。
+    TG 等內部呼叫端拿到 ``InvalidNoteFieldsError``，訊息是「{action} 的參數不正確：欄位：原因」；網頁 API 先驗證
+    （``NoteService.validate_note_action``），回 422 並指出欄位。
 
     Args:
         model: the parameter model of the action
@@ -260,10 +268,13 @@ class BaseHandler(ABC):
             plan D3)
             每個具名動作的參數模型（``ActionParams`` 的子類別）；``CAPABILITIES.actions`` 的每個動作都要有，網頁 API
             才能在寫入前驗證（card_face_deep_links 計畫書 D3）
-        ACTION_MEDIA: per action, the parameters that may hold a web upload (a ``POST /media`` file name); the web API
-            stores those files in Anki only when the action succeeds (``media_commit``)
-            每個動作裡可以填網頁上傳檔名（``POST /media``）的參數；網頁 API 在動作成功時才把那些檔案存進 Anki
-            （``media_commit``）
+        ACTION_MEDIA: per action, its media parameters and what each takes from the web (``ActionMediaKind``). The web
+            API accepts only an upload of that kind (``POST /media``), a built-in avatar for ``avatar``, or blank, and
+            stores the uploads in Anki only when the action succeeds (``media_commit``). TG calls are not checked here:
+            its files are already in Anki.
+            每個動作的媒體參數，以及各自從網頁能填什麼（``ActionMediaKind``）。網頁 API 只收那個種類的上傳
+            （``POST /media``）、``avatar`` 另收內建頭像，或空白，並在動作成功時才把上傳存進 Anki（``media_commit``）。
+            TG 的呼叫不在這裡檢查：它的檔案已經在 Anki 裡。
         CARD_TOGGLES: the card-face switches stored as tags (card_face_deep_links plan D4); declaring any requires
             the ``set_toggle`` action
             存在標籤裡的卡面開關（card_face_deep_links 計畫書 D4）；有宣告就要開放 ``set_toggle`` 動作
@@ -271,7 +282,7 @@ class BaseHandler(ABC):
 
     CAPABILITIES: ClassVar[HandlerCapabilities] = HandlerCapabilities()
     ACTION_PARAMS: ClassVar[Mapping[str, type[ActionParams]]] = {}
-    ACTION_MEDIA: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+    ACTION_MEDIA: ClassVar[Mapping[str, Mapping[str, ActionMediaKind]]] = {}
     CARD_TOGGLES: ClassVar[tuple[CardToggle, ...]] = ()
     GRAPH: ClassVar[GraphSpec] = GraphSpec()
     RELATION_LABEL_FIELD: ClassVar[str | None] = None
@@ -296,6 +307,35 @@ class BaseHandler(ABC):
             欄位按鈕；沒有宣告時為空
         """
         return self.SEARCH_FIELDS
+
+    def parse_action(self, parameters: Mapping[str, object]) -> ActionParams:
+        """Validate a named action's parameters with the model declared for it in ``ACTION_PARAMS``.
+
+        以 ``ACTION_PARAMS`` 為這個動作宣告的模型驗證參數。
+
+        Handlers parse through this rather than naming the model again, so the web API's pre-check and the action
+        itself always use the same model.
+
+        handler 經這裡解析，不再自己寫一次模型名稱：網頁 API 的事前驗證與動作本身用的一定是同一個模型。
+
+        Args:
+            parameters: the action parameters, including ``action``
+                動作參數，含 ``action``
+
+        Returns:
+            the validated parameters (an instance of the declared model)
+            驗證後的參數（宣告的模型的實例）
+
+        Raises:
+            HandlerOperationUnsupportedError: if no model is declared for the action
+                若這個動作沒有宣告模型
+            InvalidNoteFieldsError: if the parameters are invalid
+                若參數格式不對
+        """
+        model = self.ACTION_PARAMS.get(str(parameters.get("action")))
+        if model is None:
+            raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{parameters.get('action')}")
+        return parse_action_params(model, parameters)
 
     def card_toggles(self, tags: Iterable[str]) -> list[dict[str, object]]:
         """Return the state of every card-face switch, read from the note's tags.
@@ -336,6 +376,8 @@ class BaseHandler(ABC):
                 ``{"action": "set_toggle", "name", "field", "on"}``
 
         Raises:
+            AnkiConnectError: if adding or removing the tag fails
+                若加減標籤失敗
             InvalidNoteFieldsError: if the parameters are invalid, the switch is not declared, or the field does not
                 fit it
                 若參數格式不對、開關沒有宣告，或欄位和開關對不上
@@ -441,18 +483,24 @@ class BaseHandler(ABC):
                 關聯服務
             note_id: the note ID
                 筆記 ID
-            parameters: ``{"action": "update_fields", "fields": {field name: value}}``
-                ``{"action": "update_fields", "fields": {欄位名: 值}}``
+            parameters: ``{"action": "update_fields", "fields": {field name: value}}``, or (with ``CARD_TOGGLES``)
+                ``{"action": "set_toggle", "name", "field", "on"}``, see :meth:`set_toggle`
+                ``{"action": "update_fields", "fields": {欄位名: 值}}``，或（有 ``CARD_TOGGLES`` 時）
+                ``{"action": "set_toggle", "name", "field", "on"}``，見 ``set_toggle``
 
         Raises:
+            AnkiConnectError: if ``set_toggle`` cannot change the tag
+                若 ``set_toggle`` 改不了標籤
             FieldMismatchError: if a field does not belong to this note type
                 若欄位不屬於這個筆記類型
             FieldNotEditableError: if a JSON field is given
                 若改了 JSON 欄位
-            HandlerOperationUnsupportedError: if the action is not ``update_fields``
-                若動作不是 ``update_fields``
-            InvalidNoteFieldsError: if ``fields`` is not a ``{field name: value}`` mapping
-                若 ``fields`` 不是 ``{欄位名: 值}``
+            HandlerOperationUnsupportedError: if the action is neither ``update_fields`` nor (with ``CARD_TOGGLES``)
+                ``set_toggle``
+                若動作不是 ``update_fields``，也不是（有 ``CARD_TOGGLES`` 時的）``set_toggle``
+            InvalidNoteFieldsError: if ``fields`` is not a ``{field name: value}`` mapping, or the ``set_toggle``
+                parameters do not fit a declared switch
+                若 ``fields`` 不是 ``{欄位名: 值}``，或 ``set_toggle`` 的參數對不上宣告的開關
             MediaFieldInvalidError: if a media field is neither a file name obtained from an upload nor its
                 original value
                 若媒體欄位填的不是上傳取得的檔名，也不是原本的值

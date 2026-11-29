@@ -165,7 +165,7 @@ class TestActionApi:
         assert _error(_act(client, "speaking_coach", 1, "set_photo", {"filename": ""})) == (
             400, "HANDLER_OPERATION_UNSUPPORTED")
         assert _error(_act(client, "vocabulary_mining", 4, "add_audio", {})) == (400, "HANDLER_OPERATION_UNSUPPORTED")
-        # 舊的 delete_recording 已由 delete_entry 取代
+        # 沒有宣告的動作名稱
         assert _error(_act(client, "speaking_coach", 1, "delete_recording", {"index": 0})) == (
             400, "HANDLER_OPERATION_UNSUPPORTED")
         assert client.anki.updated == []
@@ -180,6 +180,37 @@ class TestActionApi:
         empty = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Prompt_Audios", "index": "last"})
         assert _error(empty) == (409, "JSON_LIST_EMPTY")
         assert client.anki.updated == []
+
+    def test_action_in_the_body_is_refused(self, client):
+        """動作名稱在網址上：body 帶 action（想換成別的動作）回 422，不會被默默蓋掉。"""
+        response = _act(client, "speaking_coach", 1, "delete_entry",
+                        {"action": "add_audio", "field_name": "Recordings", "index": 0})
+        assert response.status_code == 422 and response.json()["detail"][0]["loc"] == ["body", "action"]
+        assert client.anki.updated == []
+
+    def test_validation_errors_after_the_write_are_not_422(self, client):
+        """寫入之後才拋的 ValidationError（例如解析 Anki 的回應）是伺服器錯誤，不能說成「參數錯了」。"""
+        from pydantic import BaseModel, ValidationError
+
+        class Reply(BaseModel):
+            noteId: int
+
+        try:
+            Reply.model_validate({})
+        except ValidationError as exc:
+            broken = exc
+        from app.services.note_service import NoteService
+
+        with mock.patch.object(NoteService, "get", mock.AsyncMock(side_effect=broken)):
+            response = _act(client, "speaking_coach", 1, "delete_entry", {"field_name": "Recordings", "index": 0})
+        assert response.status_code == 500
+
+    def test_delete_with_the_entry_seen_refuses_a_shifted_index(self, client):
+        """帶上看到的那一筆：連點兩下（或別處刪過）時，第二次不會刪到下一筆。"""
+        body = {"field_name": "Recordings", "index": 0, "expected": RECORDINGS[0]}
+        assert _act(client, "speaking_coach", 1, "delete_entry", body).status_code == 200
+        assert _error(_act(client, "speaking_coach", 1, "delete_entry", body)) == (409, "JSON_ITEM_CHANGED")
+        assert client.anki.items(1, "Recordings") == RECORDINGS[1:]
 
     def test_person_actions_are_reachable(self, client):
         """人脈卡既有的一鍵動作（標成完成、刪除一筆）不必另外開端點。"""
@@ -230,6 +261,30 @@ class TestActionMedia:
         assert _error(response) == (410, "MEDIA_UPLOAD_EXPIRED")
         assert client.anki.updated == []
 
+    @pytest.mark.parametrize(
+        ("handler", "note_id", "body"),
+        [
+            ("speaking_coach", 1, {"field_name": "Prompt_Audios", "audio": IMAGE}),  # 音檔欄填了圖片
+            ("speaking_coach", 1, {"field_name": "Prompt_Audios", "audio": AUDIO, "avatar": AUDIO}),  # 頭像填了音檔
+            ("person_profile", 3, {"filename": AUDIO}),  # 照片填了音檔
+            ("speaking_coach", 1, {"field_name": "Prompt_Audios", "audio": "rec_x.ogg"}),  # 不是網頁上傳
+            ("speaking_coach", 1, {"field_name": "Prompt_Audios", "audio": AUDIO, "avatar": "nobody.jpg"}),  # 沒有這個頭像
+        ],
+        ids=["image-as-audio", "audio-as-avatar", "audio-as-photo", "not-an-upload", "unknown-avatar"],
+    )
+    def test_media_parameters_must_be_uploads_of_their_kind(self, client, staging, handler, note_id, body):
+        staging.put(AUDIO, MP3)
+        staging.put(IMAGE, PNG)
+        action = "set_photo" if handler == "person_profile" else "add_audio"
+        assert _error(_act(client, handler, note_id, action, body)) == (422, "MEDIA_FIELD_INVALID")
+        assert client.anki.media == {} and client.anki.updated == []
+        assert staging.read(AUDIO) == MP3 and staging.read(IMAGE) == PNG
+
+    def test_photo_upload_through_set_photo(self, client, staging):
+        staging.put(IMAGE, PNG)
+        assert _act(client, "person_profile", 3, "set_photo", {"filename": IMAGE}).status_code == 200
+        assert client.anki.media == {IMAGE: PNG} and client.anki.value(3, "Photo") == f'<img src="{IMAGE}">'
+
     def test_built_in_avatar_is_copied_into_anki(self, client, staging):
         staging.put(AUDIO, MP3)
         body = {"field_name": "Prompt_Audios", "index": "JA", "audio": AUDIO, "avatar": "綾地寧々.png", "speaker": ""}
@@ -251,7 +306,7 @@ class TestSpeakingActions:
         anki = ActionAnki([_coach(Prompt_Audios=json.dumps([{"audio": "a.mp3"}, {"audio": "b.mp3"}])), _trilingual()])
         service = _service(anki)
         _run(service.run_action(1, "delete_entry", {"field_name": "References", "index": "last"}))
-        _run(service.run_action(1, "delete_entry", {"field_name": "Prompt_Audios", "index": "0"}))
+        _run(service.run_action(1, "delete_entry", {"field_name": "Prompt_Audios", "index": 0}))
         _run(service.run_action(2, "delete_entry", {"field_name": "References_JA", "index": 0}))
         assert anki.items(1, "References") == REFERENCES[:1]
         assert anki.items(1, "Prompt_Audios") == [{"audio": "b.mp3"}]
@@ -273,6 +328,22 @@ class TestSpeakingActions:
                                                   "speaker": "Ken"}))
         assert [item["audio"] for item in anki.items(1, "Prompt_Audios")] == ["y.mp3", "a.mp3", "z.mp3"]
         assert anki.items(1, "Prompt_Audios")[0] == {"audio": "y.mp3", "speaker": "Ken", "avatar": ""}
+
+    @pytest.mark.parametrize(
+        ("note_id", "field", "index"),
+        [(1, "Prompt_Audios", "last"), (1, "References", "0"), (2, "Prompt_Audios", "JA"), (2, "References_JA", "1")],
+        ids=["coach-prompt", "coach-reference", "trilingual-prompt", "trilingual-reference"],
+    )
+    def test_every_audio_path_copies_the_built_in_avatar(self, avatars, note_id, field, index):
+        """TG 選了內建頭像：四種加音檔的位置都先把頭像存進 Anki，卡面才不會破圖。"""
+        anki = ActionAnki([_coach(), _trilingual()])
+        _run(_service(anki).run_action(note_id, "add_audio", {"field_name": field, "index": index, "audio": "rec_a.ogg",
+                                                             "avatar": "coach.jpg", "speaker": "coach"}))
+        assert anki.media["coach.jpg"] == (avatars / "coach.jpg").read_bytes()
+        items = anki.items(note_id, field)
+        entry = items[-1] if field == "Prompt_Audios" else items[int(index)]["audios"][-1]
+        assert {key: entry[key] for key in ("audio", "speaker", "avatar")} == {
+            "audio": "rec_a.ogg", "speaker": "coach", "avatar": "coach.jpg"}
 
     def test_trilingual_prompt_audio_overwrites_the_same_language(self):
         anki = ActionAnki([_trilingual(Prompt_Audios=json.dumps([{"lang": "JA", "audio": "old.mp3"}]))])
@@ -297,7 +368,7 @@ class TestSpeakingActions:
         assert anki.updated == []
 
     def test_reference_audio_on_a_missing_answer_is_refused(self):
-        """以前會默默什麼都不寫、照樣回報成功；現在明說那一筆不在了。"""
+        """參考回答不存在時拒絕（JSON_ITEM_CHANGED），什麼都不寫。"""
         anki = ActionAnki([_coach(References="[]")])
         with pytest.raises(JsonItemChangedError):
             _run(_service(anki).run_action(1, "add_audio", {"field_name": "References", "index": "last",
@@ -328,6 +399,17 @@ class TestAvatars:
     @pytest.mark.parametrize("name", ["notes.txt", "nope.jpg", "..%2Fsecret.jpg", "%2E%2E"])
     def test_only_listed_avatars_are_served(self, client, name):
         assert client.get(f"/api/v1/avatars/{name}").status_code == 404
+
+    @pytest.mark.parametrize("name", ["../coach.jpg", "sub/coach.jpg", "..", "", "notes.txt", "My Avatar.png"])
+    def test_avatar_path_only_resolves_listed_names(self, avatars, name):
+        (avatars / "My Avatar.png").write_bytes(PNG)
+        assert avatar_service.avatar_path(name) is None
+
+    def test_names_a_card_cannot_hold_are_not_listed(self, avatars):
+        """含空白、括號的檔名卡片存不下：不列出來，免得選了之後加音檔失敗。"""
+        (avatars / "My Avatar.png").write_bytes(PNG)
+        (avatars / "a(1).jpg").write_bytes(PNG)
+        assert avatar_service.system_avatars() == ["coach.jpg", "綾地寧々.png"]
 
     def test_tg_photo_becomes_an_avatar(self, avatars):
         """TG 傳來的自訂照片：存進頭像目錄（之後可以再選）與 Anki 的媒體。"""
@@ -366,6 +448,20 @@ class TestToggles:
         assert client.anki.notes[3].tags == []
         _act(client, "person_profile", 3, "set_toggle", {"name": "text_unmasked", "on": True})
         assert client.anki.notes[3].tags == [TEXT_UNMASKED_TAG]
+
+    def test_every_declared_switch_can_be_flipped(self):
+        """每個 handler 宣告的每個開關都真的能經 set_toggle 打開、關掉（覆寫 execute_update 的 handler 要轉給基底）。"""
+        from app.services.task_handlers.registry import handler_registry
+
+        for handler in handler_registry.all_handlers():
+            for toggle in handler.CARD_TOGGLES:
+                anki = ActionAnki([_model_note(9, handler.supported_models[0])])
+                service = _service(anki)
+                for field in toggle.fields or (None,):
+                    _run(service.run_action(9, "set_toggle", {"name": toggle.name, "field": field, "on": True}))
+                    assert toggle.tag_for(field) in anki.notes[9].tags
+                    _run(service.run_action(9, "set_toggle", {"name": toggle.name, "field": field, "on": False}))
+                    assert anki.notes[9].tags == []
 
     @pytest.mark.parametrize(
         "body",
@@ -424,6 +520,15 @@ class TestTopicsApi:
             assert client.post(self.URL.format(3)).status_code == 422
         with mock.patch.object(topics, "suggest", mock.AsyncMock(side_effect=LLMServiceError("額度用完"))):
             assert client.post(self.URL.format(3)).status_code == 502
+
+    def test_broken_template_is_500_and_logged_with_traceback(self, client, caplog):
+        from app.core.template_engine import TemplateEngineError
+
+        with mock.patch.object(topics, "suggest", mock.AsyncMock(side_effect=TemplateEngineError("模板壞了"))):
+            response = client.post(self.URL.format(3))
+        assert response.status_code == 500
+        [record] = [r for r in caplog.records if "提示詞模板有誤" in r.getMessage()]
+        assert record.exc_info is not None
 
 
 # =============================================================================

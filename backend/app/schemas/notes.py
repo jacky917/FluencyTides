@@ -197,8 +197,10 @@ class JsonFieldState(BaseModel):
 
     items: list[Any] = Field(description="解析好的清單；欄位壞掉時為空")
     fingerprints: list[str] = Field(
-        default_factory=list,
-        description="每一筆的指紋（和 items 一一對應，與卡面模板的算法相同）：找卡面連結指的那一筆、呼叫動作時用",
+        description=(
+            "每一筆的指紋（和 items 一一對應，與人脈卡模板的算法相同）：找卡面連結指的那一筆、呼叫動作時用。"
+            "指紋可能重複，要和序號一起用"
+        ),
     )
     version: str = Field(description="欄位原始字串的雜湊；寫入時送回，用來偵測別處的修改")
     error: str | None = Field(description="欄位壞掉時的原因（這時不能編輯）")
@@ -217,7 +219,7 @@ class CardToggleState(BaseModel):
     name: str = Field(description="開關的鍵，例如 text_unmasked、hidden")
     title: str = Field(description="開關的名稱")
     field: str | None = Field(description="針對哪個欄位；整張筆記一個開關時為 null")
-    on: bool
+    on: bool = Field(description="目前是否打開")
 
 
 class GenericNoteDetail(NoteDetail):
@@ -249,6 +251,11 @@ class AvatarOut(BaseModel):
     """One built-in speaker avatar of speaking cards.
 
     口說卡的一個內建說話者頭像。
+
+    The list includes the photos TG users saved as custom avatars (``avatar_<chat>_<time>.jpg``); their default
+    speaker is that file name.
+
+    清單也包含 TG 使用者存下的自訂照片（``avatar_<chat>_<時間>.jpg``），它們預設的說話者就是那個檔名。
     """
 
     filename: str = Field(description="頭像檔名：加音檔時填進 avatar；圖檔用 GET /avatars/{filename} 讀")

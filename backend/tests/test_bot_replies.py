@@ -229,6 +229,53 @@ def test_stale_delete_link_explains_the_entry_is_gone():
     assert anki.updated == []
 
 
+def test_delete_link_does_not_delete_a_shifted_entry():
+    """讀完到刪除之間別處刪了前面一筆（序號指到別筆）：不刪，說這筆已不存在。"""
+    from tests.test_note_service import SyncingAnki
+
+    items = [{"content": "first"}, {"content": "second"}]
+    original_get = SyncingAnki.get_notes_info
+    calls = []
+
+    async def shifting(self, notes):
+        result = await original_get(self, notes)
+        calls.append(1)
+        if len(calls) > 1:  # 刪除時重讀：前面那一筆已經被別處刪掉
+            import json
+
+            result[0].fields["References"]["value"] = json.dumps(items[1:])
+        return result
+
+    with mock.patch.object(SyncingAnki, "get_notes_info", shifting):
+        [reply], anki = _delete_link(items)
+    assert reply == commands._ENTRY_GONE
+    assert anki.updated == []
+
+
+def test_delete_link_on_a_card_without_entries_is_unsupported():
+    """不是口說卡的刪除連結（以前只要欄位名對得上就刪）：說不支援，什麼都不寫。"""
+    from tests.test_handler_base import V2
+
+    [reply], anki = _delete_link([], field="Expression", model=V2, raw="x")
+    assert reply == "❌ 這個刪除連結不支援，請回 Anki 重新點。"
+    assert anki.updated == []
+
+
+def test_too_long_speaker_name_asks_again():
+    """說話者名稱太長：狀態留著，請使用者再輸入一次，不必重新上傳。"""
+    manager = UserStateManager()
+    manager.set_state(CHAT_ID, UserState(
+        action="wait_speaker_name", card_id="SC_1",
+        extra={"field_name": "References", "index": "0", "audio_filename": "a.mp3", "avatar": ""},
+    ))
+    message, _ = _message("長" * 201)
+    service = _note_service()
+    _run(messages.process_word_handler(message, service, manager, _anki()))
+    assert "太長" in message.reply.await_args.args[0]
+    service.run_action.assert_not_awaited()
+    assert manager.get_state(CHAT_ID).action == "wait_speaker_name"
+
+
 def test_delete_last_entry_of_a_trilingual_recording():
     """三語卡的錄音（Recordings_JA）也走同一個動作；last 是最後一筆。"""
     [reply], anki = _delete_link([{"date": "2026-11-01"}, {"date": "2026-11-02"}], index="last",

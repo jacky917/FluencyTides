@@ -324,6 +324,38 @@ class CardToggle:
     tag: str
     fields: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        """Check that the switch can only ever produce single, well-formed tags.
+
+        檢查這個開關只會產生單一、格式正確的標籤。
+
+        AnkiConnect splits tags on whitespace, so a space in the tag or a field would let ``set_toggle`` touch tags
+        nobody declared.
+
+        AnkiConnect 以空白切開標籤：標籤或欄位含空白時，``set_toggle`` 就會動到沒有宣告的標籤。
+
+        Raises:
+            ValueError: if the name or tag is empty, the name, tag or a field contains whitespace, or a field repeats
+                若名稱或標籤是空的、名稱、標籤或欄位含空白，或欄位重複
+        """
+        if not self.name or not self.tag:
+            raise ValueError("卡面開關的 name 與 tag 不能是空的")
+        if any(not part or any(ch.isspace() for ch in part) for part in (self.name, self.tag, *self.fields)):
+            raise ValueError(f"卡面開關 {self.name!r} 的名稱、標籤與欄位不能含空白：{self.tag!r} {self.fields}")
+        if len(set(self.fields)) != len(self.fields):
+            raise ValueError(f"卡面開關 {self.name!r} 的欄位重複：{self.fields}")
+
+    def tags(self) -> tuple[str, ...]:
+        """Return every tag behind this switch (one per field, or the single tag).
+
+        回傳這個開關背後的所有標籤（每個欄位一個，或唯一的那個）。
+
+        Returns:
+            the tags
+            標籤
+        """
+        return tuple(self.tag_for(field) for field in (self.fields or (None,)))
+
     def tag_for(self, field: str | None) -> str:
         """Return the tag behind this switch for one field (or the whole note).
 

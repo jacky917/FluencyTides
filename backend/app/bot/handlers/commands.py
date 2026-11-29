@@ -263,6 +263,7 @@ async def command_start_handler(
 
     if isinstance(action, DeleteEntryAction):
         if note_service is None:
+            logger.error("刪除連結沒有注入 note_service（middleware 沒接上）")
             await message.answer("❌ 這個連結暫時無法處理，請稍後再試。")
             return
         await _handle_delete_entry(message, anki_client, note_service, action)
@@ -345,11 +346,13 @@ async def _handle_delete_entry(
     index: int | str = int(action.index) if action.index.isascii() and action.index.isdigit() else action.index
     try:
         note_service.check_action(note_info.modelName, "delete_entry", {"field_name": field_name, "index": index})
-    except (HandlerOperationUnsupportedError, InvalidNoteFieldsError):
+    except (HandlerOperationUnsupportedError, InvalidNoteFieldsError) as e:
+        logger.info("刪除連結被拒（%s, %s, %s）：%s", note_info.modelName, field_name, action.index, e)
         await message.answer("❌ 這個刪除連結不支援，請回 Anki 重新點。")
         return
 
-    # 先找出要刪的那一筆（刪完要顯示它）；和刪除用同一份規則
+    # 先找出要刪的那一筆（刪完要顯示它）；和刪除用同一份規則。刪除時帶上這一筆（expected），
+    # 讀完到刪除之間別處改過、序號指到別筆時就不刪，顯示的一定是真正刪掉的那一筆
     raw_json = str(note_info.fields.get(field_name, {}).get("value", ""))
     try:
         items, position = speaking_actions.locate_entry(raw_json, field_name, index)
@@ -364,11 +367,17 @@ async def _handle_delete_entry(
         await message.answer(f"❌ {section_name}的資料無法解析：{error_detail(e)}")
         return
 
+    params = {"field_name": field_name, "index": position}
+    if isinstance(items[position], dict):
+        params["expected"] = items[position]
     try:
-        warning = await note_service.run_action(note_id, "delete_entry", {"field_name": field_name, "index": position})
+        warning = await note_service.run_action(note_id, "delete_entry", params)
     except JsonItemChangedError:
-        # 讀完到刪除之間別處又刪了一筆
+        # 讀完到刪除之間別處改過：那一筆不在了，或序號已經指到別筆
         await message.answer(_ENTRY_GONE)
+        return
+    except AnkiFieldCorruptedError as e:
+        await message.answer(f"❌ {section_name}的資料無法解析：{error_detail(e)}")
         return
     except (AnkiConnectError, FluencyTidesError) as e:
         logger.error("更新 Anki 卡片欄位失敗: %s", e)

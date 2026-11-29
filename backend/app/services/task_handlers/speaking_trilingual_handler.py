@@ -33,6 +33,7 @@ All field reads and writes go through ``CardService`` and ``AnkiJsonFieldManager
 
 import json
 import logging
+import re
 import uuid
 from datetime import date
 from collections.abc import Mapping
@@ -50,7 +51,7 @@ from app.core.exceptions import (
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.infrastructure.anki.search import note_types_query
 from app.services import speaking_trilingual_generate as generate_service
-from app.services.task_handlers.base import BaseHandler, clean_html, field_value, parse_action_params
+from app.services.task_handlers.base import BaseHandler, clean_html, field_value
 from app.services.task_handlers.capabilities import (
     CreateCapability,
     CreatorCapabilities,
@@ -74,6 +75,7 @@ from app.services.task_handlers.shared.trilingual_title import (
 )
 from app.services.task_handlers.shared.trilingual_lang import (
     LANG_CODES,
+    LangCode,
     LANG_TEMPLATE_MAP,
     LANG_TO_LOCALE,
     lang_from_field,
@@ -103,9 +105,6 @@ DELETABLE_FIELDS = ("Prompt_Audios", *(recordings_field(lang) for lang in LANG_C
 #: 三語卡 ``add_audio`` 能加的欄位。
 AUDIO_FIELDS = ("Prompt_Audios", *(references_field(lang) for lang in LANG_CODES))
 
-#: A language code of a trilingual card.
-#: 三語卡的語言碼。
-LangCode = Literal[LANG_CODES]  # type: ignore[valid-type]
 
 
 class _AddRecording(AddRecordingParams):
@@ -140,10 +139,14 @@ class _AddAudio(AddAudioParams):
 
     @model_validator(mode="after")
     def _slot_fits_field(self) -> "_AddAudio":
+        """Check the index against the field: a language code for ``Prompt_Audios``, a position otherwise.
+
+        依欄位檢查位置：``Prompt_Audios`` 要是語言碼，其他是位置（見 ``AUDIO_SLOT_PATTERN``）。
+        """
         if self.field_name == "Prompt_Audios":
             if self.index not in LANG_CODES:
                 raise ValueError(f"Prompt_Audios 的 index 槽位須為語言碼 (ZH/JA/EN)，收到: {self.index}")
-        elif not (speaking_actions.end_slot(self.index) or (self.index.isascii() and self.index.isdigit())):
+        elif not re.fullmatch(speaking_actions.AUDIO_SLOT_PATTERN, self.index):
             raise ValueError(f"{self.field_name} 的 index 須為從 0 起算的數字、last 或 none，收到: {self.index}")
         return self
 
@@ -335,7 +338,7 @@ class SpeakingTrilingualHandler(BaseHandler):
         graph=GraphCapability(supported=True, layout="tree"),
     )
     ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": _AddRecording, "delete_entry": _DeleteEntry}
-    ACTION_MEDIA = {"add_audio": ("audio", "avatar")}
+    ACTION_MEDIA = {"add_audio": {"audio": "audio", "avatar": "avatar"}}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_TRILINGUAL, _recording_target)
     #: The web field-search buttons, the short title first. References are JSON holding both sentences and notes,
     #: so a "contains" match finds both.
@@ -485,6 +488,8 @@ class SpeakingTrilingualHandler(BaseHandler):
                 更新參數（需含 ``action``）
 
         Raises:
+            AnkiConnectError: if reading or writing Anki fails
+                若讀寫 Anki 失敗
             AnkiFieldCorruptedError: if the list to change cannot be parsed (it is not overwritten)
                 若要改的清單解析不了（不覆寫）
             HandlerOperationUnsupportedError: if the action is not supported
@@ -492,24 +497,27 @@ class SpeakingTrilingualHandler(BaseHandler):
             InvalidNoteFieldsError: if the parameters do not match the action's model (for example a recording
                 without a valid ``lang``, or a ``Prompt_Audios`` index that is not a language code)
                 若參數不符動作的模型（例如錄音沒有合法的 ``lang``，或 ``Prompt_Audios`` 的 index 不是語言碼）
-            JsonItemChangedError: if the entry to change or delete is not there (the card is probably stale)
-                若要改或刪的那一筆不在了（多半是卡片畫面還沒更新）
+            JsonItemChangedError: if the entry to change or delete is not there, or no longer the one expected (the
+                card is probably stale)
+                若要改或刪的那一筆不在了，或已經不是預期的那一筆（多半是卡片畫面還沒更新）
+            OSError: if the built-in avatar file cannot be read
+                若讀不到內建頭像檔
         """
         action = parameters.get("action")
 
         if action == "add_recording":
-            params = parse_action_params(_AddRecording, parameters)
+            params = self.parse_action(parameters)
             field_name = recordings_field(params.lang)
             recordings = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, field_name)
-            recordings.append(params.recording)
+            recordings.append(params.recording.model_dump())
             await AnkiJsonFieldManager.update_field(card_service, note_id, field_name, recordings)
             logger.info("已更新三語口說卡片 %d 的 %s 欄位 (目前 %d 筆)", note_id, field_name, len(recordings))
         elif action == "delete_entry":
-            entry = parse_action_params(_DeleteEntry, parameters)
+            entry = self.parse_action(parameters)
             await speaking_actions.delete_entry(card_service, note_id, entry)
             logger.info("已刪除三語口說卡片 %d 的 %s 第 %s 筆", note_id, entry.field_name, entry.index)
         elif action == "add_audio":
-            audio = parse_action_params(_AddAudio, parameters)
+            audio = self.parse_action(parameters)
             if audio.field_name == "Prompt_Audios":
                 # index 槽位為語言碼：同 lang 覆蓋（每語言最多一條，合計 ≤3）
                 items = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, "Prompt_Audios")

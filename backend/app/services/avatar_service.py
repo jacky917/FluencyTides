@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.schemas.anki import AnkiStoreMediaParams
+from app.services.media_names import MEDIA_FILE_NAME_PATTERN
 
 if TYPE_CHECKING:
     from app.infrastructure.anki.client import AnkiClient
@@ -37,6 +39,8 @@ AVATARS_DIR = Path(__file__).resolve().parent.parent / "assets" / "avatars"
 #: 算作頭像的圖片副檔名。
 AVATAR_SUFFIXES = (".jpg", ".jpeg", ".png")
 
+_AVATAR_NAME = re.compile(MEDIA_FILE_NAME_PATTERN)
+
 
 def system_avatars() -> list[str]:
     """Return the avatar file names, sorted by name.
@@ -44,19 +48,28 @@ def system_avatars() -> list[str]:
     回傳頭像的檔名，依名稱排序。
 
     TG buttons refer to avatars by index, so a fixed order prevents picking the wrong one. Only .jpg, .jpeg and
-    .png files count; a missing directory gives an empty list.
+    .png files whose name a card can hold (``MEDIA_FILE_NAME_PATTERN``: no spaces or brackets) count, so every avatar
+    listed can actually be chosen; others are left out with a warning. A missing directory gives an empty list.
 
-    TG 的按鈕以序號對應，排序固定才不會選錯。只算 .jpg、.jpeg、.png 檔；目錄不存在時回傳空串列。
+    TG 的按鈕以序號對應，排序固定才不會選錯。只算 .jpg、.jpeg、.png，而且檔名卡片存得下的（``MEDIA_FILE_NAME_PATTERN``：
+    不能有空白、括號）：列出來的每一個都選得了；其他的不列並記 warning。目錄不存在時回傳空串列。
 
     Returns:
         the file names
         檔名
     """
     if not AVATARS_DIR.exists():
+        logger.warning("頭像目錄不存在：%s", AVATARS_DIR)
         return []
-    return sorted(
-        file.name for file in AVATARS_DIR.iterdir() if file.is_file() and file.suffix.lower() in AVATAR_SUFFIXES
-    )
+    names = []
+    for file in AVATARS_DIR.iterdir():
+        if not (file.is_file() and file.suffix.lower() in AVATAR_SUFFIXES):
+            continue
+        if _AVATAR_NAME.fullmatch(file.name):
+            names.append(file.name)
+        else:
+            logger.warning("頭像 %s 的檔名卡片存不下（只能有文字、數字、. _ -），不列出；請改名", file.name)
+    return sorted(names)
 
 
 def avatar_path(filename: str) -> Path | None:

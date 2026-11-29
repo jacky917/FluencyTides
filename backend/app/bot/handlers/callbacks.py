@@ -74,10 +74,11 @@ async def _execute_final_update(
     共用邏輯：完成頭像與名稱設定後，寫回 Anki 並觸發同步。
 
     The ``add_audio`` action copies a built-in avatar into Anki's media itself (``avatar_service.store_avatar``, shared
-    with the web). The user state is cleared on success, when the card is missing, and on an Anki or business error.
+    with the web). The user state is cleared on success, when the card is missing, and on an Anki, business or
+    file-reading error.
 
     ``add_audio`` 動作會自己把內建頭像存進 Anki 的媒體（``avatar_service.store_avatar``，和網頁共用）。成功、
-    找不到卡片、或發生 Anki 或業務錯誤時都會清除使用者狀態。
+    找不到卡片、或發生 Anki、業務或讀檔錯誤時都會清除使用者狀態。
 
     Args:
         chat_id: the Telegram chat ID
@@ -140,8 +141,13 @@ async def _execute_final_update(
         user_state_manager.clear_state(chat_id)
 
         await callback.message.edit_text(upload_done_text(field_name, speaker_name, sync_warning))
-    except (AnkiConnectError, FluencyTidesError, OSError) as e:
-        logger.error("寫回 Anki 失敗: %s", e)
+    except OSError as e:
+        # 內建頭像讀不到（add_audio 先把頭像存進 Anki）；狀態已清，同下
+        logger.exception("讀取頭像檔失敗（card %s, 頭像 %s）", state.card_id, avatar_filename)
+        await callback.message.edit_text(f"❌ 頭像檔讀取失敗：{error_detail(e)}\n{UPLOAD_RETRY}")
+        user_state_manager.clear_state(chat_id)
+    except (AnkiConnectError, FluencyTidesError) as e:
+        logger.error("寫回 Anki 失敗（card %s, 欄位 %s）: %s", state.card_id, state.extra.get("field_name"), e)
         # 狀態已清：要說重新進入的入口（音檔已上傳到 Anki Media，重新上傳即可）
         await callback.message.edit_text(f"❌ 寫回 Anki 失敗：{error_detail(e)}\n{UPLOAD_RETRY}")
         user_state_manager.clear_state(chat_id)

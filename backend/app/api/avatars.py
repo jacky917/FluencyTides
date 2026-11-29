@@ -2,6 +2,10 @@
 
 口說卡的內建說話者頭像（card_face_deep_links 計畫書 B3）。
 
+"Built-in" means the avatar directory, which also holds the photos TG users saved as custom avatars.
+
+「內建」指頭像目錄，裡面也有 TG 使用者存下的自訂照片。
+
 - ``GET /api/v1/avatars``: the avatars to choose from when adding an audio clip, the same list TG shows
 - ``GET /api/v1/avatars/{filename}``: one avatar image (for the web picker)
 
@@ -78,10 +82,15 @@ async def read_avatar(filename: str) -> Response:
     path = avatar_service.avatar_path(filename)
     if path is None:
         raise MediaFileNotFoundError(f"沒有這個頭像：{filename}")
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        # 列清單到讀檔之間被刪掉
+        raise MediaFileNotFoundError(f"沒有這個頭像：{filename}") from None
     headers = {
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "sandbox; default-src 'none'",
         "Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}",
     }
-    return Response(content=path.read_bytes(), media_type=media_type_for(filename), headers=headers)
+    return Response(content=content, media_type=media_type_for(filename), headers=headers)

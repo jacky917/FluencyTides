@@ -81,6 +81,7 @@ from app.core import clock
 from app.core.auth import verify_api_key
 from app.core.dependencies import get_note_service
 from app.core.exceptions import NoteNotOwnedByHandlerError
+from app.core.template_engine import TemplateEngineError
 from app.schemas.card import ErrorResponse
 from app.schemas.drafts import DraftOut, StartDraftRequest
 from app.schemas.llm.person_profile import LLMPersonTopicsResult
@@ -521,16 +522,23 @@ async def update_json_field(
     response_model=NoteActionResponse,
     summary="執行具名動作",
     description=(
-        "body 是動作參數（各動作的格式見 handler 的 ACTION_PARAMS；能用哪些動作見 GET /handlers 的 capabilities.actions）。"
-        "參數裡的網頁上傳檔名（POST /media）在動作成功時才存進 Anki，失敗時 Anki 不變。回傳修改後的完整筆記與同步提醒。"
+        "body 是動作參數，不含 action（動作在網址上）。各動作的格式目前只寫在後端各 handler 的 ACTION_PARAMS"
+        "（backend/app/services/task_handlers/）；能用哪些動作見 GET /handlers 的 capabilities.actions。"
+        "媒體參數只收 POST /media 上傳的檔名（種類要對；頭像另收 GET /avatars 的內建頭像）或空白；"
+        "上傳檔在動作成功時才存進 Anki，失敗時撤回。回傳修改後的完整筆記與同步提醒。"
     ),
     responses={
         **_REFUSED,
         **_NOT_FOUND,
         409: {"model": ErrorResponse, "description": "要動的那一筆已經變了或不在了（JSON_ITEM_CHANGED、JSON_LIST_EMPTY）"},
         410: {"model": ErrorResponse, "description": "用到的上傳檔已經不在暫存區（MEDIA_UPLOAD_EXPIRED）"},
-        422: {"description": "參數格式不對（detail，loc 以 body 開頭），或內容不符（ErrorResponse）"},
-        **_ANKI_ERROR,
+        422: {
+            "description": (
+                "參數格式不對（detail，loc 以 body 開頭），或內容不符、媒體參數不是對的上傳（ErrorResponse，"
+                "例如 INVALID_NOTE_FIELDS、MEDIA_FIELD_INVALID）"
+            )
+        },
+        502: {"model": ErrorResponse, "description": "AnkiConnect 連不上或回傳錯誤，或要改的清單欄位解析不了（ANKI_FIELD_CORRUPTED）"},
     },
 )
 async def run_note_action(
@@ -560,18 +568,33 @@ async def run_note_action(
         the full note after the action, with a sync warning
         動作之後的完整筆記與同步提醒
 
+    Only the parameter check before anything is read or written becomes a 422 here; a ``ValidationError`` raised
+    later (for example while parsing Anki's reply after the write) is a server error, not "your parameters are
+    wrong", so it is left to propagate.
+
+    只有讀寫任何東西之前的參數檢查會在這裡轉成 422；之後才拋的 ``ValidationError``（例如寫入後解析 Anki 的回應）是
+    伺服器的錯，不是「參數錯了」，照樣往上拋。
+
     Raises:
-        RequestValidationError: if the parameters fail the action's model; ``loc`` is prefixed with ``body``
-            若參數不符動作的模型；``loc`` 前面接上 ``body``
+        RequestValidationError: if the body carries ``action`` or the parameters fail the action's model; ``loc``
+            is prefixed with ``body``
+            若 body 帶了 ``action``，或參數不符動作的模型；``loc`` 前面接上 ``body``
     """
+    if "action" in body:
+        raise RequestValidationError([{
+            "type": "extra_forbidden", "loc": ("body", "action"), "msg": "動作名稱在網址上，body 不能帶 action",
+            "input": body["action"],
+        }])
     try:
-        return await note_service.run_note_action(handler_name, note_id, action, body)
+        note_service.validate_note_action(handler_name, action, body)
     except ValidationError as exc:
+        # 模型的 action 由服務層填入，錯誤不會指到它；只接上 body 前綴
         errors = [
-            {**error, "loc": ("body", *(part for part in error["loc"] if part != "action"))}
+            {**error, "loc": ("body", *error["loc"])}
             for error in exc.errors(include_url=False, include_context=False)
         ]
         raise RequestValidationError(errors) from exc
+    return await note_service.run_note_action(handler_name, note_id, action, body)
 
 
 @router.post(
@@ -585,7 +608,7 @@ async def run_note_action(
     responses={
         400: {"model": ErrorResponse, "description": "筆記不是人脈卡"},
         404: {"model": ErrorResponse, "description": "筆記不存在"},
-        422: {"model": ErrorResponse, "description": "LLM 回傳的格式不符（LLM_GENERATION_ERROR）"},
+        422: {"model": ErrorResponse, "description": "LLM 回傳的格式不符（LLM_GENERATION_FAILED）"},
         500: {"model": ErrorResponse, "description": "提示詞模板有誤（重試也沒有用）"},
         502: {"model": ErrorResponse, "description": "AnkiConnect 或 LLM 服務失敗（例如額度用完）"},
     },
@@ -609,13 +632,26 @@ async def suggest_person_topics(
         分析與話題，名字已換回
 
     Raises:
+        LLMGenerationError: if the LLM reply does not match the format (422)
+            若 LLM 回傳的格式不符（422）
+        LLMServiceError: if the LLM call fails (502)
+            若 LLM 呼叫失敗（502）
+        NoteNotFoundError: if the note does not exist
+            若筆記不存在
         NoteNotOwnedByHandlerError: if the note is not a person card
             若筆記不是人脈卡
+        TemplateEngineError: if the prompt template is broken (500; logged with the traceback)
+            若提示詞模板有誤（500；記下完整堆疊）
     """
     request = await person_profile_topics.prepare(note_service.card_service, note_id)
     if request is None:
         raise NoteNotOwnedByHandlerError("這張筆記不是人脈卡")
-    return await request.suggest(clock.today())
+    try:
+        return await request.suggest(clock.today())
+    except TemplateEngineError:
+        # 全域 handler 只記一行 warning；模板壞了重試也沒用，要留堆疊才查得到是哪個模板
+        logger.exception("人脈卡話題（網頁）：提示詞模板有誤（note %s）", note_id)
+        raise
 
 
 @router.post(

@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.core.exceptions import HandlerOperationUnsupportedError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.schemas.language import LANG_CODE_PATTERN, TargetLanguage, normalize_language_code
-from app.services.task_handlers.base import BaseHandler, parse_action_params
+from app.services.task_handlers.base import BaseHandler
 from app.services.task_handlers.capabilities import (
     CreateCapability,
     CreatorCapabilities,
@@ -35,7 +35,12 @@ from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
-from app.services.task_handlers.shared.speaking_actions import AddAudioParams, AddRecordingParams, DeleteEntryParams
+from app.services.task_handlers.shared.speaking_actions import (
+    AddAudioParams,
+    AddRecordingParams,
+    AudioSlot,
+    DeleteEntryParams,
+)
 
 if TYPE_CHECKING:
     from app.services.card_service import CardService
@@ -66,8 +71,9 @@ class _AddAudio(AddAudioParams):
     """
 
     field_name: Literal["Prompt_Audios", "References"] = Field(description="要加到哪一欄")
-    index: Annotated[str, StringConstraints(pattern=r"^(\d+|last|none)$")] = Field(
-        default="last", description="位置：從 0 起算的數字，或 last、none（最後）"
+    index: AudioSlot = Field(
+        default="last",
+        description="位置：從 0 起算的數字，或 last、none（最後）；Prompt_Audios 的數字超過筆數時接在最後",
     )
 
 # 參考回答的上限：只防前端 bug 或手動呼叫 API 寫進超大內容，與三語對話卡相同
@@ -185,7 +191,7 @@ class SpeakingCoachHandler(BaseHandler):
         graph=GraphCapability(reason="口說卡沒有知識圖譜"),
     )
     ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": AddRecordingParams, "delete_entry": _DeleteEntry}
-    ACTION_MEDIA = {"add_audio": ("audio", "avatar")}
+    ACTION_MEDIA = {"add_audio": {"audio": "audio", "avatar": "avatar"}}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_COACH, _recording_target)
 
     @property
@@ -232,7 +238,8 @@ class SpeakingCoachHandler(BaseHandler):
         - ``{"action": "add_recording", "recording": {"date": "...", "score": 90, ...}}``
         - ``{"action": "add_audio", "field_name": "Prompt_Audios" | "References", "index": ..., "audio": ...}``
           (optionally ``speaker`` and ``avatar``; ``index`` ``"last"`` or ``"none"`` means the end; for
-          ``Prompt_Audios`` a number inserts there, for ``References`` it picks the answer)
+          ``Prompt_Audios`` a number inserts there (past the end means at the end), for ``References`` it picks the
+          answer and past the end is refused)
         - ``{"action": "delete_entry", "field_name": "Recordings" | "References" | "Prompt_Audios", "index": ...}``
           (``index`` a number from 0 or ``"last"``)
 
@@ -241,7 +248,7 @@ class SpeakingCoachHandler(BaseHandler):
         - ``{"action": "add_recording", "recording": {"date": "...", "score": 90, ...}}``
         - ``{"action": "add_audio", "field_name": "Prompt_Audios" | "References", "index": ..., "audio": ...}``
           （可另帶 ``speaker``、``avatar``；``index`` 為 ``"last"`` 或 ``"none"`` 表示最後；``Prompt_Audios`` 的數字
-          表示插在那裡，``References`` 的數字表示哪一筆回答）
+          表示插在那裡（超過筆數就接在最後），``References`` 的數字表示哪一筆回答（超出範圍拒絕））
         - ``{"action": "delete_entry", "field_name": "Recordings" | "References" | "Prompt_Audios", "index": ...}``
           （``index`` 為從 0 起算的數字或 ``"last"``）
 
@@ -256,28 +263,33 @@ class SpeakingCoachHandler(BaseHandler):
                 更新參數（需含 ``action``）
 
         Raises:
+            AnkiConnectError: if reading or writing Anki fails
+                若讀寫 Anki 失敗
             AnkiFieldCorruptedError: if the list to change cannot be parsed (it is not overwritten)
                 若要改的清單解析不了（不覆寫）
             HandlerOperationUnsupportedError: if the action is not supported
                 若 action 不支援
             InvalidNoteFieldsError: if the parameters do not match the action's model
                 若參數不符動作的模型
-            JsonItemChangedError: if the entry to change or delete is not there (the card is probably stale)
-                若要改或刪的那一筆不在了（多半是卡片畫面還沒更新）
+            JsonItemChangedError: if the entry to change or delete is not there, or no longer the one expected (the
+                card is probably stale)
+                若要改或刪的那一筆不在了，或已經不是預期的那一筆（多半是卡片畫面還沒更新）
+            OSError: if the built-in avatar file cannot be read
+                若讀不到內建頭像檔
         """
         action = parameters.get("action")
         if action == "add_recording":
-            recording = parse_action_params(AddRecordingParams, parameters)
+            recording = self.parse_action(parameters)
             recordings = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, "Recordings")
-            recordings.append(recording.recording)
+            recordings.append(recording.recording.model_dump())
             await AnkiJsonFieldManager.update_field(card_service, note_id, "Recordings", recordings)
             logger.info("已更新口說卡片 %d 的 Recordings 欄位 (目前 %d 筆)", note_id, len(recordings))
         elif action == "delete_entry":
-            entry = parse_action_params(_DeleteEntry, parameters)
+            entry = self.parse_action(parameters)
             await speaking_actions.delete_entry(card_service, note_id, entry)
             logger.info("已刪除口說卡片 %d 的 %s 第 %s 筆", note_id, entry.field_name, entry.index)
         elif action == "add_audio":
-            audio = parse_action_params(_AddAudio, parameters)
+            audio = self.parse_action(parameters)
             if audio.field_name == "References":
                 await speaking_actions.append_reference_audio(card_service, note_id, "References", audio)
             else:
@@ -285,6 +297,7 @@ class SpeakingCoachHandler(BaseHandler):
                 if speaking_actions.end_slot(audio.index):
                     items.append(audio.entry())
                 else:
+                    # 超過筆數時 list.insert 接在最後（題目音檔沒有「哪一筆」的問題，和參考回答不同）
                     items.insert(int(audio.index), audio.entry())
                 await speaking_actions.store_avatar(card_service, audio)
                 await AnkiJsonFieldManager.update_field(card_service, note_id, "Prompt_Audios", items)

@@ -305,11 +305,12 @@ class TestRunAction:
     @pytest.mark.parametrize(
         ("model", "action", "params", "field"),
         [
-            ("Speaking_Coach_Dark", "add_recording", {"recording": {"score": 90}}, "Recordings"),
+            ("Speaking_Coach_Dark", "add_recording", {"recording": {"date": "2026-11-01", "score": 90}}, "Recordings"),
             ("Speaking_Coach_Dark", "delete_entry", {"field_name": "Recordings", "index": 0}, "Recordings"),
             ("Speaking_Coach_Dark", "add_audio",
              {"field_name": "Prompt_Audios", "index": "last", "audio": "a.mp3"}, "Prompt_Audios"),
-            ("Speaking_Trilingual_Dark", "add_recording", {"lang": "JA", "recording": {"score": 1}}, "Recordings_JA"),
+            ("Speaking_Trilingual_Dark", "add_recording", {"lang": "JA", "recording": {"date": "2026-11-01", "score": 1}},
+             "Recordings_JA"),
             ("Speaking_Trilingual_Dark", "delete_entry", {"field_name": "Recordings_JA", "index": "last"},
              "Recordings_JA"),
             ("Speaking_Trilingual_Dark", "add_audio",

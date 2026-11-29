@@ -271,7 +271,7 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 | # | 內容 | 位置 |
 |---|---|---|
 | B1 | `POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}`，body 是動作參數，回 `NoteActionResponse`（`GenericNoteDetail` 加 `sync_warning`） | `api/handlers.py`、`NoteService.run_note_action` |
-| B1 | handler 宣告 `ACTION_PARAMS`（每個動作一個 `ActionParams` 子類別）與 `ACTION_MEDIA`（哪些參數可以填網頁上傳檔名）；registry 檢查每個動作都有模型、媒體參數在模型裡 | `task_handlers/base.py`、`registry.py` |
+| B1 | handler 宣告 `ACTION_PARAMS`（每個動作一個 `ActionParams` 子類別，handler 經 `parse_action` 用同一個模型）與 `ACTION_MEDIA`（媒體參數 → `audio`／`image`／`avatar`）；registry 的檢查見 `registry._action_problems` | `task_handlers/base.py`、`registry.py` |
 | B2 | 口說卡 `delete_entry`（對話卡：`Recordings`、`References`、`Prompt_Audios`；三語卡：`Prompt_Audios`、`Recordings_XX`、`References_XX`），取代 `delete_recording`；規則在 `speaking_actions.locate_entry` | `task_handlers/shared/speaking_actions.py` |
 | B3 | `add_audio` 的參數模型（兩種口說卡各自檢查欄位與位置）；`GET /api/v1/avatars`、`GET /api/v1/avatars/{filename}`；`avatar_service`（內建頭像清單、存進 Anki、TG 自訂照片存檔） | `api/avatars.py`、`services/avatar_service.py` |
 | B4 | `CardToggle` 宣告、筆記詳情的 `toggles`、基底的 `set_toggle` 動作；人脈卡宣告 `text_unmasked`（`AI內文不遮名字`）與 `hidden`（`人脈卡隱藏::<欄位>`，只有 `HIDEABLE_TEXT_FIELDS`） | `capabilities.py`、`base.py`、`person_profile_handler.py` |
@@ -279,6 +279,10 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 | B6 | `JsonFieldState.fingerprints`（和 `items` 一一對應） | `note_service.json_field_state` |
 
 外語糾錯卡的 `add_audio` 也補了參數模型（`Answer_Audios`、`Phrase_Audios`），因為 registry 要求每個動作都有模型。
+
+和 D3 的差別：網頁走 `NoteService.run_note_action`（另外檢查筆記歸屬、媒體參數的種類，並經 `media_commit`），TG 仍走 `run_action`；兩者執行的是同一個 handler 動作。REST 層先以 `validate_note_action` 驗證，只有這一步轉成帶 `loc` 的 422，寫入之後才拋的 `ValidationError` 照樣是 500。
+
+網頁的媒體參數只收那個種類的上傳（`POST /media`）、頭像另收內建頭像，或空白；其他名稱回 422 `MEDIA_FIELD_INVALID`。`delete_entry` 可以帶 `expected`（看到的那一筆），序號指到別筆時不刪（409）；P2 刪除時要帶上。
 
 **TG 改成呼叫同一份能力**
 
@@ -291,9 +295,17 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 
 - `add_audio` 加到不存在的參考回答（`References` 空的或序號超出範圍）：以前默默什麼都沒寫、TG 照樣回「已上傳」；現在回「那一筆不在了」（409），TG 顯示寫回失敗。
 - `add_audio` 的欄位不認得：以前把清單原樣寫回；現在參數錯誤。外語糾錯卡的欄位限定為 `Answer_Audios`、`Phrase_Audios`。
-- TG 刪除連結的序號不是數字也不是 `last`、或欄位不是這種卡能刪的（例如對話卡的 `Recordings_JA`）：以前分別回「這筆資料已不存在」「已經沒有資料」；現在都回「這個刪除連結不支援，請回 Anki 重新點」。模板產生的連結不會有這兩種情況。
-- 說話者名稱最長 200 字。
-- 頭像目錄改成以模組位置算出的絕對路徑（`app/assets/avatars`），不再依賴工作目錄。
+- TG 刪除連結的序號不是數字也不是 `last`、或欄位不是這種卡能刪的（例如對話卡的 `Recordings_JA`）、或不是口說卡：以前分別回「這筆資料已不存在」「已經沒有資料」或照樣刪；現在都回「這個刪除連結不支援，請回 Anki 重新點」。模板產生的連結不會有這幾種情況。
+- TG 刪除時帶上剛讀到的那一筆：讀完到刪除之間別處刪過前面一筆、序號指到別筆時，以前會刪到下一筆，現在回「這筆資料已不存在」。
+- `add_recording` 的錄音改以 `RecordingItem` 驗證：沒有 `recording` 以前原樣寫回、`{}` 以前略過，現在都是參數錯誤（TG 的語音流程本來就送完整的 `RecordingItem`）。
+- 對話卡 `Prompt_Audios` 的位置不是數字、`last`、`none`：以前接在最後，現在是參數錯誤。數字超過筆數仍接在最後（`list.insert`）。
+- 對話卡與三語卡的 `execute_update` 不再處理 `update_fields`（能力本來就沒開放，只是直接呼叫的路徑拿掉了）。
+- TG `add_audio` 參數錯誤以前是 `ValueError`（接不住、往上拋），現在是 `InvalidNoteFieldsError`，顯示「寫回失敗」。
+- 說話者名稱最長 200 字；TG 超過時請使用者再輸入一次（狀態留著，不必重新上傳）。
+- 內建頭像讀不到時，TG 回「頭像檔讀取失敗」並記下堆疊。
+- 頭像目錄裡檔名含空白、括號等卡片存不下的圖，不再列在 TG 與 `GET /avatars`（會記 warning）；以前列得出來，選了也能寫。
+- TG 的自訂照片會存進 Anki 兩次（存檔一次，`add_audio` 再一次，內容相同）。
+- 頭像目錄改成以模組位置算出的絕對路徑（`app/assets/avatars`）：舊的相對路徑在工作目錄不是 `backend/` 時找不到頭像。
 - 網頁上傳的自訂頭像只經暫存區存進 Anki，不像 TG 的照片那樣加進頭像清單。
 - 人脈卡切換開關不更新 `Updated_At`（和 TG 原本一樣，只加減標籤）。
 
@@ -305,6 +317,18 @@ python -m ruff check app scripts tests
 python -m pytest tests -q
 ```
 
-- 後端 2804 項測試通過（原本 2747 項；新增 `tests/test_note_actions_api.py` 42 項；TG 刪除連結另補 6 項、registry 的動作宣告檢查 9 項）。
+- 後端 2837 項測試通過（原本 2747 項；新增 `tests/test_note_actions_api.py`；TG 刪除連結、說話者名稱、registry 的動作宣告與卡面開關的檢查另補）。
 - 改寫的 TG 測試（刪除連結、遮名字、卡面隱藏）改成經過真的 `NoteService` 與 handler，檢查最後加減的標籤、寫回的 JSON 與同步。
 - 沒有連真的 Anki，也沒有呼叫 LLM（話題的測試把 `suggest` 換掉）。
+
+**多面向審查（code、tests、errors、comments、types）後的修正**
+
+- Critical：動作 API 的 `except ValidationError` 包住整個流程，寫入之後的解析錯誤會被報成「參數錯了」的 422，使用者可能重送：拆成 `validate_note_action`，只有它轉成 422。
+- 媒體參數不檢查種類（音檔欄可以填圖片）、網頁可以填不存在的檔名：`ACTION_MEDIA` 改成參數 → 種類，網頁入口檢查。
+- `delete_entry` 只看序號，連點或別處刪過會刪到下一筆：加選填的 `expected`；TG 也帶上，回覆顯示的一定是真正刪掉的那一筆。
+- 網頁話題 API 的模板錯誤只有一行 warning：記下堆疊。OpenAPI 的錯誤碼寫錯（應為 `LLM_GENERATION_FAILED`）。
+- 型別：handler 經 `parse_action` 用宣告的模型（不會和事前驗證不同步）；body 帶 `action` 回 422；`CardToggle` 建立時擋空白（AnkiConnect 以空白切標籤）、registry 擋兩個開關共用標籤；`fingerprints` 改成必填；`LangCode` 改成正式的 `Literal`；`index` 只收真的整數；位置規則只剩 `AUDIO_SLOT_PATTERN` 一份；媒體檔名規則只剩 `MEDIA_FILE_NAME_PATTERN` 一份，也不收 `.`、`..`。
+- 錯誤處理：TG 讀頭像失敗分開處理、刪除連結被拒時記 log、刪除時欄位壞掉回「資料無法解析」、外語糾錯卡不支援的動作改成業務錯誤、頭像在列出到讀檔之間被刪回 404。
+- 註解：`execute_update`、`run_note_action` 的契約與 Raises 補齊；拿掉指向已不存在的 `delete_recording` 與「以前」的說法。
+- 測試補強：媒體種類錯配、四種加音檔位置都會存內建頭像、每個宣告的開關都能切換、帶 `expected` 連刪兩次、TG 讀完到刪除之間被改、非口說卡的刪除連結、寫入後的 `ValidationError` 是 500、模板錯誤 500 並記堆疊、`avatar_path` 只認清單上的名稱。
+- 沒有採納：讓 `add_recording` 不開放給網頁（要另外區分「只限內部」的動作，留給之後；錄音已改用 `RecordingItem` 驗證）；speaking 卡的項目指紋（`item_fingerprint` 是人脈卡的鍵，改用 `expected`）。

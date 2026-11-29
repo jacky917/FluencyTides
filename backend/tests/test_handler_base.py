@@ -294,7 +294,7 @@ class TestRegistryChecks:
         registry.register(make_handler(
             CAPABILITIES=HandlerCapabilities(actions=("add_audio",)),
             ACTION_PARAMS={"add_audio": _AudioParams},
-            ACTION_MEDIA={"add_audio": ("audio",)},
+            ACTION_MEDIA={"add_audio": {"audio": "audio"}},
             execute_update=execute_update,
         ))
 
@@ -311,9 +311,33 @@ class TestRegistryChecks:
                 {
                     "CAPABILITIES": HandlerCapabilities(actions=("add_audio",)),
                     "ACTION_PARAMS": {"add_audio": _AudioParams},
-                    "ACTION_MEDIA": {"add_audio": ("avatar",)},
+                    "ACTION_MEDIA": {"add_audio": {"avatar": "avatar"}},
                 },
                 "參數模型沒有的參數",
+            ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("add_audio",)),
+                    "ACTION_PARAMS": {"add_audio": _AudioParams},
+                    "ACTION_MEDIA": {"add_audio": {"audio": "video"}},
+                },
+                "ACTION_MEDIA 的種類只能是",
+            ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
+                    "ACTION_PARAMS": {"set_toggle": _AudioParams},
+                    "CARD_TOGGLES": (CardToggle("x", "X", "tag"),),
+                },
+                "SetToggleParams",
+            ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
+                    "ACTION_PARAMS": {"set_toggle": SetToggleParams},
+                    "CARD_TOGGLES": (CardToggle("a", "A", "隱藏::Word"), CardToggle("b", "B", "隱藏::", ("Word",))),
+                },
+                "同一個標籤",
             ),
             ({"CARD_TOGGLES": (CardToggle("x", "X", "tag"),)}, "CARD_TOGGLES 與 set_toggle"),
             ({"CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
@@ -335,8 +359,9 @@ class TestRegistryChecks:
                 "Nope_Field",
             ),
         ],
-        ids=["missing-model", "model-without-action", "not-a-model", "unknown-media", "toggles-without-action",
-             "action-without-toggles", "duplicate-toggle", "unknown-toggle-field"],
+        ids=["missing-model", "model-without-action", "not-a-model", "unknown-media", "unknown-media-kind",
+             "toggle-model", "shared-tag", "toggles-without-action", "action-without-toggles", "duplicate-toggle",
+             "unknown-toggle-field"],
     )
     def test_action_declarations_are_checked(self, attrs, problem):
         """每個動作都要有參數模型、媒體參數要在模型裡、卡面開關與 set_toggle 一起宣告（card_face_deep_links D3、D4）。"""
@@ -345,6 +370,16 @@ class TestRegistryChecks:
 
         with pytest.raises(RuntimeError, match=problem):
             HandlerRegistry().register(make_handler(execute_update=execute_update, **attrs))
+
+    @pytest.mark.parametrize(
+        "args",
+        [("", "X", "tag"), ("x", "X", ""), ("x", "X", "two tags"), ("x", "X", "p::", ("A B",)), ("x", "X", "p::", ("A", "A"))],
+        ids=["empty-name", "empty-tag", "space-in-tag", "space-in-field", "repeated-field"],
+    )
+    def test_card_toggle_refuses_tags_that_would_split(self, args):
+        """AnkiConnect 以空白切開標籤：含空白的開關會讓 set_toggle 動到沒宣告的標籤，建立時就擋下。"""
+        with pytest.raises(ValueError):
+            CardToggle(*args)
 
     def test_toggles_alone_need_no_overridden_update(self):
         """只有卡面開關：set_toggle 由基底實作，不必覆寫 execute_update。"""

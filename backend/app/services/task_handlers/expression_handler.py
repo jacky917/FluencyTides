@@ -22,7 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.infrastructure.anki.search import deck_term, field_term, note_type_term
 from app.infrastructure.anki.client import AnkiConnectError
-from app.services.task_handlers.base import ActionParams, BaseHandler, DuplicateResolution, parse_action_params
+from app.core.exceptions import HandlerOperationUnsupportedError
+from app.services.task_handlers.base import ActionParams, BaseHandler, DuplicateResolution
 from app.services.media_names import MediaFileName
 from app.services.task_handlers.capabilities import (
     CreateCapability,
@@ -263,7 +264,7 @@ class ExpressionCorrectionHandler(BaseHandler):
         graph=GraphCapability(reason="尚未實作"),
     )
     ACTION_PARAMS = {"add_audio": _AddAudio}
-    ACTION_MEDIA = {"add_audio": ("audio",)}
+    ACTION_MEDIA = {"add_audio": {"audio": "audio"}}
 
     @property
     @override
@@ -322,12 +323,12 @@ class ExpressionCorrectionHandler(BaseHandler):
         Raises:
             InvalidNoteFieldsError: if the parameters do not match the action's model
                 若參數不符動作的模型
-            ValueError: if the action is not supported
+            HandlerOperationUnsupportedError: if the action is not supported
                 若 action 不支援
         """
         action = parameters.get("action")
         if action == "add_audio":
-            params = parse_action_params(_AddAudio, parameters)
+            params = self.parse_action(parameters)
             field_name, audio_filename = params.field_name, params.audio
 
             items = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, field_name)
@@ -342,7 +343,7 @@ class ExpressionCorrectionHandler(BaseHandler):
             logger.info("已新增音檔 %s 到 %s", audio_filename, field_name)
             return
 
-        raise ValueError(f"不支援的更新操作: {action}")
+        raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{action}")
 
 
 @register_creator

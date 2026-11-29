@@ -36,6 +36,7 @@ from app.core.exceptions import (
     HandlerOperationUnsupportedError,
     InvalidNoteFieldsError,
     JsonFieldConflictError,
+    MediaFieldInvalidError,
     NoteNotOwnedByHandlerError,
     NoteTypeNotCreatableError,
     TagInvalidError,
@@ -49,8 +50,9 @@ from app.infrastructure.anki.client import AnkiConnectError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.infrastructure.anki.search import contains_term, note_types_query, tag_term
 from app.schemas.person_profile import item_fingerprint
+from app.services import avatar_service
 from app.services.media_commit import committed_media, staged_names
-from app.services.media_names import MEDIA_KINDS
+from app.services.media_names import MEDIA_KINDS, uploaded_media_kind
 from app.services.media_staging import media_staging
 from app.services.task_handlers.base import (
     DRAFT_SYSTEM_KEYS,
@@ -59,7 +61,6 @@ from app.services.task_handlers.base import (
     DuplicateResolution,
     note_detail,
     note_field_values,
-    parse_action_params,
 )
 from app.services.task_handlers.capabilities import (
     ANY_FIELD_KEY,
@@ -981,7 +982,39 @@ class NoteService:
         if handler is None:
             raise HandlerOperationUnsupportedError(f"沒有 handler 負責 {note_type}")
         _require_action(handler, action)
-        parse_action_params(handler.ACTION_PARAMS[action], {**params, "action": action})
+        handler.parse_action({**params, "action": action})
+
+    def validate_note_action(self, handler_name: str, action: str, params: Mapping[str, object]) -> None:
+        """Validate a web action's parameters with the action's model, before anything is read or written.
+
+        在讀寫任何東西之前，以動作的模型驗證網頁送來的參數。
+
+        Kept apart from :meth:`run_note_action` so the REST layer turns exactly this step into a 422 with field
+        locations; a ``ValidationError`` raised later (for example from parsing Anki's reply after writing) must not
+        be reported as "your parameters are wrong".
+
+        和 ``run_note_action`` 分開，REST 層只把這一步轉成帶欄位位置的 422；之後才拋的 ``ValidationError``（例如寫入後
+        解析 Anki 的回應）不能被說成「參數錯了」。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            action: the action name
+                動作名稱
+            params: the action parameters (without ``action``)
+                動作參數（不含 ``action``）
+
+        Raises:
+            HandlerNotFoundError: if the handler does not exist
+                若 handler 不存在
+            HandlerOperationUnsupportedError: if the action is not offered
+                若動作不開放
+            pydantic.ValidationError: if the parameters fail the action's model
+                若參數不符動作的模型
+        """
+        handler = self.registry.get_handler(handler_name)
+        _require_action(handler, action)
+        handler.ACTION_PARAMS[action].model_validate({**params, "action": action})
 
     async def run_note_action(
         self, handler_name: str, note_id: int, action: str, params: Mapping[str, object]
@@ -990,15 +1023,18 @@ class NoteService:
 
         網頁執行具名動作（card_face_deep_links 計畫書 D3），回傳修改後的筆記。
 
-        Steps: the handler exists and offers the action → the note is its own → the parameters pass the action's
-        model (``ACTION_PARAMS``) → the web uploads among the action's media parameters (``ACTION_MEDIA``) are
-        stored in Anki and the action runs (if it fails, the files are taken back out and Anki is as before; the
-        staged files stay, so the same request can simply be sent again) → sync. The same handler action runs for
-        TG through :meth:`run_action`, so both follow the same rules.
+        Steps: the handler exists and offers the action → the note is its own → each media parameter
+        (``ACTION_MEDIA``) holds an upload of its kind, a built-in avatar where allowed, or blank → the uploads are
+        stored in Anki and the action runs; if it fails they are taken back out and the staged files stay, so the same
+        request can simply be sent again (a built-in avatar copied by the action stays: it is the same file every
+        time) → sync. The parameters themselves are checked by the action (``BaseHandler.parse_action``); the REST
+        layer checks them first with :meth:`validate_note_action` to answer 422 with field locations. TG runs the
+        same handler action through :meth:`run_action`.
 
-        步驟：handler 存在且開放這個動作 → 筆記歸它 → 參數通過動作的模型（``ACTION_PARAMS``）→ 動作的媒體參數
-        （``ACTION_MEDIA``）裡的網頁上傳存進 Anki，執行動作（失敗就撤回，Anki 和送出前一樣；暫存檔留著，可以直接
-        重送）→ 同步。TG 經 ``run_action`` 執行的是同一個 handler 動作，兩邊規則相同。
+        步驟：handler 存在且開放這個動作 → 筆記歸它 → 每個媒體參數（``ACTION_MEDIA``）是那個種類的上傳、允許的地方
+        是內建頭像，或空白 → 上傳存進 Anki，執行動作；失敗就撤回，暫存檔留著，可以直接重送（動作複製進去的內建頭像
+        留著：每次都是同一個檔案）→ 同步。參數本身由動作檢查（``BaseHandler.parse_action``）；REST 層先以
+        ``validate_note_action`` 驗證，才能回帶欄位位置的 422。TG 經 ``run_action`` 執行同一個 handler 動作。
 
         Args:
             handler_name: the handler name
@@ -1015,31 +1051,34 @@ class NoteService:
             修改後的筆記（同 ``get``），加上 ``sync_warning``
 
         Raises:
+            AnkiConnectError: if AnkiConnect fails (the uploads are taken back out)
+                若 AnkiConnect 失敗（上傳檔會撤回）
+            FluencyTidesError: whatever the action itself refuses, for example ``InvalidNoteFieldsError`` for bad
+                parameters or ``JsonItemChangedError`` when the entry is gone (the uploads are taken back out)
+                動作本身拒絕的錯誤，例如參數不對的 ``InvalidNoteFieldsError``、那一筆不在了的
+                ``JsonItemChangedError``（上傳檔會撤回）
             HandlerNotFoundError: if the handler does not exist
                 若 handler 不存在
             HandlerOperationUnsupportedError: if the action is not offered (nothing is written)
                 若動作不開放（什麼都沒寫）
+            MediaFieldInvalidError: if a media parameter is not an upload of its kind, an allowed built-in avatar, or
+                blank (nothing is written)
+                若媒體參數不是那個種類的上傳、允許的內建頭像或空白（什麼都沒寫）
             MediaUploadExpiredError: if an upload used is no longer in the staging area (nothing is written)
                 若用到的上傳檔已不在暫存區（什麼都沒寫）
             NoteNotFoundError: if the note does not exist
                 若筆記不存在
             NoteNotOwnedByHandlerError: if the note does not belong to this handler
                 若筆記不歸這個 handler
-            pydantic.ValidationError: if the parameters fail the action's model (REST turns it into 422; nothing is
-                written)
-                若參數不符動作的模型（REST 轉成 422；什麼都沒寫）
-            FluencyTidesError: whatever the action itself refuses (for example ``JsonItemChangedError`` when the
-                entry is gone); the uploads are taken back out
-                動作本身拒絕的錯誤（例如那一筆不在了的 ``JsonItemChangedError``）；上傳檔會撤回
         """
         handler = self.registry.get_handler(handler_name)
         _require_action(handler, action)
         note = await self.card_service.get_note(note_id)
         _require_owned(handler, str(note["modelName"]))
         parameters = {**params, "action": action}
-        handler.ACTION_PARAMS[action].model_validate(parameters)
-        media = staged_names(parameters, handler.ACTION_MEDIA.get(action, ()))
-        async with committed_media(self.anki_client, self.staging, media):
+        media = handler.ACTION_MEDIA.get(action, {})
+        _check_web_media(parameters, media)
+        async with committed_media(self.anki_client, self.staging, staged_names(parameters, media)):
             await handler.execute_update(self.card_service, self.relation_service, note_id, parameters)
         sync_warning = await self.sync_after_write()
         return {**await self.get(note_id), "sync_warning": sync_warning}
@@ -1257,15 +1296,18 @@ def json_field_state(raw: str) -> dict[str, object]:
 
     回傳讀取時的一個 JSON 欄位：解析好的清單、版本與錯誤。
 
+    Each item also has its fingerprint (``item_fingerprint``, the same as the person card template's), so the web page
+    can find the item a card link points at without a third copy of the algorithm (card_face_deep_links plan D5).
+    Only person cards declare editable JSON fields today; the fingerprint keys are theirs. Fingerprints can repeat,
+    so they are used together with the index (``resolve_index``).
+
+    每一筆另附指紋（``item_fingerprint``，和人脈卡模板的相同），網頁找卡面連結指的那一筆時不必再寫第三份演算法
+    （card_face_deep_links 計畫書 D5）。目前只有人脈卡宣告可編輯的 JSON 欄位，指紋的鍵也是人脈卡的。指紋可能重複，
+    要和序號一起用（``resolve_index``）。
+
     Args:
         raw: the field's raw string
             欄位的原始字串
-
-    Each item also has its fingerprint (``item_fingerprint``, the same as the card template's), so the web page can
-    find the item a card link points at without a third copy of the algorithm (card_face_deep_links plan D5).
-
-    每一筆另附指紋（``item_fingerprint``，和卡片模板的相同），網頁找卡面連結指的那一筆時不必再寫第三份演算法
-    （card_face_deep_links 計畫書 D5）。
 
     Returns:
         ``{"items", "fingerprints", "version", "error"}``; ``fingerprints`` matches ``items`` one to one. When the
@@ -1372,6 +1414,40 @@ def _require(operation: Operation) -> None:
     """
     if not operation.supported:
         raise HandlerOperationUnsupportedError(operation.reason or "")
+
+
+def _check_web_media(parameters: Mapping[str, object], media: Mapping[str, str]) -> None:
+    """Check the media parameters of a web action: each holds an upload of its kind, an allowed avatar, or blank.
+
+    檢查網頁動作的媒體參數：每個都是那個種類的上傳、允許的頭像，或空白。
+
+    The web always uploads first (``POST /media``), so any other name would make the card point at a file that may
+    not be in Anki, or at audio where an image belongs.
+
+    網頁一律先上傳（``POST /media``）；其他名稱會讓卡片指到 Anki 裡可能沒有的檔案，或在該放圖片的地方放了音檔。
+
+    Args:
+        parameters: the action parameters
+            動作參數
+        media: media parameter → what it takes (``ActionMediaKind``)
+            媒體參數 → 能填什麼（``ActionMediaKind``）
+
+    Raises:
+        MediaFieldInvalidError: if a parameter holds anything else
+            若參數填了其他東西
+    """
+    for name, kind in media.items():
+        value = parameters.get(name)
+        text = value.strip() if isinstance(value, str) else ""
+        if not text:
+            continue
+        uploaded = uploaded_media_kind(text)
+        if uploaded == ("image" if kind == "avatar" else kind):
+            continue
+        if kind == "avatar" and avatar_service.avatar_path(text) is not None:
+            continue
+        expected = {"audio": "音檔", "image": "圖片", "avatar": "圖片或內建頭像"}[kind]
+        raise MediaFieldInvalidError(f"{name} 要填上傳的{expected}（POST /media{'、GET /avatars' if kind == 'avatar' else ''}）：{text}")
 
 
 def _require_action(handler: BaseHandler, action: str) -> None:

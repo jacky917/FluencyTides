@@ -191,8 +191,8 @@ def resolve_index(items: list[object], index: int, fingerprint: str | None) -> i
     raise JsonItemChangedError("這一筆已經變了或不在了（卡片畫面可能還沒更新），請同步後再試。")
 
 
-#: The parameters of a named action; unknown keys are rejected (the shared ``ActionParams``).
-#: 具名動作的參數：多餘的鍵擋掉（共用的 ``ActionParams``）。
+#: The base of this card's action models: the shared ``ActionParams`` under the name the models below already use.
+#: 這張卡的動作模型的基底：共用的 ``ActionParams``，沿用下面各模型原本的名稱。
 _ActionParams = ActionParams
 
 
@@ -422,7 +422,7 @@ class PersonProfileHandler(BaseHandler):
     }
     #: ``set_photo`` may take a web upload; it is stored in Anki only when the action succeeds.
     #: ``set_photo`` 可以填網頁上傳的檔名，動作成功時才存進 Anki。
-    ACTION_MEDIA = {"set_photo": ("filename",)}
+    ACTION_MEDIA = {"set_photo": {"filename": "image"}}
     CARD_TOGGLES = PERSON_CARD_TOGGLES
     JSON_FIELDS = (*PERSON_JSON_ITEMS, *HISTORY_FIELDS)
     JSON_FIELD_SPECS = {
@@ -657,8 +657,8 @@ class PersonProfileHandler(BaseHandler):
             items.pop(index)
             await _write(card_service, note_id, {params.field: _serialize(params.field, items)})
         elif action == "set_photo":
-            # TG 的頭像流程用：照片檔名是 TG 產生的 avatar_…，所以這裡只擋不安全的字元，不套用網頁
-            # update_fields 的「只收 POST /media 命名格式」（media_names.media_field_text）
+            # TG 的頭像流程（avatar_…）與網頁的具名動作 API（web_image_…，種類由 ACTION_MEDIA 在服務層檢查）都用；
+            # 這裡只擋不安全的字元，不套用網頁 update_fields 的「只收 POST /media 命名格式」（media_names.media_field_text）
             params = _parse(_SetPhoto, parameters)
             if params.filename and not _MEDIA_NAME.fullmatch(params.filename):
                 raise InvalidNoteFieldsError(f"照片檔名不合法：{params.filename}")

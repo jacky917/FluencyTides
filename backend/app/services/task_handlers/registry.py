@@ -25,7 +25,13 @@ from typing import Type
 
 from app.core.exceptions import FluencyTidesError
 from app.services.media_names import MEDIA_KINDS
-from app.services.task_handlers.base import SET_TOGGLE, ActionParams, BaseHandler
+from app.services.task_handlers.base import (
+    ACTION_MEDIA_KINDS,
+    SET_TOGGLE,
+    ActionParams,
+    BaseHandler,
+    SetToggleParams,
+)
 from app.services.task_handlers.capabilities import ANY_FIELD_KEY, TAG_SEARCH_KEY
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.model_fields import model_field_names
@@ -508,11 +514,11 @@ def _action_problems(handler: BaseHandler) -> list[str]:
     檢查具名動作的參數模型、媒體參數與卡面開關。
 
     Every declared action needs an ``ActionParams`` model (the web API validates with it) and nothing else may have
-    one; media parameters must be fields of that model; ``set_toggle`` is declared exactly when there are switches,
-    and switch names are unique.
+    one; media parameters must be fields of that model with a known kind; ``set_toggle`` is declared exactly when
+    there are switches, with ``SetToggleParams``; switch names are unique and no two switches share a tag.
 
     每個宣告的動作都要有 ``ActionParams`` 模型（網頁 API 用它驗證），沒宣告的動作不能有；媒體參數要是那個模型的
-    欄位；有開關才宣告 ``set_toggle``，開關名稱不重複。
+    欄位、種類要認得；有開關才宣告 ``set_toggle``，模型是 ``SetToggleParams``；開關名稱不重複，兩個開關不共用標籤。
 
     Args:
         handler: the handler to check
@@ -536,19 +542,28 @@ def _action_problems(handler: BaseHandler) -> list[str]:
     ]
     if not_models:
         problems.append(f"ACTION_PARAMS 的 {not_models} 不是 ActionParams 的子類別")
-    for action, names in handler.ACTION_MEDIA.items():
+    for action, media in handler.ACTION_MEDIA.items():
         model = handler.ACTION_PARAMS.get(action)
-        if model is None:
+        if not (isinstance(model, type) and issubclass(model, ActionParams)):
             problems.append(f"ACTION_MEDIA 的 {action} 沒有參數模型")
             continue
-        unknown = [name for name in names if name not in model.model_fields]
+        unknown = [name for name in media if name not in model.model_fields]
         if unknown:
             problems.append(f"ACTION_MEDIA 的 {action} 有參數模型沒有的參數 {unknown}")
+        bad_kinds = {name: kind for name, kind in media.items() if kind not in ACTION_MEDIA_KINDS}
+        if bad_kinds:
+            problems.append(f"ACTION_MEDIA 的種類只能是 {list(ACTION_MEDIA_KINDS)}：{bad_kinds}")
     if bool(handler.CARD_TOGGLES) != (SET_TOGGLE in actions):
         problems.append("CARD_TOGGLES 與 set_toggle 動作要一起宣告")
+    toggle_model = handler.ACTION_PARAMS.get(SET_TOGGLE)
+    if toggle_model is not None and not (isinstance(toggle_model, type) and issubclass(toggle_model, SetToggleParams)):
+        problems.append("set_toggle 的參數模型要是 SetToggleParams（基底的 set_toggle 用它解析）")
     names = [toggle.name for toggle in handler.CARD_TOGGLES]
     if len(set(names)) != len(names):
         problems.append(f"CARD_TOGGLES 的名稱重複：{names}")
+    tags = [tag for toggle in handler.CARD_TOGGLES for tag in toggle.tags()]
+    if len(set(tags)) != len(tags):
+        problems.append(f"CARD_TOGGLES 有兩個開關用到同一個標籤：{tags}")
     return problems
 
 
