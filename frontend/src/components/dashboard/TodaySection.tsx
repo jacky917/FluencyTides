@@ -56,7 +56,7 @@ export function TodaySection({
           <StatTile
             label="今天已複習"
             value={section.data.reviewed.count}
-            hint="次"
+            unit="次"
             to={cardsLink({ query: section.data.reviewed.query })}
             title="今天答過的次數（依 Anki 的換日時間）；點進去列出今天答過的卡"
           />

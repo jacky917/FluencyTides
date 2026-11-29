@@ -43,13 +43,13 @@ export function CardCountsSection({
             <StatTile
               label="最近 7 天新增"
               value={section.data.added_7.count}
-              hint="張卡"
+              unit="張卡"
               to={cardsLink({ query: section.data.added_7.query })}
             />
             <StatTile
               label="最近 30 天新增"
               value={section.data.added_30.count}
-              hint="張卡"
+              unit="張卡"
               to={cardsLink({ query: section.data.added_30.query })}
             />
           </div>

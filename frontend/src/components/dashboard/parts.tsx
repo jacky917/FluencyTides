@@ -101,7 +101,7 @@ export function SectionErrorNotice({
  * A number tile; a link when `to` is given.
  * @param props.label - 數字的名稱。The label.
  * @param props.value - 數字。The number.
- * @param props.hint - 數字下方的補充說明。A note under the number.
+ * @param props.unit - 接在數字右邊的單位，例如「次」。The unit after the number.
  * @param props.to - 點下去的網址。Where it links to.
  * @param props.title - 滑過時的完整說明。The tooltip.
  * @returns 數字磚 JSX。Tile JSX.
@@ -109,23 +109,25 @@ export function SectionErrorNotice({
 export function StatTile({
   label,
   value,
-  hint,
+  unit,
   to,
   title,
 }: {
   label: string
   value: number | string
-  hint?: string
+  unit?: string
   to?: string
   title?: string
 }) {
   const body = (
     <>
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums">
-        {typeof value === 'number' ? value.toLocaleString('zh-TW') : value}
+      <div className="mt-1 flex items-baseline gap-1">
+        <span className="text-2xl font-semibold tabular-nums">
+          {typeof value === 'number' ? value.toLocaleString('zh-TW') : value}
+        </span>
+        {unit && <span className="text-xs text-muted-foreground">{unit}</span>}
       </div>
-      {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
     </>
   )
   const base = 'block min-w-0 rounded-lg border p-3'
