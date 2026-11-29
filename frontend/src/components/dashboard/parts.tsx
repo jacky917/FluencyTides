@@ -57,7 +57,7 @@ export function SectionSkeleton({ height }: { height: string }) {
 
 /** 各錯誤代碼的簡短說明；完整訊息收在「!」裡。Short texts per error code; the message is behind "!". */
 const SECTION_ERROR_TEXTS: Record<DashboardSectionError['code'], string> = {
-  ANKI_UNREACHABLE: '讀不到 Anki',
+  ANKI_UNREACHABLE: '無法讀取 Anki',
   ANKI_ERROR: 'Anki 回報錯誤',
   TIMEOUT: '讀取逾時',
   INTERNAL: '發生未預期的錯誤',
@@ -84,7 +84,7 @@ export function SectionErrorNotice({
     <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4 text-sm">
       <div className="flex items-center gap-2 text-destructive">
         <XCircle className="h-4 w-4 shrink-0" aria-hidden />
-        <span>{SECTION_ERROR_TEXTS[error.code] ?? '讀不到這個區塊'}</span>
+        <span>{SECTION_ERROR_TEXTS[error.code] ?? '無法讀取這個區塊'}</span>
         <InfoPopover label="錯誤的詳細說明" tone="error">
           {error.message}
         </InfoPopover>
@@ -101,7 +101,7 @@ export function SectionErrorNotice({
  * A number tile; a link when `to` is given.
  * @param props.label - 數字的名稱。The label.
  * @param props.value - 數字。The number.
- * @param props.hint - 數字下方的補充說明。A note under the number.
+ * @param props.unit - 接在數字右邊的單位，例如「次」。The unit after the number.
  * @param props.to - 點下去的網址。Where it links to.
  * @param props.title - 滑過時的完整說明。The tooltip.
  * @returns 數字磚 JSX。Tile JSX.
@@ -109,23 +109,25 @@ export function SectionErrorNotice({
 export function StatTile({
   label,
   value,
-  hint,
+  unit,
   to,
   title,
 }: {
   label: string
   value: number | string
-  hint?: string
+  unit?: string
   to?: string
   title?: string
 }) {
   const body = (
     <>
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums">
-        {typeof value === 'number' ? value.toLocaleString('zh-TW') : value}
+      <div className="mt-1 flex items-baseline gap-1">
+        <span className="text-2xl font-semibold tabular-nums">
+          {typeof value === 'number' ? value.toLocaleString('zh-TW') : value}
+        </span>
+        {unit && <span className="text-xs text-muted-foreground">{unit}</span>}
       </div>
-      {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
     </>
   )
   const base = 'block min-w-0 rounded-lg border p-3'
@@ -169,7 +171,7 @@ const TONE_ICONS: Record<StatusTone, { icon: typeof CheckCircle2; className: str
  * One status line: an icon and words, never colour alone, with details on the right.
  * @param props.name - 項目名稱。The item.
  * @param props.tone - 狀態。The state.
- * @param props.status - 狀態文字，例如「連得到」。The status text.
+ * @param props.status - 狀態文字，例如「已連線」。The status text.
  * @param props.detail - 細節，例如版本或錯誤訊息。Details.
  * @param props.to - 項目名稱的連結。Where the name links to.
  * @param props.title - 滑過狀態時的說明。The tooltip of the status.

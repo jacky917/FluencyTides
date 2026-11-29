@@ -61,6 +61,7 @@ from app.schemas.dashboard import (
     SystemStatus,
     TodayStats,
     TypeRow,
+    TypeStates,
 )
 
 if TYPE_CHECKING:
@@ -309,6 +310,50 @@ async def read_today(anki: AnkiClient) -> TodayStats:
 # =============================================================================
 
 
+def _type_row(
+    handler: str | None,
+    title: str,
+    query: str,
+    note_ids: list[int],
+    type_cards: set[int],
+    card_ids: dict[str, set[int]],
+) -> TypeRow:
+    """Build one card type's row by intersecting its cards with every collection-wide card count.
+
+    把一種卡片類型的卡片和整個收藏的每一項卡片計數取交集，組成這個類型的那一列。
+
+    Args:
+        handler: the handler name, or ``None`` for note types no handler owns
+            handler 名稱；不屬於任何 handler 的為 ``None``
+        title: the display name
+            顯示名稱
+        query: the type's search
+            這個類型的搜尋語句
+        note_ids: the type's notes
+            這個類型的筆記
+        type_cards: the type's cards
+            這個類型的卡片
+        card_ids: the cards of every collection-wide count, keyed like ``card_queries`` in :func:`read_counts`
+            整個收藏每一項計數的卡片，鍵和 :func:`read_counts` 的 ``card_queries`` 相同
+
+    Returns:
+        the row
+        這一列
+    """
+    def within(key: str) -> int:
+        return len(type_cards & card_ids[key])
+
+    return TypeRow(
+        handler=handler,
+        title=title,
+        notes=Count(count=len(note_ids), query=query),
+        cards=len(type_cards),
+        states=TypeStates(**{key: within(key) for key in STATE_QUERIES}),
+        added_7=within("added_7"),
+        added_30=within("added_30"),
+    )
+
+
 async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts:
     """Read the note and card counts, by state, by card type, and by top-level deck.
 
@@ -343,9 +388,10 @@ async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts
     if others:
         type_rows.append((None, OTHER_TYPES_TITLE, note_types_query(others)))
 
-    # One multi with every count, matched back by position: notes, the card counts, the card types, the decks,
-    # and getDeckStats last.
-    # 一次 multi 送出所有計數，依位置對回去：筆記、卡片計數、卡片類型、牌組，getDeckStats 一定在最後。
+    # One multi with every count, matched back by position: notes, the card counts, each type's notes, each
+    # type's cards, the decks, and getDeckStats last.
+    # 一次 multi 送出所有計數，依位置對回去：筆記、卡片計數、各類型的筆記、各類型的卡片、牌組，getDeckStats
+    # 一定在最後。
     card_queries = {
         "cards": ALL_DECKS,
         **{key: _scoped(query) for key, query in STATE_QUERIES.items()},
@@ -355,15 +401,18 @@ async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts
     actions: list[dict[str, object]] = [{"action": "findNotes", "params": {"query": ALL_DECKS}}]
     actions += [{"action": "findCards", "params": {"query": query}} for query in card_queries.values()]
     actions += [{"action": "findNotes", "params": {"query": _scoped(query)}} for _, _, query in type_rows]
+    actions += [{"action": "findCards", "params": {"query": _scoped(query)}} for _, _, query in type_rows]
     actions += [{"action": "findCards", "params": {"query": deck_term(name)}} for name in top]
     actions.append({"action": "getDeckStats", "params": {"decks": top}})
     results = await anki.multi(actions)
 
     notes_total = len(results[0])  # type: ignore[arg-type]
-    card_counts = {key: len(ids) for key, ids in zip(card_queries, results[1:])}  # type: ignore[arg-type]
+    card_ids = {key: set(ids) for key, ids in zip(card_queries, results[1:])}  # type: ignore[call-overload]
+    card_counts = {key: len(ids) for key, ids in card_ids.items()}
     rest = results[1 + len(card_queries):]
-    type_counts = rest[: len(type_rows)]
-    deck_counts = rest[len(type_rows): len(type_rows) + len(top)]
+    type_notes = rest[: len(type_rows)]
+    type_cards = rest[len(type_rows): 2 * len(type_rows)]
+    deck_counts = rest[2 * len(type_rows): 2 * len(type_rows) + len(top)]
     due_by_name = {str(row["name"]): _due_total(row) for row in dict(rest[-1]).values()}  # type: ignore[call-overload]
 
     states = {key: Count(count=card_counts[key], query=query) for key, query in STATE_QUERIES.items()}
@@ -383,8 +432,8 @@ async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts
         added_7=Count(count=card_counts["added_7"], query=ADDED_7_QUERY),
         added_30=Count(count=card_counts["added_30"], query=ADDED_30_QUERY),
         by_type=[
-            TypeRow(handler=handler, title=title, notes=Count(count=len(ids), query=query))  # type: ignore[arg-type]
-            for (handler, title, query), ids in zip(type_rows, type_counts)
+            _type_row(handler, title, query, notes, set(cards), card_ids)  # type: ignore[arg-type,call-overload]
+            for (handler, title, query), notes, cards in zip(type_rows, type_notes, type_cards)
         ],
         by_deck=[
             DeckRow(name=name, cards=len(ids), due=due_by_name.get(name, 0))  # type: ignore[arg-type]

@@ -735,11 +735,28 @@ export interface DashboardCardStates {
   other: number;
 }
 
-/** 一種卡片類型的筆記數；`handler` 為 null 是「其他」。Notes of one card type. */
+/** 一種卡片類型依排程狀態的卡片數（分法同 `DashboardCardStates`）。One type's cards by state. */
+export interface DashboardTypeStates {
+  new: number;
+  learn: number;
+  young: number;
+  mature: number;
+  suspended: number;
+}
+
+/**
+ * 一種卡片類型在各項數量中佔多少；`handler` 為 null 是「其他」。各類型彼此不重疊，加起來就是整個收藏。
+ * One card type's share of every count; the types do not overlap and add up to the collection.
+ */
 export interface DashboardTypeRow {
   handler: string | null;
   title: string;
+  /** 筆記數；`query` 是這個類型的搜尋語句。The notes, with the type's search. */
   notes: DashboardCount;
+  cards: number;
+  states: DashboardTypeStates;
+  added_7: number;
+  added_30: number;
 }
 
 /** 一個頂層牌組（含子牌組）。One top-level deck. */

@@ -9,9 +9,11 @@ import type {
   DashboardCallStatus,
   DashboardCardStates,
   DashboardCount,
+  DashboardCounts,
   DashboardResponse,
   DashboardReviewDay,
   DashboardSyncStatus,
+  DashboardTypeRow,
   DraftStatus,
 } from '../types/api'
 import { DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE } from './cardBrowse'
@@ -105,7 +107,7 @@ export interface HeaderStatus {
   issues: HeaderIssue[]
 }
 
-/** 各區塊的名稱，給「部分資料讀不到」列出是哪些。Section names for the partial-failure issue. */
+/** 各區塊的名稱，給「部分資料無法讀取」列出是哪些。Section names for the partial-failure issue. */
 const SECTION_NAMES: readonly [keyof Pick<DashboardResponse, 'today' | 'reviews' | 'counts'>, string][] = [
   ['today', '今日'],
   ['reviews', '複習趨勢'],
@@ -123,15 +125,15 @@ function syncIssue(sync: DashboardSyncStatus | null): HeaderIssue | null {
   if (!sync || sync.ok) return null
   switch (sync.kind) {
     case 'full_sync':
-      return { text: 'Anki需要手動同步' }
+      return { text: 'Anki 需要手動同步' }
     case 'not_logged_in':
-      return { text: 'Anki未登入AnkiWeb' }
+      return { text: 'AnkiWeb 未登入' }
     case 'unreachable':
     case 'timeout':
-      return { text: '上次同步Anki沒回應' }
+      return { text: '上次同步無回應' }
     default:
       // failed，以及之後新增、這裡還不認得的原因：一律當成失敗。Unknown kinds count as failures too.
-      return { text: 'AnkiWeb同步失敗' }
+      return { text: 'AnkiWeb 同步失敗' }
   }
 }
 
@@ -152,8 +154,8 @@ export function headerStatus(
 ): HeaderStatus {
   if (state.lastFailed) {
     // 已經有資料時畫面上留著舊資料，要說清楚是什麼時候的。Old data stays on screen; say how old.
-    const detail = data ? `顯示的是 ${clockTime(data.generated_at)} 的資料` : undefined
-    return { tone: 'error', text: '後端連不上', issues: [{ text: '後端連不上或回應錯誤', detail }] }
+    const detail = data ? `目前顯示 ${clockTime(data.generated_at)} 的資料` : undefined
+    return { tone: 'error', text: '後端無法連線', issues: [{ text: '後端無法連線或回應錯誤', detail }] }
   }
   if (!data) return { tone: 'loading', text: null, issues: [] }
 
@@ -161,24 +163,24 @@ export function headerStatus(
   const errors: HeaderIssue[] = []
   const warnings: HeaderIssue[] = []
   const ankiDown = system.anki.kind === 'unreachable' || system.anki.kind === 'timeout'
-  if (system.anki.kind === 'unreachable') errors.push({ text: 'Anki連不上' })
-  if (system.anki.kind === 'timeout') errors.push({ text: 'Anki沒有回應' })
+  if (system.anki.kind === 'unreachable') errors.push({ text: 'Anki 無法連線' })
+  if (system.anki.kind === 'timeout') errors.push({ text: 'Anki 無回應' })
 
   if (state.syncRequestError) warnings.push({ text: '同步請求失敗', detail: state.syncRequestError })
   const fromSync = syncIssue(system.last_sync)
   // Anki 現在就連不上時，上次同步的「沒回應」不另外列。Not repeated while Anki is down right now.
-  if (fromSync && !(ankiDown && fromSync.text === '上次同步Anki沒回應')) warnings.push(fromSync)
-  if (system.anki.kind === 'error') warnings.push({ text: 'AnkiConnect回應異常' })
-  if (!system.database.reachable) warnings.push({ text: '資料庫連不上' })
-  if (system.text_llm.failing || system.speech_eval.failing) warnings.push({ text: 'LLM最近失敗' })
-  if (system.text_llm.problem || system.speech_eval.problem) warnings.push({ text: 'LLM設定有問題' })
-  if (system.llm_settings_error) warnings.push({ text: '讀不到模型設定' })
-  if (pending.draft_error) warnings.push({ text: '建卡草稿讀不到' })
+  if (fromSync && !(ankiDown && fromSync.text === '上次同步無回應')) warnings.push(fromSync)
+  if (system.anki.kind === 'error') warnings.push({ text: 'AnkiConnect 回應異常' })
+  if (!system.database.reachable) warnings.push({ text: '資料庫無法連線' })
+  if (system.text_llm.failing || system.speech_eval.failing) warnings.push({ text: 'LLM 呼叫失敗' })
+  if (system.text_llm.problem || system.speech_eval.problem) warnings.push({ text: 'LLM 設定有誤' })
+  if (system.llm_settings_error) warnings.push({ text: '無法讀取模型設定' })
+  if (pending.draft_error) warnings.push({ text: '無法讀取建卡草稿' })
   // Anki 現在連不上時各區塊一定讀不到，原因已經在紅燈裡，不另外列。Sections fail anyway while Anki is down.
   if (!ankiDown) {
     const failed = SECTION_NAMES.filter(([key]) => !data[key].ok).map(([, name]) => name)
     if (!pending.leeches.ok) failed.push('頑固卡')
-    if (failed.length > 0) warnings.push({ text: '部分資料讀不到', detail: failed.join('、') })
+    if (failed.length > 0) warnings.push({ text: '部分資料無法讀取', detail: failed.join('、') })
   }
 
   const issues = [...errors, ...warnings]
@@ -211,27 +213,27 @@ export interface StatusLineContent {
 /**
  * 「AnkiWeb 同步」那一列：要人工處理、上次同步時連不上都是黃色（現在連不連得到看 AnkiConnect 那一列）。
  * The AnkiWeb sync line; a past sync's problems are amber, the AnkiConnect line tells the present.
- * @param sync - 最後一次同步；這次啟動後還沒同步時為 null。The last sync, or null.
+ * @param sync - 最後一次同步；尚未同步時為 null。The last sync, or null.
  * @param now - 現在（算相對時間）。Now, for relative times.
  * @returns 這一列的內容。The line.
  */
 export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLineContent {
-  if (!sync) return { tone: 'idle', status: '這次啟動後還沒同步', detail: '按右上角的重新整理會同步' }
+  if (!sync) return { tone: 'idle', status: '尚未同步', detail: '按右上角「重新整理」即可同步' }
   const when = relativeTime(sync.at, now)
-  if (sync.ok) return { tone: 'ok', status: `${when}成功`, detail: null }
+  if (sync.ok) return { tone: 'ok', status: `${when}同步完成`, detail: null }
   switch (sync.kind) {
     case 'full_sync':
       return { tone: 'warn', status: '需要手動同步', detail: null, explain: sync.error }
     case 'not_logged_in':
       return { tone: 'warn', status: '未登入 AnkiWeb', detail: null, explain: sync.error }
     case 'unreachable':
-      return { tone: 'warn', status: `${when}Anki 連不上`, detail: null, explain: sync.error }
+      return { tone: 'warn', status: `${when}同步時無法連線`, detail: null, explain: sync.error }
     case 'timeout':
-      return { tone: 'warn', status: `${when}Anki 沒有回應`, detail: null, explain: sync.error }
+      return { tone: 'warn', status: `${when}同步時無回應`, detail: null, explain: sync.error }
     default:
       return {
         tone: 'warn',
-        status: `${when}失敗`,
+        status: `${when}同步失敗`,
         detail: null,
         explain: `${sync.error}（請到電腦版 Anki 手動同步一次確認）`,
       }
@@ -246,24 +248,24 @@ export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLin
  * @returns 這一列的內容。The line.
  */
 export function callLine(call: DashboardCallStatus, now: Date): StatusLineContent {
-  if (call.problem) return { tone: 'warn', status: '設定有問題', detail: null, explain: call.problem }
+  if (call.problem) return { tone: 'warn', status: '設定有誤', detail: null, explain: call.problem }
   if (call.failing && call.last_failure_at) {
     return {
       tone: 'warn',
       status: `${relativeTime(call.last_failure_at, now)}失敗`,
       detail: null,
       explain: call.last_error ?? undefined,
-      title: call.last_failure_source ? `失敗的是 ${call.last_failure_source}` : undefined,
+      title: call.last_failure_source ? `失敗來源：${call.last_failure_source}` : undefined,
     }
   }
   if (call.last_success_at) return { tone: 'ok', status: `${relativeTime(call.last_success_at, now)}成功`, detail: null }
-  return { tone: 'idle', status: '這次啟動後還沒用過', detail: null }
+  return { tone: 'idle', status: '啟動後尚未使用', detail: null }
 }
 
 /** 建卡草稿的狀態名稱。Display names of the draft statuses. */
 export const DRAFT_STATUS_LABELS: Record<DraftStatus, string> = {
   generating: '生成中',
-  ready: '等你確認',
+  ready: '待確認',
   failed: '生成失敗',
   creating: '建立中',
   form_creating: '填表建卡中',
@@ -305,6 +307,113 @@ export function stateSegments(states: DashboardCardStates, total: number): State
     const { count, query } = states[meta.key]
     return { ...meta, count, query, share: total > 0 ? count / total : 0 }
   })
+}
+
+/** 儀表板清單與表格裡可點的文字（滑過加底線）。A link inside the dashboard's lists and tables. */
+export const TABLE_LINK = 'underline-offset-4 hover:text-tint-foreground hover:underline'
+
+/** 「其他」類型（沒有 handler）的識別鍵。The key of the "other" card type, which has no handler. */
+export const OTHER_TYPE_KEY = '(other)'
+
+/**
+ * 卡片類型的識別鍵：handler 名稱，「其他」用 `OTHER_TYPE_KEY`。
+ * A card type's key: its handler name, or `OTHER_TYPE_KEY`.
+ * @param row - 卡片類型那一列。The type row.
+ * @returns 識別鍵。The key.
+ */
+export function typeKey(row: DashboardTypeRow): string {
+  return row.handler ?? OTHER_TYPE_KEY
+}
+
+/** 卡片數量區塊不算的卡片類型存在 localStorage 的鍵。localStorage key of the hidden card types. */
+export const HIDDEN_TYPES_KEY = 'dashboard_hidden_types'
+
+/**
+ * 讀出卡片數量區塊不算的卡片類型；讀不到或格式不對時當作全部都算。
+ * Reads the hidden card types; anything unreadable means none are hidden.
+ * @returns 類型識別鍵。The type keys.
+ */
+export function readHiddenTypes(): string[] {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(HIDDEN_TYPES_KEY) ?? '[]')
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 記下卡片數量區塊不算的卡片類型（存不了時略過，只影響下次打開時是否還記得）。
+ * Stores the hidden card types, ignoring failures.
+ * @param keys - 類型識別鍵。The type keys.
+ */
+export function writeHiddenTypes(keys: readonly string[]): void {
+  try {
+    window.localStorage.setItem(HIDDEN_TYPES_KEY, JSON.stringify(keys))
+  } catch {
+    // 只影響下次打開時是否還記得
+  }
+}
+
+/**
+ * 在搜尋語句後面加上類型範圍；沒有範圍時原樣回傳。
+ * Adds the type scope to a search; unchanged without one.
+ * @param query - 搜尋語句，可為空字串。The search, possibly empty.
+ * @param scope - 類型範圍的搜尋語句，或 null。The scope, or null.
+ * @returns 搜尋語句。The search.
+ */
+export function withTypeScope(query: string, scope: string | null): string {
+  if (!scope) return query
+  return query ? `(${query}) ${scope}` : scope
+}
+
+/** 只算部分卡片類型時的卡片數量。The card counts limited to some card types. */
+export interface ScopedCounts extends Omit<DashboardCounts, 'by_type' | 'by_deck'> {
+  /** 類型範圍的搜尋語句；全部類型都算時為 null。The type scope, or null when every type counts. */
+  scope: string | null
+  /** 有算進去的類型數與全部類型數。How many types count, out of all. */
+  included: number
+  total: number
+}
+
+/**
+ * 只算沒被排除的卡片類型時的數量：把這些類型的數量加起來，每個搜尋語句加上類型範圍。沒有排除任何類型
+ * （或排除的類型已經不存在）時原樣回傳整個收藏的數量；全部都被排除時也當作全部都算。
+ * The counts for the card types not hidden: their rows added up, every search limited to them. Returns the
+ * collection's counts unchanged when nothing (that still exists) is hidden, or when everything is.
+ * @param counts - 後端的卡片數量。The counts.
+ * @param hidden - 不算的類型識別鍵。The hidden type keys.
+ * @returns 只算這些類型的數量。The scoped counts.
+ */
+export function scopeCounts(counts: DashboardCounts, hidden: ReadonlySet<string>): ScopedCounts {
+  const rows = counts.by_type.filter((row) => !hidden.has(typeKey(row)))
+  const total = counts.by_type.length
+  if (rows.length === 0 || rows.length === total) {
+    const { notes, cards, states, added_7, added_30 } = counts
+    return { notes, cards, states, added_7, added_30, scope: null, included: total, total }
+  }
+  const scope = `(${rows.map((row) => row.notes.query).join(' OR ')})`
+  const sum = (pick: (row: DashboardTypeRow) => number) => rows.reduce((acc, row) => acc + pick(row), 0)
+  const scoped = (count: number, query: string): DashboardCount => ({ count, query: withTypeScope(query, scope) })
+  const cards = sum((row) => row.cards)
+  const states = {
+    new: scoped(sum((row) => row.states.new), counts.states.new.query),
+    learn: scoped(sum((row) => row.states.learn), counts.states.learn.query),
+    young: scoped(sum((row) => row.states.young), counts.states.young.query),
+    mature: scoped(sum((row) => row.states.mature), counts.states.mature.query),
+    suspended: scoped(sum((row) => row.states.suspended), counts.states.suspended.query),
+  }
+  const stateTotal = Object.values(states).reduce((acc, item) => acc + item.count, 0)
+  return {
+    notes: sum((row) => row.notes.count),
+    cards,
+    states: { ...states, other: Math.max(0, cards - stateTotal) },
+    added_7: scoped(sum((row) => row.added_7), counts.added_7.query),
+    added_30: scoped(sum((row) => row.added_30), counts.added_30.query),
+    scope,
+    included: rows.length,
+    total,
+  }
 }
 
 /** 長條圖的一根。One bar of the review chart. */

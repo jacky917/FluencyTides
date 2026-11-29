@@ -169,23 +169,66 @@ class CardStates(BaseModel):
     other: int
 
 
-class TypeRow(BaseModel):
-    """The number of notes of one card type (handler).
+class TypeStates(BaseModel):
+    """One card type's cards by scheduling state, split the same way as :class:`CardStates`.
 
-    一種卡片類型（handler）的筆記數。
+    一種卡片類型的卡片依排程狀態的數量，分法和 :class:`CardStates` 相同。
+
+    Attributes:
+        new: new cards that are not suspended
+            沒暫停的新卡
+        learn: cards in learning or relearning that are not suspended
+            沒暫停的學習中（含重新學習）卡片
+        young: review cards with an interval under 21 days that are not suspended
+            間隔少於 21 天、沒暫停的複習卡
+        mature: review cards with an interval of 21 days or more that are not suspended
+            間隔 21 天以上、沒暫停的複習卡
+        suspended: suspended cards
+            暫停的卡
+    """
+
+    new: int
+    learn: int
+    young: int
+    mature: int
+    suspended: int
+
+
+class TypeRow(BaseModel):
+    """One card type (handler): its search and its share of every count in :class:`CardCounts`.
+
+    一種卡片類型（handler）：它的搜尋語句，以及它在 :class:`CardCounts` 每一項數量中佔了多少。
+
+    The rows split the collection without overlap (every note type belongs to exactly one row), so adding up
+    the rows of the types being counted gives the counts for just those types.
+
+    各列把整個收藏分開、彼此不重疊（每個筆記類型只屬於一列），所以把要算的類型的各列加起來，就是只算這些
+    類型時的數量。
 
     Attributes:
         handler: the handler name; ``None`` for the row of note types no handler owns
             handler 名稱；不屬於任何 handler 的筆記類型那一列為 ``None``
         title: the display name
             顯示名稱
-        notes: the number of notes and the search that lists their cards
-            筆記數，以及列出它們的卡片的搜尋語句
+        notes: the number of notes and the search that lists their cards (the type's search)
+            筆記數，以及列出它們的卡片的搜尋語句（也就是這個類型的搜尋語句）
+        cards: the number of cards
+            卡片數
+        states: the cards by scheduling state
+            依排程狀態分的卡片數
+        added_7: cards added in the last 7 days
+            最近 7 天新增的卡片數
+        added_30: cards added in the last 30 days
+            最近 30 天新增的卡片數
     """
 
     handler: str | None
     title: str
     notes: Count
+    cards: int
+    states: TypeStates
+    added_7: int
+    added_30: int
 
 
 class DeckRow(BaseModel):
@@ -223,8 +266,8 @@ class CardCounts(BaseModel):
             最近 7 天（Anki 的日子）新增的卡片
         added_30: cards added in the last 30 days
             最近 30 天新增的卡片
-        by_type: notes per card type, in handler registration order, with note types no handler owns last
-            每種卡片類型的筆記數，依 handler 註冊順序，不屬於任何 handler 的排最後
+        by_type: the counts per card type, in handler registration order, with note types no handler owns last
+            每種卡片類型的數量，依 handler 註冊順序，不屬於任何 handler 的排最後
         by_deck: cards per top-level deck, in Anki's name order
             每個頂層牌組的卡片數，依 Anki 的名稱順序
     """

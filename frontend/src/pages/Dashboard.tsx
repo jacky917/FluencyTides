@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { Button } from '../components/ui/button'
 import { InfoPopover } from '../components/shared/InfoPopover'
+import { CardBreakdownSection } from '../components/dashboard/CardBreakdownSection'
 import { CardCountsSection } from '../components/dashboard/CardCountsSection'
 import { PendingSection } from '../components/dashboard/PendingSection'
 import { ReviewTrendSection } from '../components/dashboard/ReviewTrendSection'
@@ -27,10 +28,10 @@ const PHASE_LABELS: Record<RefreshPhase, string> = { idle: '重新整理', synci
 // label 只在沒有問題清單時顯示（灰燈、綠燈）；黃燈、紅燈一定帶著問題，提示裡列的是問題。
 // The label shows only without issues (grey, green); amber and red always carry their issues.
 const TONE_STYLES: Record<HeaderTone, { light: string; text: string; label: string }> = {
-  loading: { light: 'bg-muted-foreground/40 animate-pulse', text: '', label: '連線中' },
+  loading: { light: 'bg-muted-foreground/40 animate-pulse', text: '', label: '載入中' },
   ok: { light: 'bg-status-good', text: '', label: '全部正常' },
   warn: { light: 'bg-status-warning', text: 'text-warning-foreground', label: '部分服務異常' },
-  error: { light: 'bg-destructive animate-pulse', text: 'text-destructive', label: '連不上' },
+  error: { light: 'bg-destructive animate-pulse', text: 'text-destructive', label: '無法連線' },
 }
 
 /**
@@ -158,8 +159,8 @@ export default function Dashboard() {
 
       {backendError ? (
         <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/40 p-4 text-sm text-destructive">
-          讀不到儀表板
-          <InfoPopover label="讀不到儀表板的原因" tone="error">
+          無法載入儀表板
+          <InfoPopover label="無法載入儀表板的原因" tone="error">
             {backendError.message}
           </InfoPopover>
         </div>
@@ -175,6 +176,7 @@ export default function Dashboard() {
           </>
         )}
         <SystemSection system={data?.system} generatedAt={data?.generated_at} backendError={backendError} />
+        {!backendError && <CardBreakdownSection section={data?.counts} onRetry={reload} retrying={busy} />}
       </div>
     </div>
   )

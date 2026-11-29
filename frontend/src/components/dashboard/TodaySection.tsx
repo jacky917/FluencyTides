@@ -26,15 +26,15 @@ export function TodaySection({
     <SectionCard
       title="今日"
       description={
-        data ? `今天還要做 ${due.toLocaleString('zh-TW')} 張（依牌組的每日上限，和 Anki 主畫面相同）` : '今天要做與已做的數量'
+        data ? `今天還有 ${due.toLocaleString('zh-TW')} 張待複習（依牌組的每日上限，與 Anki 主畫面一致）` : '今天的待複習與已複習數量'
       }
     >
       {!section ? (
-        <SectionSkeleton height="h-[11.5rem] sm:h-[5.5rem]" />
+        <SectionSkeleton height="h-[11.5rem]" />
       ) : !section.ok ? (
         <SectionErrorNotice error={section.error} onRetry={onRetry} retrying={retrying} />
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3">
           <StatTile
             label="新卡"
             value={section.data.new.count}
@@ -56,7 +56,7 @@ export function TodaySection({
           <StatTile
             label="今天已複習"
             value={section.data.reviewed.count}
-            hint="次"
+            unit="次"
             to={cardsLink({ query: section.data.reviewed.query })}
             title="今天答過的次數（依 Anki 的換日時間）；點進去列出今天答過的卡"
           />

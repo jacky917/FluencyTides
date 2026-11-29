@@ -16,7 +16,7 @@ const ROW = cn(
 )
 
 /**
- * 待處理：全站共用的建卡草稿、頑固卡。都沒有時說「沒有待處理的事」，不把區塊藏起來；讀不到的項目說明原因。
+ * 待處理：全站共用的建卡草稿、頑固卡。都沒有時說「目前沒有待處理事項」，不把區塊藏起來；讀不到的項目說明原因。
  * Pending items: the creation draft and leech cards. With nothing pending it says so rather than
  * hiding the section; an item that could not be read says why.
  * @param props.pending - 後端的待處理區塊；讀取中為 undefined。The pending items, or undefined while loading.
@@ -25,7 +25,7 @@ const ROW = cn(
 export function PendingSection({ pending }: { pending: DashboardPending | undefined }) {
   if (!pending) {
     return (
-      <SectionCard title="待處理" description="等著你處理的事">
+      <SectionCard title="待處理" description="需要你處理的事項">
         <SectionSkeleton height="h-[7rem]" />
       </SectionCard>
     )
@@ -34,7 +34,7 @@ export function PendingSection({ pending }: { pending: DashboardPending | undefi
   const leechCount = leeches.ok ? leeches.data : null
   const empty = !draft && !draftError && leeches.ok && leeches.data.count === 0
   return (
-    <SectionCard title="待處理" description="等著你處理的事">
+    <SectionCard title="待處理" description="需要你處理的事項">
       <ul className="space-y-2">
         {draft && (
           <li>
@@ -49,8 +49,8 @@ export function PendingSection({ pending }: { pending: DashboardPending | undefi
         )}
         {draftError && (
           <li className="flex items-center gap-1.5 text-sm text-muted-foreground">
-            讀不到建卡草稿
-            <InfoPopover label="讀不到建卡草稿的原因" tone="warn">
+            無法讀取建卡草稿
+            <InfoPopover label="無法讀取建卡草稿的原因" tone="warn">
               {draftError}
             </InfoPopover>
           </li>
@@ -67,13 +67,13 @@ export function PendingSection({ pending }: { pending: DashboardPending | undefi
         )}
         {!leeches.ok && (
           <li className="flex items-center gap-1.5 text-sm text-muted-foreground">
-            讀不到頑固卡
-            <InfoPopover label="讀不到頑固卡的原因" tone="warn">
+            無法讀取頑固卡
+            <InfoPopover label="無法讀取頑固卡的原因" tone="warn">
               {leeches.error.message}
             </InfoPopover>
           </li>
         )}
-        {empty && <li className="py-2 text-sm text-muted-foreground">沒有待處理的事</li>}
+        {empty && <li className="py-2 text-sm text-muted-foreground">目前沒有待處理事項</li>}
       </ul>
     </SectionCard>
   )
