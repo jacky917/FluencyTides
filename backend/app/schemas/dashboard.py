@@ -1,6 +1,7 @@
 """Response models for the web dashboard.
 
-網頁儀表板的回應模型（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
+網頁儀表板的回應模型（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md、
+docs/wip/dashboard_health_FEAT_2026-11-29.md）。
 
 The dashboard is one response made of independent sections; each one either carries its data or says why it
 could not be read, so Anki being down still leaves the other sections visible (plan D1).
@@ -12,8 +13,9 @@ could not be read, so Anki being down still leaves the other sections visible (p
 import datetime as dt
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from app.infrastructure.anki.client import SyncKind
 from app.services.create_session import DraftStatus
 
 T = TypeVar("T")
@@ -167,23 +169,66 @@ class CardStates(BaseModel):
     other: int
 
 
-class TypeRow(BaseModel):
-    """The number of notes of one card type (handler).
+class TypeStates(BaseModel):
+    """One card type's cards by scheduling state, split the same way as :class:`CardStates`.
 
-    一種卡片類型（handler）的筆記數。
+    一種卡片類型的卡片依排程狀態的數量，分法和 :class:`CardStates` 相同。
+
+    Attributes:
+        new: new cards that are not suspended
+            沒暫停的新卡
+        learn: cards in learning or relearning that are not suspended
+            沒暫停的學習中（含重新學習）卡片
+        young: review cards with an interval under 21 days that are not suspended
+            間隔少於 21 天、沒暫停的複習卡
+        mature: review cards with an interval of 21 days or more that are not suspended
+            間隔 21 天以上、沒暫停的複習卡
+        suspended: suspended cards
+            暫停的卡
+    """
+
+    new: int
+    learn: int
+    young: int
+    mature: int
+    suspended: int
+
+
+class TypeRow(BaseModel):
+    """One card type (handler): its search and its share of every count in :class:`CardCounts`.
+
+    一種卡片類型（handler）：它的搜尋語句，以及它在 :class:`CardCounts` 每一項數量中佔了多少。
+
+    The rows split the collection without overlap (every note type belongs to exactly one row), so adding up
+    the rows of the types being counted gives the counts for just those types.
+
+    各列把整個收藏分開、彼此不重疊（每個筆記類型只屬於一列），所以把要算的類型的各列加起來，就是只算這些
+    類型時的數量。
 
     Attributes:
         handler: the handler name; ``None`` for the row of note types no handler owns
             handler 名稱；不屬於任何 handler 的筆記類型那一列為 ``None``
         title: the display name
             顯示名稱
-        notes: the number of notes and the search that lists their cards
-            筆記數，以及列出它們的卡片的搜尋語句
+        notes: the number of notes and the search that lists their cards (the type's search)
+            筆記數，以及列出它們的卡片的搜尋語句（也就是這個類型的搜尋語句）
+        cards: the number of cards
+            卡片數
+        states: the cards by scheduling state
+            依排程狀態分的卡片數
+        added_7: cards added in the last 7 days
+            最近 7 天新增的卡片數
+        added_30: cards added in the last 30 days
+            最近 30 天新增的卡片數
     """
 
     handler: str | None
     title: str
     notes: Count
+    cards: int
+    states: TypeStates
+    added_7: int
+    added_30: int
 
 
 class DeckRow(BaseModel):
@@ -221,8 +266,8 @@ class CardCounts(BaseModel):
             最近 7 天（Anki 的日子）新增的卡片
         added_30: cards added in the last 30 days
             最近 30 天新增的卡片
-        by_type: notes per card type, in handler registration order, with note types no handler owns last
-            每種卡片類型的筆記數，依 handler 註冊順序，不屬於任何 handler 的排最後
+        by_type: the counts per card type, in handler registration order, with note types no handler owns last
+            每種卡片類型的數量，依 handler 註冊順序，不屬於任何 handler 的排最後
         by_deck: cards per top-level deck, in Anki's name order
             每個頂層牌組的卡片數，依 Anki 的名稱順序
     """
@@ -274,14 +319,26 @@ class ReviewTrend(BaseModel):
     streak: int
 
 
+AnkiProbeKind = Literal["ok", "unreachable", "timeout", "error"]
+
+
 class AnkiStatus(BaseModel):
     """Whether AnkiConnect answers.
 
     AnkiConnect 有沒有回應。
 
+    ``reachable`` and ``kind`` must agree: ``reachable`` exactly when ``kind`` is ``ok``.
+
+    ``reachable`` 與 ``kind`` 必須一致：``kind`` 是 ``ok`` 時 ``reachable`` 才為真。
+
     Attributes:
         reachable: whether the ``version`` action succeeded
             ``version`` 動作是否成功
+        kind: ``ok``; ``unreachable`` (no connection, or a transport or HTTP error such as a proxy's 502);
+            ``timeout`` (connected but no answer in time: Anki is busy or stuck on a dialog); ``error`` (it
+            answered with something unexpected)
+            ``ok``；``unreachable``（連線建立不起來，或傳輸、HTTP 錯誤，例如代理回 502）；``timeout``（連上了但
+            沒有在時間內回應：Anki 忙碌中或卡在對話框）；``error``（有回應但內容不對）
         version: the AnkiConnect API version
             AnkiConnect API 版本
         latency_ms: the round trip of that call in milliseconds
@@ -291,9 +348,16 @@ class AnkiStatus(BaseModel):
     """
 
     reachable: bool
+    kind: AnkiProbeKind
     version: int | None = None
     latency_ms: int | None = None
     error: str | None = None
+
+    @model_validator(mode="after")
+    def _reachable_matches_kind(self) -> "AnkiStatus":
+        if self.reachable != (self.kind == "ok"):
+            raise ValueError(f"AnkiStatus 的 reachable={self.reachable} 與 kind={self.kind} 不一致")
+        return self
 
 
 class SyncStatus(BaseModel):
@@ -301,18 +365,33 @@ class SyncStatus(BaseModel):
 
     後端啟動以來最近一次 AnkiWeb 同步。
 
+    ``ok`` and ``kind`` must agree: ``ok`` exactly when ``kind`` is ``ok``.
+
+    ``ok`` 與 ``kind`` 必須一致：``kind`` 是 ``ok`` 時 ``ok`` 才為真。
+
     Attributes:
         at: when it finished, ISO 8601 in ``APP_TIMEZONE``
             結束時間，ISO 8601，``APP_TIMEZONE`` 時區
         ok: whether it succeeded
             是否成功
+        kind: why it failed (``full_sync``, ``not_logged_in``, ``unreachable``, ``timeout``, ``failed``); ``ok``
+            when it succeeded; see ``app.infrastructure.anki.client.SyncRecord``
+            失敗的原因（``full_sync``、``not_logged_in``、``unreachable``、``timeout``、``failed``）；成功時為
+            ``ok``；見 ``app.infrastructure.anki.client.SyncRecord``
         error: the error message when it failed
             失敗時的錯誤訊息
     """
 
     at: str
     ok: bool
+    kind: SyncKind
     error: str | None = None
+
+    @model_validator(mode="after")
+    def _ok_matches_kind(self) -> "SyncStatus":
+        if self.ok != (self.kind == "ok"):
+            raise ValueError(f"SyncStatus 的 ok={self.ok} 與 kind={self.kind} 不一致")
+        return self
 
 
 class DatabaseStatus(BaseModel):
@@ -331,25 +410,41 @@ class DatabaseStatus(BaseModel):
     error: str | None = None
 
 
-class ModelStatus(BaseModel):
-    """The model in effect for one capability of a global route key.
+class CallStatus(BaseModel):
+    """Whether one kind of model call (text LLM or speech evaluation) works, from real calls.
 
-    全域用途鍵某個能力目前生效的模型。
+    某一種模型呼叫（文字 LLM 或語音評分）能不能用，依真實呼叫的結果。
+
+    No test request is sent; the times come from the in-memory records of real calls since the backend
+    started (``app.infrastructure.call_record``). The record covers every route key and model of this kind
+    (a rarely used route failing also counts, until any call succeeds again), while ``problem`` only checks
+    the global setting.
+
+    不另外發測試請求；時間來自後端啟動以來真實呼叫的記憶體紀錄（``app.infrastructure.call_record``）。
+    紀錄涵蓋這一種呼叫的所有用途鍵與模型（冷門用途鍵失敗也算，直到任何一次呼叫又成功），``problem``
+    則只檢查全域設定。
 
     Attributes:
-        route_key: ``*`` (text) or ``*voice`` (voice)
-            ``*``（文字）或 ``*voice``（語音）
-        capability: the capability, for example ``llm`` or ``audio_eval``
-            能力，例如 ``llm``、``audio_eval``
-        label: the display label of the setting in effect
-            生效設定的顯示標籤
-        problem: why that setting cannot be used right now; ``None`` when no problem was detected
-            這個設定目前不能用的原因；沒偵測到問題時為 ``None``
+        last_success_at: the latest successful call, ISO 8601 in ``APP_TIMEZONE``; ``None`` if none yet
+            最近一次成功的時間，ISO 8601，``APP_TIMEZONE`` 時區；還沒有時為 ``None``
+        last_failure_at: the latest failed call; ``None`` if none yet
+            最近一次失敗的時間；還沒有時為 ``None``
+        last_error: the first line of the latest failure's error
+            最近一次失敗的錯誤訊息第一行
+        last_failure_source: what failed, for example the client's model label; shown only on hover
+            失敗的對象，例如客戶端的模型標籤；只在滑過時顯示
+        failing: whether the latest call failed (a failure later than the latest success)
+            最近一次呼叫是否失敗（失敗晚於最近一次成功）
+        problem: why the global setting cannot be used right now (a package missing, ``.env`` misconfigured);
+            ``None`` when no problem was detected
+            全域設定目前不能用的原因（套件沒裝、``.env`` 設定錯誤）；沒偵測到問題時為 ``None``
     """
 
-    route_key: str
-    capability: str
-    label: str
+    last_success_at: str | None = None
+    last_failure_at: str | None = None
+    last_error: str | None = None
+    last_failure_source: str | None = None
+    failing: bool = False
     problem: str | None = None
 
 
@@ -367,22 +462,22 @@ class SystemStatus(BaseModel):
             最近一次 AnkiWeb 同步；後端啟動後還沒同步過時為 ``None``
         database: whether the corpus database answers
             語料資料庫有沒有回應
-        models: the models in effect for the text and voice globals; empty when they could not be listed
-            文字與語音全域目前生效的模型；列不出來時為空
-        models_db_ok: whether the stored route settings were read; when ``False`` and ``models`` is not empty,
-            the models shown are the ``.env`` defaults
-            是否讀到存的路由設定；``False`` 而 ``models`` 不是空的時，顯示的是 ``.env`` 預設
-        models_error: why the models could not be listed; ``None`` whenever ``models`` was listed
-            模型列不出來的原因；列得出來時為 ``None``
+        text_llm: whether the text LLMs work
+            文字 LLM 能不能用
+        speech_eval: whether speech evaluation works
+            語音評分能不能用
+        llm_settings_error: why the model settings could not be read for the ``problem`` checks; ``None``
+            normally
+            讀不到模型設定（無法做 ``problem`` 檢查）的原因；正常為 ``None``
     """
 
     git_sha: str
     anki: AnkiStatus
     last_sync: SyncStatus | None
     database: DatabaseStatus
-    models: list[ModelStatus]
-    models_db_ok: bool
-    models_error: str | None = None
+    text_llm: CallStatus
+    speech_eval: CallStatus
+    llm_settings_error: str | None = None
 
 
 class PendingDraft(BaseModel):
@@ -457,9 +552,11 @@ class DashboardResponse(BaseModel):
         回傳這份回應是否沒有任何失敗、可以快取。
 
         Every section that can fail is listed here, next to the fields themselves, so a new section is not
-        forgotten. The draft does not count: it is read again for every request.
+        forgotten. The in-memory parts (the draft, the last sync, the model call records) do not count: they are
+        read again for every request.
 
-        所有可能失敗的部分都列在這裡、緊鄰欄位定義，新增區塊時比較不會漏掉。草稿不算：每次請求都會重新讀。
+        所有可能失敗的部分都列在這裡、緊鄰欄位定義，新增區塊時比較不會漏掉。記憶體裡的部分（草稿、最後一次
+        同步、模型呼叫紀錄）不算：每次請求都會重新讀。
 
         Returns:
             ``True`` if every Anki section, the leech count, AnkiConnect, the database, and the model settings
@@ -473,5 +570,5 @@ class DashboardResponse(BaseModel):
             and self.pending.leeches.ok
             and self.system.anki.reachable
             and self.system.database.reachable
-            and self.system.models_error is None
+            and self.system.llm_settings_error is None
         )

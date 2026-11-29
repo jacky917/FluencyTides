@@ -38,6 +38,7 @@ import type {
   RouteUpdate,
   RelationSyncResponse,
   DashboardResponse,
+  DashboardSyncStatus,
   AvatarInfo,
   NoteActionResponse,
   PersonTopicsResult,
@@ -606,6 +607,13 @@ export const FluencyTidesAPI = {
    */
   getDashboard: (refresh = false): Promise<DashboardResponse> =>
     apiClient.get('/dashboard', { params: refresh ? { refresh: true } : undefined }),
+
+  /**
+   * 馬上和 AnkiWeb 同步（重新整理按鈕用；不受防抖限制，最長約 60 秒）。同步失敗也正常回應，原因在 `kind`。
+   * Syncs with AnkiWeb right away for the refresh button; a failed sync still answers, with its `kind`.
+   * @returns 這次同步的結果。The outcome of this sync.
+   */
+  syncDashboard: (): Promise<DashboardSyncStatus | null> => apiClient.post('/dashboard/sync'),
 
   // ======================================================================
   // Health

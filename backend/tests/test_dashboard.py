@@ -22,8 +22,15 @@ from fastapi.testclient import TestClient
 from app.api import dashboard as dashboard_api
 from app.core.config import settings
 from app.core.dependencies import get_anki_client
-from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError
-from app.schemas.dashboard import DatabaseStatus, ModelStatus
+from app.infrastructure.anki.client import (
+    AnkiActionError,
+    AnkiClient,
+    AnkiConnectError,
+    AnkiConnectTimeoutError,
+    SyncRecord,
+)
+from app.infrastructure.call_record import speech_eval_calls, text_llm_calls
+from app.schemas.dashboard import DatabaseStatus
 from app.services import dashboard_service
 from app.services.create_session import get_create_session
 from app.services.dashboard_service import (
@@ -36,7 +43,7 @@ from app.services.dashboard_service import (
 # 自動套用的 fixture 會把這兩個換成固定值；先留住真的，給測試它們本身的測試用。
 # The autouse fixture replaces these two; keep the real ones for their own tests.
 real_check_database = dashboard_service.check_database
-real_read_global_models = dashboard_service.read_global_models
+real_read_llm_settings = dashboard_service.read_llm_settings
 from app.services.task_handlers.registry import CreatorNotFoundError
 
 TODAY = date(2026, 11, 28)
@@ -158,6 +165,10 @@ def _populate(anki: FakeAnki) -> None:
         'deck:"Default"': [1],
         'deck:"日本語"': [2, 3, 4, 5, 6, 7],
         'deck:"English"': [8, 9, 10],
+        # 各卡片類型的卡片，加起來剛好是整個收藏。Each card type's cards; together they are the whole collection.
+        scoped(r'(note:"Expression\_Master\_Dark")'): [1, 2, 3, 4, 7, 8],
+        scoped(r'(note:"Speaking\_Coach\_Dark")'): [5, 6],
+        scoped(r'(note:"Basic")'): [9, 10],
     })
     anki.note_ids.update({
         "deck:*": [101, 102, 103, 104, 105, 106],
@@ -183,17 +194,20 @@ def registry(monkeypatch) -> FakeRegistry:
 
 @pytest.fixture(autouse=True)
 def _fresh_cache_and_probes(monkeypatch):
-    """每個測試一份新快取；資料庫與模型設定換成固定值（不連 MySQL）。"""
+    """每個測試一份新快取；資料庫與模型設定換成固定值（不連 MySQL），模型呼叫紀錄清空。"""
     monkeypatch.setattr(dashboard_api, "dashboard_cache", DashboardCache())
 
     async def database() -> DatabaseStatus:
         return DatabaseStatus(reachable=True)
 
-    async def models() -> tuple[list[ModelStatus], bool, str | None]:
-        return [ModelStatus(route_key="*", capability="llm", label="claude-code/sonnet")], True, None
+    async def llm_settings() -> tuple[str | None, str | None, str | None]:
+        return None, None, None
 
     monkeypatch.setattr(dashboard_service, "check_database", database)
-    monkeypatch.setattr(dashboard_service, "read_global_models", models)
+    monkeypatch.setattr(dashboard_service, "read_llm_settings", llm_settings)
+    # 模型呼叫紀錄是全域的；每個測試從空的開始。The call records are global: start each test empty.
+    text_llm_calls.clear()
+    speech_eval_calls.clear()
     monkeypatch.setattr(dashboard_service.clock, "now", lambda: datetime(2026, 11, 28, 12, 0, 0))
     # 時間的格式化依 APP_TIMEZONE；固定下來，不受本機 .env 影響。Pin the time zone used for formatting.
     monkeypatch.setattr(settings, "APP_TIMEZONE", "Asia/Tokyo")
@@ -260,6 +274,21 @@ def test_counts_by_type_groups_note_types_by_handler_and_others_last(client):
     assert rows[0]["notes"]["query"] == '(note:"Expression\\_Master\\_Dark")'
 
 
+def test_counts_by_type_splits_every_card_count(client):
+    """每個類型的卡片、狀態與新增數是它的卡片和整個收藏各項計數的交集，各類型加起來等於整個收藏。"""
+    counts = client.get("/api/v1/dashboard").json()["counts"]["data"]
+    rows = counts["by_type"]
+
+    assert [(row["cards"], row["states"], row["added_7"], row["added_30"]) for row in rows] == [
+        (6, {"new": 2, "learn": 1, "young": 1, "mature": 2, "suspended": 0}, 2, 4),
+        (2, {"new": 0, "learn": 0, "young": 2, "mature": 0, "suspended": 0}, 0, 0),
+        (2, {"new": 0, "learn": 0, "young": 0, "mature": 1, "suspended": 1}, 0, 0),
+    ]
+    assert sum(row["cards"] for row in rows) == counts["cards"]
+    for key in ("new", "learn", "young", "mature", "suspended"):
+        assert sum(row["states"][key] for row in rows) == counts["states"][key]["count"]
+
+
 def test_counts_by_deck_lists_top_level_decks_with_due(client):
     rows = client.get("/api/v1/dashboard").json()["counts"]["data"]["by_deck"]
 
@@ -297,11 +326,15 @@ def test_reviews_section_fills_30_days_and_counts_streak(client):
     assert (reviews["total"], reviews["average"], reviews["streak"]) == (32, 1.1, 2)
 
 
-def test_system_reports_sha_anki_sync_database_and_models(client, anki, monkeypatch):
+def test_system_reports_sha_anki_sync_database_and_model_calls(client, anki, monkeypatch):
     monkeypatch.setenv("APP_GIT_SHA", "0123abcdef")
-    anki.last_sync = SimpleNamespace(
-        at=datetime(2026, 11, 28, 3, 0, tzinfo=ZoneInfo("Asia/Tokyo")).timestamp(), ok=False, error="AnkiWeb 拒絕"
+    anki.last_sync = SyncRecord(
+        at=datetime(2026, 11, 28, 3, 0, tzinfo=ZoneInfo("Asia/Tokyo")).timestamp(),
+        ok=False,
+        error="AnkiWeb 拒絕",
+        kind="failed",
     )
+    text_llm_calls.last_success = datetime(2026, 11, 28, 4, 0, tzinfo=ZoneInfo("Asia/Tokyo")).timestamp()
 
     system = client.get("/api/v1/dashboard").json()["system"]
 
@@ -309,11 +342,18 @@ def test_system_reports_sha_anki_sync_database_and_models(client, anki, monkeypa
     assert system["anki"]["reachable"] is True
     assert system["anki"]["version"] == 6
     assert isinstance(system["anki"]["latency_ms"], int)
-    assert system["last_sync"] == {"at": "2026-11-28T03:00:00+09:00", "ok": False, "error": "AnkiWeb 拒絕"}
+    assert system["anki"]["kind"] == "ok"
+    assert system["last_sync"] == {
+        "at": "2026-11-28T03:00:00+09:00", "ok": False, "kind": "failed", "error": "AnkiWeb 拒絕",
+    }
     assert system["database"] == {"reachable": True, "error": None}
-    assert system["models"] == [{"route_key": "*", "capability": "llm", "label": "claude-code/sonnet",
-                                 "problem": None}]
-    assert system["models_db_ok"] is True
+    assert system["text_llm"] == {
+        "last_success_at": "2026-11-28T04:00:00+09:00", "last_failure_at": None, "last_error": None,
+        "last_failure_source": None, "failing": False, "problem": None,
+    }
+    assert system["speech_eval"]["last_success_at"] is None
+    assert system["llm_settings_error"] is None
+    assert "models" not in system
 
 
 def test_pending_shows_draft_with_title_and_leeches(client, session):
@@ -351,7 +391,7 @@ def test_anki_down_fails_only_the_anki_sections(client, anki, session):
         assert body[name]["ok"] is False
         assert body[name]["data"] is None
         assert body[name]["error"]["code"] == "ANKI_UNREACHABLE"
-    assert body["system"]["anki"] == {"reachable": False, "version": None, "latency_ms": None,
+    assert body["system"]["anki"] == {"reachable": False, "kind": "unreachable", "version": None, "latency_ms": None,
                                       "error": "無法連接到 AnkiConnect 伺服器"}
     assert body["system"]["database"]["reachable"] is True
     assert body["pending"]["draft"]["status"] == "generating"
@@ -377,7 +417,8 @@ def test_slow_anki_times_out_per_section(client, anki, monkeypatch):
 
     assert body["today"]["error"]["code"] == "TIMEOUT"
     assert body["system"]["anki"]["reachable"] is False
-    assert "逾時" in body["system"]["anki"]["error"]
+    assert body["system"]["anki"]["kind"] == "timeout"
+    assert "沒有回應" in body["system"]["anki"]["error"]
 
 
 def test_unexpected_error_in_a_section_is_internal_and_others_survive(client, anki):
@@ -528,6 +569,7 @@ def test_unexpected_error_from_the_anki_probe_still_answers_200(client, anki):
     assert response.status_code == 200
     assert body["system"]["anki"]["reachable"] is False
     assert "ValueError" in body["system"]["anki"]["error"]
+    assert body["system"]["anki"]["kind"] == "error"
     assert body["today"]["ok"] is True
 
 
@@ -541,33 +583,31 @@ def test_broken_draft_still_answers_200(client, session):
     assert body["pending"]["leeches"]["ok"] is True
 
 
-def _key_view(route_key: str, labels: list[str]) -> SimpleNamespace:
-    views = [
-        SimpleNamespace(route_key=route_key, capability=f"cap{index}", label=label, problem=None)
-        for index, label in enumerate(labels)
-    ]
+def _key_view(route_key: str, problems: list[str | None]) -> SimpleNamespace:
+    views = [SimpleNamespace(route_key=route_key, capability=f"cap{i}", problem=p) for i, p in enumerate(problems)]
     return SimpleNamespace(route_key=route_key, views=views)
 
 
-def test_global_models_keep_only_the_two_globals(monkeypatch):
+def test_llm_settings_report_the_first_problem_of_each_global(monkeypatch):
     from app.services import capability_route_service
 
     async def list_routes():
-        return [_key_view("*", ["text"]), _key_view("*voice", ["eval", "stt"]), _key_view("jp_verb_pair", ["x"])], True
+        return [
+            _key_view("*", [None]),
+            _key_view("*voice", [None, "openai 套件未安裝"]),
+            _key_view("jp_verb_pair", ["只看兩個全域，這個不算"]),
+        ], True
 
     monkeypatch.setattr(capability_route_service, "list_routes", list_routes)
 
-    models, read_ok, error = asyncio.run(real_read_global_models())
-
-    assert [(m.route_key, m.label) for m in models] == [("*", "text"), ("*voice", "eval"), ("*voice", "stt")]
-    assert (read_ok, error) == (True, None)
+    assert asyncio.run(real_read_llm_settings()) == (None, "openai 套件未安裝", None)
 
 
 @pytest.mark.parametrize(
     ("raised", "expected"),
     [(TimeoutError(), "逾時"), (KeyError("route"), "KeyError")],
 )
-def test_global_models_failure_is_reported(monkeypatch, raised, expected):
+def test_llm_settings_failure_is_reported(monkeypatch, raised, expected):
     from app.services import capability_route_service
 
     async def list_routes():
@@ -575,22 +615,225 @@ def test_global_models_failure_is_reported(monkeypatch, raised, expected):
 
     monkeypatch.setattr(capability_route_service, "list_routes", list_routes)
 
-    models, read_ok, error = asyncio.run(real_read_global_models())
+    text_problem, voice_problem, error = asyncio.run(real_read_llm_settings())
 
-    assert (models, read_ok) == ([], False)
+    assert (text_problem, voice_problem) == (None, None)
     assert expected in error
 
 
-def test_models_error_is_shown_and_not_cached(client, monkeypatch):
-    async def models():
-        return [], False, "讀取模型設定逾時（超過 5 秒）"
+def test_llm_settings_error_is_shown_and_not_cached(client, monkeypatch):
+    async def llm_settings():
+        return None, None, "讀取模型設定逾時（超過 5 秒）"
 
-    monkeypatch.setattr(dashboard_service, "read_global_models", models)
+    monkeypatch.setattr(dashboard_service, "read_llm_settings", llm_settings)
     system = client.get("/api/v1/dashboard").json()["system"]
 
-    assert system["models"] == []
-    assert system["models_error"] == "讀取模型設定逾時（超過 5 秒）"
+    assert system["llm_settings_error"] == "讀取模型設定逾時（超過 5 秒）"
     assert dashboard_api.dashboard_cache._value is None
+
+
+def test_llm_settings_problem_reaches_the_call_status(client, monkeypatch):
+    async def llm_settings():
+        return "claude CLI 找不到", None, None
+
+    monkeypatch.setattr(dashboard_service, "read_llm_settings", llm_settings)
+
+    assert client.get("/api/v1/dashboard").json()["system"]["text_llm"]["problem"] == "claude CLI 找不到"
+
+
+# ---------------------------------------------------------------------------
+# 模型呼叫紀錄（Model call records）
+# ---------------------------------------------------------------------------
+
+
+def test_call_status_is_failing_only_when_the_failure_is_newest():
+    from app.infrastructure.call_record import CallRecord, CallFailure
+
+    record = CallRecord()
+    assert dashboard_service.call_status(record, None).failing is False
+
+    record.last_failure = CallFailure(at=100.0, error="認證過期")
+    assert dashboard_service.call_status(record, None).failing is True
+
+    record.last_success = 200.0
+    status = dashboard_service.call_status(record, None)
+    assert (status.failing, status.last_error) == (False, "認證過期")
+
+
+def test_llm_clients_record_success_and_failure_without_changing_the_result():
+    from app.core.exceptions import LLMServiceError
+    from app.infrastructure.llm.base import BaseLLMClient
+
+    class FakeClient(BaseLLMClient):
+        PROVIDER_NAME = "fake"
+
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+
+        async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+            if self.fail:
+                raise LLMServiceError("上游 500\n細節")
+            return "result"
+
+    assert asyncio.run(FakeClient(False).generate_structured_data("s", "u", {})) == "result"
+    assert text_llm_calls.last_success is not None and text_llm_calls.last_failure is None
+
+    with pytest.raises(LLMServiceError):
+        asyncio.run(FakeClient(True).generate_structured_data("s", "u", {}))
+    assert text_llm_calls.last_failure.error == "上游 500"
+
+
+def test_an_inheriting_llm_client_is_recorded_once(monkeypatch):
+    from app.infrastructure.call_record import recorded
+    from app.infrastructure.llm.base import BaseLLMClient
+
+    calls: list[float] = []
+
+    class Parent(BaseLLMClient):
+        PROVIDER_NAME = "parent"
+
+        def __init__(self) -> None:
+            pass
+
+        async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+            return "ok"
+
+    class Child(Parent):
+        PROVIDER_NAME = "child"
+
+    monkeypatch.setattr(text_llm_calls, "success", lambda: calls.append(1))
+    asyncio.run(Child().generate_structured_data("s", "u", {}))
+
+    assert calls == [1]
+    assert recorded(text_llm_calls, Parent.generate_structured_data) is Parent.generate_structured_data
+
+
+def test_speech_evaluators_record_their_calls():
+    from app.infrastructure.audio_evaluator.base import BaseAudioEvaluator
+
+    class FakeEvaluator(BaseAudioEvaluator):
+        async def evaluate_audio(self, *args, **kwargs):
+            raise RuntimeError("audio too short")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(FakeEvaluator().evaluate_audio(b"", "a.ogg", "p", "c", []))
+
+    assert speech_eval_calls.last_failure.error == "audio too short"
+    assert text_llm_calls.last_failure is None
+
+
+def test_cached_response_shows_the_latest_calls_and_sync(client, anki):
+    client.get("/api/v1/dashboard")
+    calls = anki.version_calls
+    text_llm_calls.success()
+    anki.last_sync = SyncRecord(at=1.0, ok=True, kind="ok")
+
+    system = client.get("/api/v1/dashboard").json()["system"]
+
+    assert anki.version_calls == calls  # 來自快取 from the cache
+    assert system["text_llm"]["last_success_at"] is not None
+    assert system["last_sync"]["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# 手動同步（Sync now）
+# ---------------------------------------------------------------------------
+
+
+class SyncingAnki(FakeAnki):
+    """sync 依 raises 的設定成功或失敗，像真的客戶端一樣記下結果。Records the outcome like the real client."""
+
+    def __init__(self, raises: Exception | None = None) -> None:
+        super().__init__()
+        self.raises = raises
+        self.sync_calls: list[tuple[bool, bool]] = []
+
+    async def sync(self, raise_errors: bool = False, force: bool = False) -> None:
+        from app.infrastructure.anki.client import sync_failure_kind
+
+        self.sync_calls.append((raise_errors, force))
+        if self.raises is None:
+            self.last_sync = SyncRecord(at=1.0, ok=True, kind="ok")
+        else:
+            self.last_sync = SyncRecord(at=1.0, ok=False, error=str(self.raises), kind=sync_failure_kind(self.raises))
+
+
+@pytest.mark.parametrize(
+    ("raises", "kind"),
+    [
+        (None, "ok"),
+        (AnkiActionError("Sync status 3 not one of [0, 1] - see SyncCollectionResponse.ChangesRequired"), "full_sync"),
+        (AnkiActionError("sync: auth not configured"), "not_logged_in"),
+        (AnkiConnectTimeoutError("AnkiConnect 請求超時（60.0秒），action: sync"), "timeout"),
+        (AnkiConnectError("無法連接到 AnkiConnect 伺服器"), "unreachable"),
+        (AnkiActionError("network error"), "failed"),
+    ],
+)
+def test_sync_endpoint_forces_a_sync_and_classifies_the_outcome(registry, session, raises, kind):
+    anki = SyncingAnki(raises)
+    app = FastAPI()
+    app.include_router(dashboard_api.router, prefix="/api/v1")
+    app.dependency_overrides[get_anki_client] = lambda: anki
+
+    response = TestClient(app).post("/api/v1/dashboard/sync")
+
+    assert response.status_code == 200
+    assert response.json()["kind"] == kind
+    assert anki.sync_calls == [(False, True)]
+
+
+def test_manual_sync_errors_get_friendly_messages():
+    login = AnkiActionError("sync: auth not configured")
+
+    assert login.sync_issue == "not_logged_in"
+    assert "登入" in str(login)
+    assert AnkiConnectError("無法連接").sync_issue is None
+
+
+@pytest.mark.parametrize(
+    ("message", "advice"),
+    [
+        ("Sync status 2 not one of [0, 1] - see SyncCollectionResponse.ChangesRequired", "保留哪一邊"),
+        ("Sync status 3 not one of [0, 1]", "從 AnkiWeb 下載"),
+        ("Sync status 4 not one of [0, 1]", "上傳到 AnkiWeb"),
+        ("Sync status 9 not one of [0, 1]", "確認要保留"),
+        ("ChangesRequired", "確認要保留"),
+    ],
+)
+def test_full_sync_advice_follows_the_direction_anki_asks_for(message, advice):
+    """選錯方向會蓋掉另一邊的複習紀錄，所以依狀態碼給出指示，並保留狀態碼。"""
+    error = AnkiActionError(message)
+
+    assert error.sync_issue == "full_sync"
+    assert advice in str(error)
+    if "Sync status" in message:
+        assert f"status={message.split()[2]}" in str(error)
+
+
+def test_sync_records_the_kind_on_the_real_client():
+    anki = AnkiClient(url="http://anki.test")
+    with mock.patch.object(anki, "_invoke", mock.AsyncMock(side_effect=AnkiActionError("Sync status 3 not one of"))):
+        asyncio.run(anki.sync(force=True))
+    assert anki.last_sync.kind == "full_sync"
+
+    with mock.patch.object(anki, "_invoke", mock.AsyncMock(side_effect=AnkiConnectTimeoutError("逾時"))):
+        asyncio.run(anki.sync(force=True))
+    assert anki.last_sync.kind == "timeout"
+
+
+def test_probe_tells_refused_from_no_answer(client, anki):
+    anki.fail_with = AnkiConnectTimeoutError("AnkiConnect 請求超時（30.0秒），action: version")
+
+    assert client.get("/api/v1/dashboard").json()["system"]["anki"]["kind"] == "timeout"
+
+
+def test_probe_reports_an_action_error_as_error(client, anki):
+    async def rejected() -> int:
+        raise AnkiActionError("unsupported action")
+
+    anki.get_version = rejected
+
+    assert client.get("/api/v1/dashboard").json()["system"]["anki"]["kind"] == "error"
 
 
 def test_database_not_configured_is_unreachable_with_a_message(monkeypatch):
@@ -683,10 +926,12 @@ def test_real_app_requires_api_key(anki, registry):
         with mock.patch.object(settings, "API_SECRET_KEY", "s3cret"):
             missing = client.get("/api/v1/dashboard")
             ok = client.get("/api/v1/dashboard", headers={"X-API-Key": "s3cret"})
+            # 同步會寫入 AnkiWeb：沒有金鑰時不能觸發。Syncing writes to AnkiWeb: never without the key.
+            sync_missing = client.post("/api/v1/dashboard/sync")
     finally:
         app.dependency_overrides.pop(get_anki_client, None)
 
-    assert (missing.status_code, ok.status_code) == (401, 200)
+    assert (missing.status_code, ok.status_code, sync_missing.status_code) == (401, 200, 401)
 
 
 # ---------------------------------------------------------------------------
@@ -782,6 +1027,7 @@ def test_sync_records_an_unexpected_failure_and_still_raises():
 
     assert anki.last_sync.ok is False
     assert anki.last_sync.error == "ValueError: not json"
+    assert anki.last_sync.kind == "failed"
 
 
 def test_every_count_links_to_the_query_it_was_counted_with(anki, registry):
@@ -811,3 +1057,178 @@ def test_trend_only_sums_the_window_but_the_streak_uses_the_whole_history():
 
     assert trend.total == 3
     assert trend.streak == 40
+
+
+# ---------------------------------------------------------------------------
+# 審查後補的測試（Tests added after review）
+# ---------------------------------------------------------------------------
+
+
+def test_sync_record_and_statuses_reject_ok_that_disagrees_with_kind():
+    from pydantic import ValidationError
+
+    from app.schemas.dashboard import AnkiStatus, SyncStatus
+
+    with pytest.raises(ValueError):
+        SyncRecord(at=1.0, ok=False, kind="ok")
+    with pytest.raises(ValueError):
+        SyncRecord(at=1.0, ok=True, kind="failed")
+    with pytest.raises(ValidationError):
+        SyncStatus(at="x", ok=False, kind="ok")
+    with pytest.raises(ValidationError):
+        AnkiStatus(reachable=False, kind="ok")
+
+
+def _real_client(handler) -> AnkiClient:
+    """接上 httpx.MockTransport 的真 AnkiClient，連傳輸層的例外轉換一起測。A real client over a mock transport."""
+    import httpx
+
+    anki = AnkiClient(url="http://anki.test")
+    anki._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return anki
+
+
+@pytest.mark.parametrize(
+    ("handler_kind", "kind"),
+    [
+        ("read_timeout", "timeout"),
+        ("connect_timeout", "unreachable"),
+        ("connect_error", "unreachable"),
+        ("http_502", "unreachable"),
+        ("not_logged_in", "not_logged_in"),
+        ("full_sync", "full_sync"),
+        ("ok", "ok"),
+    ],
+)
+def test_real_client_sync_classifies_transport_errors(handler_kind, kind):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if handler_kind == "read_timeout":
+            raise httpx.ReadTimeout("no answer", request=request)
+        if handler_kind == "connect_timeout":
+            raise httpx.ConnectTimeout("no route", request=request)
+        if handler_kind == "connect_error":
+            raise httpx.ConnectError("refused", request=request)
+        if handler_kind == "http_502":
+            return httpx.Response(502, request=request)
+        if handler_kind == "not_logged_in":
+            return httpx.Response(200, json={"result": None, "error": "sync: auth not configured"})
+        if handler_kind == "full_sync":
+            return httpx.Response(200, json={"result": None, "error": "Sync status 3 not one of [0, 1]"})
+        return httpx.Response(200, json={"result": None, "error": None})
+
+    anki = _real_client(handler)
+    with mock.patch("asyncio.sleep", mock.AsyncMock()):  # 連線重試不要真的等 no real waits between retries
+        asyncio.run(anki.sync(force=True))
+
+    assert anki.last_sync.kind == kind
+    assert anki.last_sync.ok is (kind == "ok")
+
+
+def test_sync_endpoint_answers_even_when_sync_raises(registry):
+    class BrokenSync(FakeAnki):
+        async def sync(self, raise_errors: bool = False, force: bool = False) -> None:
+            self.last_sync = SyncRecord(at=1.0, ok=False, kind="failed", error="ValueError: boom")
+            raise ValueError("boom")
+
+    anki = BrokenSync()
+    app = FastAPI()
+    app.include_router(dashboard_api.router, prefix="/api/v1")
+    app.dependency_overrides[get_anki_client] = lambda: anki
+
+    response = TestClient(app).post("/api/v1/dashboard/sync")
+
+    assert response.status_code == 200
+    assert response.json()["kind"] == "failed"
+
+
+def test_a_recording_that_cannot_be_scored_is_not_a_failure():
+    from app.infrastructure.audio_evaluator.base import AudioNotScoredError, BaseAudioEvaluator
+
+    class SilentEvaluator(BaseAudioEvaluator):
+        async def evaluate_audio(self, *args, **kwargs):
+            raise AudioNotScoredError("沒有偵測到語音。")
+
+    with pytest.raises(AudioNotScoredError):
+        asyncio.run(SilentEvaluator().evaluate_audio(b"", "a.ogg", "p", "c", []))
+
+    assert speech_eval_calls.last_failure is None
+    assert speech_eval_calls.last_success is None
+
+
+def test_cancellation_is_not_recorded():
+    from app.infrastructure.call_record import CallRecord, recorded
+
+    record = CallRecord()
+
+    async def cancelled():
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(recorded(record, cancelled)())
+
+    assert (record.last_success, record.last_failure) == (None, None)
+
+
+def test_a_failing_record_does_not_replace_the_real_error():
+    from app.infrastructure.call_record import CallRecord, recorded
+
+    class BrokenRecord(CallRecord):
+        def failure(self, exc, source=None):
+            raise RuntimeError("record broke")
+
+    async def failing():
+        raise KeyError("real problem")
+
+    with pytest.raises(KeyError, match="real problem"):
+        asyncio.run(recorded(BrokenRecord(), failing)())
+
+
+def test_failure_records_what_was_called():
+    from app.core.exceptions import LLMServiceError
+    from app.infrastructure.llm.base import BaseLLMClient
+
+    class LabelledClient(BaseLLMClient):
+        PROVIDER_NAME = "fake"
+
+        def __init__(self) -> None:
+            pass
+
+        @property
+        def model_label(self) -> str:
+            return "(fake) tiny"
+
+        async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+            raise LLMServiceError("認證過期")
+
+    with pytest.raises(LLMServiceError):
+        asyncio.run(LabelledClient().generate_structured_data("s", "u", {}))
+
+    assert text_llm_calls.last_failure.source == "(fake) tiny"
+    assert dashboard_service.call_status(text_llm_calls, None).last_failure_source == "(fake) tiny"
+
+
+def test_concurrent_manual_syncs_run_once_and_share_the_result():
+    """兩個分頁同時按重新整理：只同步一次，後到的拿到同一個結果。Two tabs at once: one sync, one result."""
+
+    class SlowSync(FakeAnki):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sync_calls = 0
+
+        async def sync(self, raise_errors: bool = False, force: bool = False) -> None:
+            self.sync_calls += 1
+            await asyncio.sleep(0.05)
+            self.last_sync = SyncRecord(at=float(self.sync_calls), ok=True, kind="ok")
+
+    anki = SlowSync()
+
+    async def run():
+        return await asyncio.gather(dashboard_service.sync_now(anki), dashboard_service.sync_now(anki))
+
+    first, second = asyncio.run(run())
+
+    assert anki.sync_calls == 1
+    assert first == second
+    assert first.kind == "ok"

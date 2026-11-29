@@ -123,7 +123,7 @@ function ReviewBarChart({ days, total }: { days: DashboardReviewDay[]; total: nu
             }}
           >
             {monthDay(activeBar.day.date)}
-            {activeBar.isToday && '（今天，還在進行中）'}：
+            {activeBar.isToday && '（今天，進行中）'}：
             <span className="font-semibold tabular-nums">{activeBar.day.count.toLocaleString('zh-TW')}</span> 次
           </div>
         )}
@@ -153,7 +153,7 @@ function ReviewBarChart({ days, total }: { days: DashboardReviewDay[]; total: nu
       </table>
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <LegendSwatch className="bg-chart-bar" label="複習次數" />
-        <LegendSwatch className="bg-chart-bar-today" label="今天（還在進行中）" />
+        <LegendSwatch className="bg-chart-bar-today" label="今天（進行中）" />
       </div>
     </div>
   )
