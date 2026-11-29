@@ -36,7 +36,7 @@ const TONE_STYLES: Record<HeaderTone, { light: string; text: string; label: stri
 
 /**
  * 頁首的狀態燈號與燈號右邊的一行原因（`docs/wip/dashboard_health_FEAT_2026-11-29.md` D4、D5）。
- * 原因不換行，放不下時截斷；滑過時列出所有問題與更新時間（窄螢幕的「更新於」收在這裡）。有問題時旁邊
+ * 原因不換行，放不下時截斷；滑過時列出所有問題與更新時間（窄螢幕有原因時「更新於」收在這裡）。有問題時旁邊
  * 多一個「!」，點了列出全部問題：手機上沒有滑過的提示。
  * The header light and the one-line reason next to it; it never wraps, and the tooltip lists every
  * issue plus the update time, which narrow screens do not show separately. With issues, a "!" lists them
@@ -132,13 +132,17 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      {/* 不換行：窄螢幕時「更新於」收進燈號的提示、按鈕只剩圖示。Never wraps; narrow screens hide the extras. */}
+      {/* 不換行：窄螢幕有原因文字時「更新於」收進燈號的提示，綠燈（沒有原因）時照常顯示；按鈕只剩圖示。
+          Never wraps: on narrow screens the time hides only when a reason is shown next to the light. */}
       <div className="flex items-center justify-between gap-3">
         <h2 className="shrink-0 text-3xl font-bold tracking-tight">總覽</h2>
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <StatusLight status={status} updatedAt={updatedAt} />
           {updatedAt && (
-            <span className="hidden whitespace-nowrap text-xs text-muted-foreground sm:inline" title="後端最多快取 60 秒">
+            <span
+              className={cn('whitespace-nowrap text-xs text-muted-foreground', status.text && 'hidden sm:inline')}
+              title="後端最多快取 60 秒"
+            >
               更新於 {updatedAt}
             </span>
           )}

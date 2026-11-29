@@ -166,8 +166,10 @@ describe('scopeCounts', () => {
     expect(scopeCounts(counts, new Set(['gone'])).scope).toBeNull()
   })
 
-  it('treats hiding every type as hiding none', () => {
-    expect(scopeCounts(counts, new Set(['expression', 'speaking', '(other)'])).cards).toBe(20)
+  it('counts nothing when every type is hidden', () => {
+    const scoped = scopeCounts(counts, new Set(['expression', 'speaking', '(other)']))
+    expect(scoped).toMatchObject({ notes: 0, cards: 0, scope: null, included: 0, total: 3 })
+    expect(scoped.states.new.count).toBe(0)
   })
 
   it('adds up the counted types and limits every search to them', () => {
