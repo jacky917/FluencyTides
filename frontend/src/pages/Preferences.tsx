@@ -1,6 +1,6 @@
 /**
  * 偏好設定頁面：網頁顯示方面的個人設定，存在這個瀏覽器（localStorage），不影響後端。
- * 包含外觀主題與卡片動畫（翻面與換卡）；後端的工具與模型設定在「Tool Settings」。
+ * 包含外觀主題、側欄選單要顯示哪些頁面與卡片動畫（翻面與換卡）；後端的工具與模型設定在「Tool Settings」。
  *
  * Preferences: per-browser display settings (localStorage). Backend tool
  * and model settings live on the Tool Settings page.
@@ -13,6 +13,7 @@ import { ThemeSwitch } from '../components/shared/ThemeSwitch'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
 import { useFaceSettings } from '../hooks/useFaceSettings'
+import { useHiddenNav } from '../hooks/useHiddenNav'
 import {
   DEFAULT_FACE_SETTINGS,
   FACE_SPEEDS,
@@ -22,6 +23,7 @@ import {
   type FaceTransitionSpeed,
   type FacePreference,
 } from '../lib/faceTransitions'
+import { HIDEABLE_NAV_ITEMS } from '../lib/navMenu'
 import { cn } from '../lib/utils'
 
 /**
@@ -36,8 +38,65 @@ export default function Preferences() {
         <p className="text-muted-foreground mt-2">網頁顯示方面的設定，只存在這個瀏覽器。</p>
       </div>
       <AppearanceSettings />
+      <SidebarMenuSettings />
       <CardAnimationSettings />
     </div>
+  )
+}
+
+/**
+ * 側欄選單：可以把用不到的頁面從側欄藏起來。只影響側欄，從主頁或其他頁的連結照樣跳得過去。
+ * Sidebar menu: hide pages from the sidebar; links elsewhere still reach them.
+ * @returns 設定區塊 JSX。Section JSX.
+ */
+function SidebarMenuSettings() {
+  const { hidden, setHidden } = useHiddenNav()
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg">側欄選單</CardTitle>
+        <CardDescription>
+          取消勾選的頁面不會出現在左側選單；頁面本身照常可用，從主頁或其他頁面的連結點過去不受影響。
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <fieldset className="grid gap-2 sm:grid-cols-3">
+          <legend className="sr-only">在側欄顯示的頁面</legend>
+          {HIDEABLE_NAV_ITEMS.map((item) => {
+            const shown = !hidden.includes(item.path)
+            return (
+              <label
+                key={item.path}
+                className={cn(
+                  'flex cursor-pointer items-start gap-2 rounded-lg border p-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
+                  shown ? 'border-primary/60' : 'hover:border-foreground/30',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={shown}
+                  onChange={(e) => setHidden(item.path, !e.target.checked)}
+                  className="sr-only"
+                />
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border',
+                    shown ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/50',
+                  )}
+                >
+                  {shown && <Check className="size-3" />}
+                </span>
+                <span>
+                  <span className="block text-sm font-medium">{item.label}</span>
+                  <span className="block text-xs text-muted-foreground">{shown ? item.description : `${item.description}（已從側欄隱藏）`}</span>
+                </span>
+              </label>
+            )
+          })}
+        </fieldset>
+      </CardContent>
+    </Card>
   )
 }
 

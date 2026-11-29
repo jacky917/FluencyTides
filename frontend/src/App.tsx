@@ -23,6 +23,8 @@ import {
 
 // Pages
 import Dashboard from './pages/Dashboard'
+import { useHiddenNav } from './hooks/useHiddenNav'
+import { visibleNavItems } from './lib/navMenu'
 import KnowledgeGraph from './pages/KnowledgeGraph'
 import ToolSettings from './pages/ToolSettings'
 import Cards from './pages/Cards'
@@ -49,6 +51,8 @@ const navItems = [
 function AppSidebar() {
   const location = useLocation()
   const { isMobile, setOpenMobile } = useSidebar()
+  // 偏好設定可以隱藏部分項目；只是不出現在側欄，路由照常可用（從主頁或其他頁的連結跳過去不擋）
+  const { hidden } = useHiddenNav()
 
   return (
     <Sidebar>
@@ -59,7 +63,7 @@ function AppSidebar() {
       <SidebarContent>
         <SidebarGroup className="px-3">
           <SidebarMenu>
-            {navItems.map((item) => (
+            {visibleNavItems(navItems, hidden).map((item) => (
               <SidebarMenuItem key={item.path}>
                 <SidebarMenuButton asChild isActive={location.pathname === item.path || (item.path === '/story' && location.pathname.startsWith('/story/'))}>
                   {/* 手機上選了頁面就收起選單 */}
