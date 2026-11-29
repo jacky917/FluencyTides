@@ -8,7 +8,7 @@ This module provides async Python wrappers for every major AnkiConnect feature, 
 - Card management: search, suspend/unsuspend, ease factors
 - Media management: store, read, delete media files
 - Model queries and edits: model names, fields, templates
-- Miscellaneous: version query, sync, permission request, batch actions
+- Miscellaneous: version query, sync (and the last sync's outcome), permission request, batch actions
 
 本模組提供對 AnkiConnect 所有主要功能的非同步 Python 封裝，包括：
 - 牌組（Deck）管理：建立、刪除、查詢、移動卡片
@@ -16,7 +16,7 @@ This module provides async Python wrappers for every major AnkiConnect feature, 
 - 卡片（Card）管理：搜尋、暫停/取消暫停、簡易度因子
 - 媒體（Media）管理：儲存、讀取、刪除媒體檔案
 - 模型（Model）查詢與修改：取得模型名稱、欄位、模板
-- 雜項操作：版本查詢、同步、權限請求、批次操作
+- 雜項操作：版本查詢、同步（與最後一次同步的結果）、權限請求、批次操作
 
 Refactored from old/Anki/utils/anki_connect.py to use httpx.AsyncClient for
 fully async I/O suited to FastAPI's high concurrency. All connection parameters are managed by
@@ -279,12 +279,12 @@ class AnkiClient:
             key=self._api_key,
         )
 
-        # 記錄 API 呼叫日誌（不記錄 key 以避免洩露敏感資訊）
-        logger.debug(
-            "發送 AnkiConnect 請求 -> action: %s, params: %s",
-            action,
-            params if params else "無",
-        )
+        # 記錄 API 呼叫日誌（不記錄 key 以避免洩露敏感資訊）。multi 的每個子動作都帶著 key，只記動作名稱。
+        # Never log the key; multi's sub-actions each carry it, so only their action names are logged.
+        logged_params: object = params if params else "無"
+        if action == "multi":
+            logged_params = [item.get("action") for item in params.get("actions", [])]  # type: ignore[union-attr]
+        logger.debug("發送 AnkiConnect 請求 -> action: %s, params: %s", action, logged_params)
 
         import asyncio
         max_retries = 3
@@ -1489,73 +1489,6 @@ class AnkiClient:
         result = await self._invoke("version")
         return int(result)  # type: ignore[arg-type]
 
-    # ========================================================================
-    # 統計（Statistics）
-    # ========================================================================
-
-    async def get_deck_stats(self, decks: list[str]) -> dict[str, dict[str, object]]:
-        """Return today's due counts and the card total of each deck, as Anki's deck list shows them.
-
-        回傳每個牌組今天到期的數量與卡片總數，和 Anki 牌組清單顯示的相同。
-
-        ``new_count``, ``learn_count``, and ``review_count`` are what is left for today after the deck's daily
-        limits, not every card that is due.
-
-        ``new_count``、``learn_count``、``review_count`` 是套用牌組每日上限之後今天還剩的數量，不是所有到期的卡。
-
-        Args:
-            decks: the full deck names; unknown names are left out of the result
-                牌組完整名稱；不存在的名稱不會出現在結果中
-
-        Returns:
-            deck ID (as a string) → ``{"deck_id", "name", "new_count", "learn_count", "review_count",
-            "total_in_deck"}``
-            牌組 ID（字串）→ ``{"deck_id", "name", "new_count", "learn_count", "review_count",
-            "total_in_deck"}``
-
-        Raises:
-            AnkiConnectError: if the API request fails
-                若 API 請求失敗
-        """
-        result = await self._invoke("getDeckStats", decks=decks)
-        return dict(result)  # type: ignore[arg-type]
-
-    async def get_num_cards_reviewed_today(self) -> int:
-        """Return how many reviews were done today, using Anki's own day cutoff.
-
-        回傳今天複習了幾次，依 Anki 自己的換日時間。
-
-        Returns:
-            the number of reviews today
-            今天的複習次數
-
-        Raises:
-            AnkiConnectError: if the API request fails
-                若 API 請求失敗
-        """
-        result = await self._invoke("getNumCardsReviewedToday")
-        return int(result)  # type: ignore[arg-type]
-
-    async def get_num_cards_reviewed_by_day(self) -> list[tuple[str, int]]:
-        """Return the number of reviews on every day that has any, over the whole history.
-
-        回傳整段歷史中每個有複習的日子的複習次數。
-
-        Days without reviews are absent. Dates are Anki's days (its day cutoff and the Anki host's time zone).
-
-        沒有複習的日子不會出現。日期是 Anki 的日子（依它的換日時間與 Anki 主機的時區）。
-
-        Returns:
-            ``(date "YYYY-MM-DD", count)`` pairs, in the order AnkiConnect gives (newest first)
-            ``(日期 "YYYY-MM-DD", 次數)``，依 AnkiConnect 給的順序（新的在前）
-
-        Raises:
-            AnkiConnectError: if the API request fails
-                若 API 請求失敗
-        """
-        result = await self._invoke("getNumCardsReviewedByDay")
-        return [(str(day), int(count)) for day, count in result]  # type: ignore[union-attr]
-
     async def sync(self, raise_errors: bool = False, force: bool = False) -> None:
         """Trigger a sync between Anki and AnkiWeb.
 
@@ -1566,6 +1499,10 @@ class AnkiClient:
 
         為了避免重複觸發，實作了 10 秒的 Debounce（防抖）機制：距離上次成功同步不到 10 秒的呼叫不做任何事，
         除非 ``force`` 為 ``True``。同步失敗不會重設防抖計時。
+
+        Every attempt that is not skipped, successful or not, is recorded in ``last_sync``.
+
+        每次沒被略過的同步，不論成功與否，都會記在 ``last_sync``。
 
         Args:
             raise_errors: whether to raise when the sync fails; defaults to ``False`` (errors are suppressed so
@@ -1600,6 +1537,12 @@ class AnkiClient:
             logger.warning("⚠️ Anki 同步失敗，這不影響本地操作，請確認 AnkiWeb 狀態或稍後手動同步: %s", e)
             if raise_errors:
                 raise
+        except Exception as e:
+            # 回應無法解讀之類的意外錯誤：照樣往外拋（和原本相同），但最後一次同步要記成失敗，
+            # 儀表板才不會繼續顯示上一次的成功。
+            # Unexpected errors still propagate as before, but the last sync is recorded as failed.
+            self._last_sync = SyncRecord(at=time.time(), ok=False, error=f"{type(e).__name__}: {e}")
+            raise
 
     @property
     def last_sync(self) -> SyncRecord | None:
@@ -1671,8 +1614,11 @@ class AnkiClient:
             結果串列，每個元素對應一個動作的回傳值
 
         Raises:
-            AnkiActionError: if any sub-action reports an error; the message names that action
-                若任何一個子動作回報錯誤；訊息會寫出是哪個動作
+            AnkiActionError: if any sub-action reports an error, a reply is not ``{"result", "error"}``, or the
+                number of replies differs from the number of actions; the message names the sub-action's position,
+                action, and parameters
+                若任何一個子動作回報錯誤、某個回覆不是 ``{"result", "error"}``，或回覆數量和動作數量不同；
+                訊息會寫出子動作的位置、動作名稱與參數
             AnkiConnectError: if the API request fails
                 若 API 請求失敗
 
@@ -1692,15 +1638,39 @@ class AnkiClient:
         ]
         raw = await self._invoke("multi", actions=envelopes)
         if not isinstance(raw, list) or len(raw) != len(actions):
-            raise AnkiActionError(f"multi 回傳的結果數量不符（送出 {len(actions)} 個）")
+            got = f"{len(raw)} 個" if isinstance(raw, list) else type(raw).__name__
+            raise self._multi_error(f"multi 回傳的結果數量不符（送出 {len(actions)} 個，收到 {got}）")
         results: list[object] = []
-        for item, reply in zip(actions, raw):
+        for index, (item, reply) in enumerate(zip(actions, raw)):
+            label = f"multi[{index}] {item['action']} params={item.get('params')!r:.200}"
             if not isinstance(reply, dict) or "result" not in reply:
-                raise AnkiActionError(f"multi 的子動作 {item['action']} 回傳格式不對")
+                raise self._multi_error(f"{label} 回傳格式不對：{reply!r:.200}（AnkiConnect 是否支援 v6 子動作？）")
             if reply.get("error") is not None:
-                raise AnkiActionError(f"{item['action']}: {reply['error']}")
+                raise self._multi_error(f"{label}: {reply['error']}")
             results.append(reply["result"])
         return results
+
+    @staticmethod
+    def _multi_error(message: str) -> AnkiActionError:
+        """Log a failed sub-action of ``multi`` and return the error to raise.
+
+        記錄 ``multi`` 失敗的子動作，並回傳要拋出的錯誤。
+
+        A single request's errors are logged in ``_invoke``; a sub-action's error only surfaces here, so it is
+        logged here at the same level.
+
+        單一請求的錯誤在 ``_invoke`` 記錄；子動作的錯誤只會在這裡出現，所以在這裡以相同的等級記錄。
+
+        Args:
+            message: the error message
+                錯誤訊息
+
+        Returns:
+            the error
+            錯誤
+        """
+        logger.error("AnkiConnect API 錯誤: %s", message)
+        return AnkiActionError(message)
 
     async def gui_browse(self, query: str) -> list[int]:
         """Open search results in Anki's card browser.

@@ -549,8 +549,8 @@ export const FluencyTidesAPI = {
   // ======================================================================
 
   /**
-   * 讀取儀表板（後端快取 60 秒；有區塊失敗時不快取）。
-   * Reads the dashboard; the backend caches it for 60 seconds.
+   * 讀取儀表板（後端快取 60 秒；有任何區塊或服務失敗時不快取，建卡草稿每次重新讀）。
+   * Reads the dashboard; the backend caches it for 60 seconds unless something failed, and always reads the draft again.
    * @param refresh - true 時略過快取重新查 Anki。true bypasses the cache.
    * @returns 儀表板。The dashboard.
    */

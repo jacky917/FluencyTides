@@ -9,11 +9,16 @@ could not be read, so Anki being down still leaves the other sections visible (p
 所以 Anki 關著時其他區塊照樣看得到（計畫書 D1）。
 """
 
-from typing import Generic, TypeVar
+import datetime as dt
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
+from app.services.create_session import DraftStatus
+
 T = TypeVar("T")
+
+SectionErrorCode = Literal["ANKI_UNREACHABLE", "ANKI_ERROR", "TIMEOUT", "INTERNAL"]
 
 
 class SectionError(BaseModel):
@@ -22,13 +27,15 @@ class SectionError(BaseModel):
     儀表板某個區塊讀不到的原因。
 
     Attributes:
-        code: a stable error code, for example ``ANKI_UNREACHABLE`` or ``TIMEOUT``
-            固定的錯誤代碼，例如 ``ANKI_UNREACHABLE``、``TIMEOUT``
+        code: ``ANKI_UNREACHABLE`` (no answer), ``ANKI_ERROR`` (Anki rejected the request), ``TIMEOUT``, or
+            ``INTERNAL`` (a bug; details in the backend log)
+            ``ANKI_UNREACHABLE``（沒有回應）、``ANKI_ERROR``（Anki 拒絕了請求）、``TIMEOUT`` 或
+            ``INTERNAL``（程式錯誤，詳見後端 log）
         message: a message for the user, in Chinese
             給使用者看的中文訊息
     """
 
-    code: str
+    code: SectionErrorCode
     message: str
 
 
@@ -49,6 +56,38 @@ class Section(BaseModel, Generic[T]):
     ok: bool
     data: T | None = None
     error: SectionError | None = None
+
+    @classmethod
+    def success(cls, data: T) -> "Section[T]":
+        """Create a section that was read.
+
+        建立讀到的區塊。
+
+        Args:
+            data: the section's data
+                區塊的資料
+
+        Returns:
+            a section with ``ok`` set and no error
+            ``ok`` 為真、沒有錯誤的區塊
+        """
+        return cls(ok=True, data=data)
+
+    @classmethod
+    def failure(cls, error: SectionError) -> "Section[T]":
+        """Create a section that could not be read.
+
+        建立讀不到的區塊。
+
+        Args:
+            error: why it could not be read
+                讀不到的原因
+
+        Returns:
+            a section without data
+            沒有資料的區塊
+        """
+        return cls(ok=False, error=error)
 
 
 class Count(BaseModel):
@@ -96,9 +135,14 @@ class TodayStats(BaseModel):
 
 
 class CardStates(BaseModel):
-    """Cards by scheduling state; the six counts are disjoint and add up to the card total.
+    """Cards by scheduling state; the six counts are disjoint and normally add up to the card total.
 
-    依排程狀態分的卡片數；六項互斥，加起來等於卡片總數。
+    依排程狀態分的卡片數；六項互斥，正常情況下加起來等於卡片總數。
+
+    If the five searches ever overlap, ``other`` stays 0 and the backend logs a warning, so the sum is then
+    larger than the total.
+
+    五個搜尋語句若出現重疊，``other`` 維持 0、後端記一筆 warning，這時加起來會大於總數。
 
     Attributes:
         new: new cards that are not suspended
@@ -198,13 +242,13 @@ class ReviewDay(BaseModel):
     某一天的複習次數。
 
     Attributes:
-        date: the day, ``YYYY-MM-DD``
-            日期，``YYYY-MM-DD``
+        date: the day, serialized as ``YYYY-MM-DD``
+            日期，序列化成 ``YYYY-MM-DD``
         count: the number of reviews
             複習次數
     """
 
-    date: str
+    date: dt.date
     count: int
 
 
@@ -323,11 +367,13 @@ class SystemStatus(BaseModel):
             最近一次 AnkiWeb 同步；後端啟動後還沒同步過時為 ``None``
         database: whether the corpus database answers
             語料資料庫有沒有回應
-        models: the models in effect for the text and voice globals; empty when they could not be read
-            文字與語音全域目前生效的模型；讀不到時為空
-        models_db_ok: whether the stored route settings were read; when ``False`` the models shown are the
-            ``.env`` defaults
-            是否讀到存的路由設定；``False`` 時顯示的是 ``.env`` 預設
+        models: the models in effect for the text and voice globals; empty when they could not be listed
+            文字與語音全域目前生效的模型；列不出來時為空
+        models_db_ok: whether the stored route settings were read; when ``False`` and ``models`` is not empty,
+            the models shown are the ``.env`` defaults
+            是否讀到存的路由設定；``False`` 而 ``models`` 不是空的時，顯示的是 ``.env`` 預設
+        models_error: why the models could not be listed; ``None`` whenever ``models`` was listed
+            模型列不出來的原因；列得出來時為 ``None``
     """
 
     git_sha: str
@@ -336,6 +382,7 @@ class SystemStatus(BaseModel):
     database: DatabaseStatus
     models: list[ModelStatus]
     models_db_ok: bool
+    models_error: str | None = None
 
 
 class PendingDraft(BaseModel):
@@ -348,13 +395,13 @@ class PendingDraft(BaseModel):
             handler 名稱
         title: the handler's display name
             handler 的顯示名稱
-        status: the draft status (``generating``, ``ready``, ``failed``, ``creating``, ``form_creating``)
-            草稿狀態（``generating``、``ready``、``failed``、``creating``、``form_creating``）
+        status: the draft status
+            草稿狀態
     """
 
     handler: str
     title: str
-    status: str
+    status: DraftStatus
 
 
 class PendingItems(BaseModel):
@@ -363,17 +410,17 @@ class PendingItems(BaseModel):
     等著使用者處理的事。
 
     Attributes:
-        draft: the current card-creation draft; ``None`` when there is none
-            目前的建卡草稿；沒有時為 ``None``
-        leeches: cards tagged ``leech``; ``None`` when Anki could not be read
-            標了 ``leech`` 的卡；讀不到 Anki 時為 ``None``
-        leeches_error: why ``leeches`` could not be read
-            ``leeches`` 讀不到的原因
+        draft: the current card-creation draft; ``None`` when there is none or it could not be read
+            目前的建卡草稿；沒有或讀不到時為 ``None``
+        draft_error: why the draft could not be read; ``None`` normally
+            草稿讀不到的原因；正常為 ``None``
+        leeches: cards tagged ``leech``, a section of its own because it needs Anki
+            標了 ``leech`` 的卡；要讀 Anki，所以自己是一個區塊
     """
 
     draft: PendingDraft | None
-    leeches: Count | None
-    leeches_error: str | None = None
+    draft_error: str | None = None
+    leeches: Section[Count]
 
 
 class DashboardResponse(BaseModel):
@@ -403,3 +450,28 @@ class DashboardResponse(BaseModel):
     reviews: Section[ReviewTrend]
     system: SystemStatus = Field(description="一定讀得到：連不上的服務寫在各自的欄位裡")
     pending: PendingItems
+
+    def cacheable(self) -> bool:
+        """Return whether nothing in this response failed, so it may be cached.
+
+        回傳這份回應是否沒有任何失敗、可以快取。
+
+        Every section that can fail is listed here, next to the fields themselves, so a new section is not
+        forgotten. The draft does not count: it is read again for every request.
+
+        所有可能失敗的部分都列在這裡、緊鄰欄位定義，新增區塊時比較不會漏掉。草稿不算：每次請求都會重新讀。
+
+        Returns:
+            ``True`` if every Anki section, the leech count, AnkiConnect, the database, and the model settings
+            were read
+            Anki 區塊、頑固卡、AnkiConnect、資料庫與模型設定都讀到時為 ``True``
+        """
+        return (
+            self.today.ok
+            and self.counts.ok
+            and self.reviews.ok
+            and self.pending.leeches.ok
+            and self.system.anki.reachable
+            and self.system.database.reachable
+            and self.system.models_error is None
+        )

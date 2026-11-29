@@ -5,20 +5,23 @@
  * the state breakdown, and the bar chart geometry.
  */
 
-import type { DashboardCardStates, DashboardReviewDay, DraftStatus } from '../types/api'
+import type { DashboardCardStates, DashboardCount, DashboardReviewDay, DraftStatus } from '../types/api'
+import { DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE } from './cardBrowse'
 
 /**
- * 卡片頁的網址：帶 Anki 搜尋語句（卡片頁會再加上 `deck:*`）或牌組。
- * The card page URL with an Anki search or a deck.
- * @param link - 搜尋語句與牌組；都沒有時就是卡片頁本身。The search and deck.
+ * 卡片頁的網址：帶 Anki 搜尋語句（卡片頁會再加上 `deck:*`）或牌組，加上儀表板的標記。
+ * 有標記時卡片頁不套記住的篩選，也不跳回上次的位置（都沒有時就是整個收藏）。
+ * The card page URL with a search or a deck, plus the dashboard marker, so the
+ * card page skips its stored filters and does not restore the last position.
+ * @param link - 搜尋語句與牌組；都沒有時列出整個收藏。The search and deck; neither lists everything.
  * @returns 路徑與參數。The path with its query.
  */
 export function cardsLink(link: { query?: string; deck?: string }): string {
   const params = new URLSearchParams()
   if (link.deck) params.set('deck', link.deck)
   if (link.query) params.set('q', link.query)
-  const search = params.toString()
-  return search ? `/cards?${search}` : '/cards'
+  params.set(DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE)
+  return `/cards?${params.toString()}`
 }
 
 /**
@@ -84,16 +87,17 @@ export const DRAFT_STATUS_LABELS: Record<DraftStatus, string> = {
 }
 
 /** 卡片狀態的一段（狀態分布條與圖例共用）。One segment of the state breakdown. */
-export interface StateSegment {
-  key: 'new' | 'learn' | 'young' | 'mature' | 'suspended'
+export interface StateSegment extends DashboardCount {
+  key: Exclude<keyof DashboardCardStates, 'other'>
   label: string
   /** 補充說明（滑過時顯示）。A longer description. */
   hint: string
-  count: number
-  query: string
   /** 色塊的 class（用 token）。The swatch class, a token. */
   swatch: string
-  /** 佔總數的比例，0 到 1；總數為 0 時都是 0。The share of the total. */
+  /**
+   * 佔總卡片數的比例，0 到 1；總數為 0 時都是 0。有「其他」時五段加起來小於 1。
+   * The share of the card total; the five add up to less than 1 when there are "other" cards.
+   */
   share: number
 }
 
@@ -173,8 +177,9 @@ export function barLayout(
 }
 
 /**
- * 只有上方兩角是圓角的長條路徑（底部貼著基線）；圓角不超過寬度或高度的一半。
- * An SVG path for a bar rounded only at its top, anchored to the baseline.
+ * 只有上方兩角是圓角的長條路徑（底部貼著基線）；圓角不超過寬度的一半，也不超過高度
+ * （只有上方兩角，高度不必減半）。
+ * An SVG path for a bar rounded only at its top; the radius is capped at half the width and the full height.
  * @param bar - 長條的位置與大小。The bar.
  * @param radius - 圓角半徑。The corner radius.
  * @returns SVG path 的 `d`；高度為 0 時是空字串。The path, or '' for a zero-height bar.

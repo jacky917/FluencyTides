@@ -12,7 +12,7 @@ import {
   stateSegments,
   topRoundedBarPath,
 } from './dashboard'
-import { parseBrowseParams } from './cardBrowse'
+import { isDashboardEntry, parseBrowseParams, searchToRemember } from './cardBrowse'
 
 describe('cardsLink', () => {
   it('round-trips a search with quotes, spaces and operators through the card page parser', () => {
@@ -28,9 +28,26 @@ describe('cardsLink', () => {
     expect(parseBrowseParams(new URLSearchParams(cardsLink({ query }).split('?')[1])).search).toBe(query)
   })
 
-  it('links a deck, and the bare card page without anything', () => {
+  it('links a deck', () => {
     expect(parseBrowseParams(new URLSearchParams(cardsLink({ deck: '日本語' }).split('?')[1])).deck).toBe('日本語')
-    expect(cardsLink({})).toBe('/cards')
+  })
+
+  it('marks every link as coming from the dashboard, even the whole collection', () => {
+    const whole = new URLSearchParams(cardsLink({}).split('?')[1])
+    // 網址不是空的：卡片頁不會跳回上次的位置；標記也不會被記成瀏覽位置
+    // Not empty, so the card page does not restore the last position; the marker is not remembered
+    expect(whole.toString()).not.toBe('')
+    expect(isDashboardEntry(whole)).toBe(true)
+    expect(isDashboardEntry(new URLSearchParams(cardsLink({ query: 'tag:leech' }).split('?')[1]))).toBe(true)
+    expect(searchToRemember(whole)).toBe('')
+  })
+})
+
+describe('isDashboardEntry', () => {
+  it('needs the exact marker', () => {
+    expect(isDashboardEntry(new URLSearchParams('from=dashboard'))).toBe(true)
+    expect(isDashboardEntry(new URLSearchParams('from=elsewhere'))).toBe(false)
+    expect(isDashboardEntry(new URLSearchParams('q=x'))).toBe(false)
   })
 })
 

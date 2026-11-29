@@ -15,47 +15,51 @@ const ROW = cn(
 )
 
 /**
- * 待處理：全站共用的建卡草稿、頑固卡。都沒有時說「沒有待處理的事」，不把區塊藏起來。
- * Pending items: the creation draft and leech cards.
+ * 待處理：全站共用的建卡草稿、頑固卡。都沒有時說「沒有待處理的事」，不把區塊藏起來；讀不到的項目說明原因。
+ * Pending items: the creation draft and leech cards. With nothing pending it says so rather than
+ * hiding the section; an item that could not be read says why.
  * @param props.pending - 後端的待處理區塊；讀取中為 undefined。The pending items, or undefined while loading.
  * @returns 區塊 JSX。Section JSX.
  */
 export function PendingSection({ pending }: { pending: DashboardPending | undefined }) {
-  const leeches = pending?.leeches
-  const empty = pending && !pending.draft && !pending.leeches_error && (!leeches || leeches.count === 0)
+  if (!pending) {
+    return (
+      <SectionCard title="待處理" description="等著你處理的事">
+        <SectionSkeleton height="h-[7rem]" />
+      </SectionCard>
+    )
+  }
+  const { draft, draft_error: draftError, leeches } = pending
+  const leechCount = leeches.ok ? leeches.data : null
+  const empty = !draft && !draftError && leeches.ok && leeches.data.count === 0
   return (
     <SectionCard title="待處理" description="等著你處理的事">
-      {!pending ? (
-        <SectionSkeleton height="h-[7rem]" />
-      ) : (
-        <ul className="space-y-2">
-          {pending.draft && (
-            <li>
-              <Link to={createFormPath('/', '', readRememberedSearch())} className={ROW}>
-                <FilePenLine className="h-4 w-4 shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1">
-                  建卡草稿：{pending.draft.title}
-                  <span className="ml-2 text-muted-foreground">{DRAFT_STATUS_LABELS[pending.draft.status]}</span>
-                </span>
-              </Link>
-            </li>
-          )}
-          {leeches && leeches.count > 0 && (
-            <li>
-              <Link to={cardsLink({ query: leeches.query })} className={ROW} title="Anki 標了 leech 的卡：答錯太多次">
-                <Flame className="h-4 w-4 shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1">
-                  頑固卡 <span className="font-semibold tabular-nums">{leeches.count.toLocaleString('zh-TW')}</span> 張
-                </span>
-              </Link>
-            </li>
-          )}
-          {pending.leeches_error && (
-            <li className="text-sm text-muted-foreground">讀不到頑固卡：{pending.leeches_error}</li>
-          )}
-          {empty && <li className="py-2 text-sm text-muted-foreground">沒有待處理的事</li>}
-        </ul>
-      )}
+      <ul className="space-y-2">
+        {draft && (
+          <li>
+            <Link to={createFormPath('/', '', readRememberedSearch())} className={ROW}>
+              <FilePenLine className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1">
+                建卡草稿：{draft.title}
+                <span className="ml-2 text-muted-foreground">{DRAFT_STATUS_LABELS[draft.status] ?? draft.status}</span>
+              </span>
+            </Link>
+          </li>
+        )}
+        {draftError && <li className="text-sm text-muted-foreground">讀不到建卡草稿：{draftError}</li>}
+        {leechCount && leechCount.count > 0 && (
+          <li>
+            <Link to={cardsLink({ query: leechCount.query })} className={ROW} title="Anki 標了 leech 的卡：答錯太多次">
+              <Flame className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1">
+                頑固卡 <span className="font-semibold tabular-nums">{leechCount.count.toLocaleString('zh-TW')}</span> 張
+              </span>
+            </Link>
+          </li>
+        )}
+        {!leeches.ok && <li className="text-sm text-muted-foreground">讀不到頑固卡：{leeches.error.message}</li>}
+        {empty && <li className="py-2 text-sm text-muted-foreground">沒有待處理的事</li>}
+      </ul>
     </SectionCard>
   )
 }

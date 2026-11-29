@@ -9,7 +9,8 @@ import { SectionCard, SectionSkeleton, StatusLine } from './parts'
  * System status; when the whole dashboard fails, only the backend line is shown.
  * @param props.system - 後端的系統狀態；讀取中為 undefined。The status, or undefined while loading.
  * @param props.generatedAt - 這份狀態算出的時間（算相對時間用）。When it was computed.
- * @param props.backendError - 整個儀表板讀不到的原因。Why the dashboard could not be read.
+ * @param props.backendError - 整個儀表板讀不到的原因與 HTTP 狀態（沒有回應時沒有狀態）。
+ *   Why the dashboard could not be read, with the HTTP status when there was a response.
  * @returns 區塊 JSX。Section JSX.
  */
 export function SystemSection({
@@ -19,13 +20,18 @@ export function SystemSection({
 }: {
   system: DashboardSystem | undefined
   generatedAt: string | undefined
-  backendError: string | null
+  backendError: { message: string; status?: number } | null
 }) {
   if (backendError) {
     return (
       <SectionCard title="系統狀態">
         <ul className="divide-y">
-          <StatusLine name="後端" tone="error" status="連不上" detail={backendError} />
+          <StatusLine
+            name="後端"
+            tone="error"
+            status={backendError.status ? `回應錯誤（HTTP ${backendError.status}）` : '連不上'}
+            detail={backendError.message}
+          />
         </ul>
       </SectionCard>
     )
@@ -77,7 +83,7 @@ export function SystemSection({
           <li className="py-2 text-xs text-muted-foreground">讀不到存的模型設定，上面顯示的是 .env 的預設。</li>
         )}
         {system.models.length === 0 && (
-          <StatusLine name="模型" to="/tools" tone="idle" status="讀不到" detail="到工具設定頁查看" />
+          <StatusLine name="模型" to="/tools" tone="warn" status="讀不到" detail={system.models_error ?? '到工具設定頁查看'} />
         )}
       </ul>
     </SectionCard>

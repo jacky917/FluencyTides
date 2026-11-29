@@ -24,35 +24,39 @@ export function CardCountsSection({
   onRetry: () => void
   retrying: boolean
 }) {
-  const data = section?.data
   return (
     <SectionCard title="卡片數量" description="整個收藏（全部牌組）" className="lg:col-span-2">
       {!section ? (
         <SectionSkeleton height="h-[24rem]" />
-      ) : !data ? (
+      ) : !section.ok ? (
         <SectionErrorNotice error={section.error} onRetry={onRetry} retrying={retrying} />
       ) : (
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatTile label="筆記" value={data.notes} title="收藏中的筆記數" />
-            <StatTile label="卡片" value={data.cards} to={cardsLink({})} title="收藏中的卡片數；一則筆記可能產生多張卡" />
+            <StatTile label="筆記" value={section.data.notes} title="收藏中的筆記數" />
+            <StatTile
+              label="卡片"
+              value={section.data.cards}
+              to={cardsLink({})}
+              title="收藏中的卡片數；一則筆記可能產生多張卡"
+            />
             <StatTile
               label="最近 7 天新增"
-              value={data.added_7.count}
+              value={section.data.added_7.count}
               hint="張卡"
-              to={cardsLink({ query: data.added_7.query })}
+              to={cardsLink({ query: section.data.added_7.query })}
             />
             <StatTile
               label="最近 30 天新增"
-              value={data.added_30.count}
+              value={section.data.added_30.count}
               hint="張卡"
-              to={cardsLink({ query: data.added_30.query })}
+              to={cardsLink({ query: section.data.added_30.query })}
             />
           </div>
-          <StateBreakdown counts={data} />
+          <StateBreakdown counts={section.data} />
           <div className="grid gap-6 md:grid-cols-2">
-            <TypeTable counts={data} />
-            <DeckTable counts={data} />
+            <TypeTable counts={section.data} />
+            <DeckTable counts={section.data} />
           </div>
         </div>
       )}

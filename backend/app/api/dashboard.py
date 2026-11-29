@@ -16,7 +16,7 @@ from app.core.dependencies import get_anki_client
 from app.infrastructure.anki.client import AnkiClient
 from app.schemas.dashboard import DashboardResponse
 from app.services.create_session import CreateSession, get_create_session
-from app.services.dashboard_service import build_dashboard, dashboard_cache
+from app.services.dashboard_service import build_dashboard, dashboard_cache, with_current_draft
 from app.services.task_handlers import handler_registry
 
 router = APIRouter(tags=["Dashboard"], dependencies=[Depends(verify_api_key)])
@@ -28,7 +28,8 @@ router = APIRouter(tags=["Dashboard"], dependencies=[Depends(verify_api_key)])
     summary="儀表板",
     description=(
         "今日複習、卡片數量、複習趨勢、系統狀態與待處理。每個區塊各自成功或失敗（ok、error），"
-        "Anki 連不上時其他區塊照常。整份快取 60 秒（有區塊失敗時不快取），refresh=true 略過快取。"
+        "Anki 連不上時其他區塊照常。整份快取 60 秒（有任何區塊或服務失敗時不快取，建卡草稿每次重新讀），"
+        "refresh=true 略過快取。"
     ),
 )
 async def get_dashboard(
@@ -36,9 +37,9 @@ async def get_dashboard(
     anki: AnkiClient = Depends(get_anki_client),
     session: CreateSession = Depends(get_create_session),
 ) -> DashboardResponse:
-    """Return the dashboard, from the cache when it is fresh.
+    """Return the dashboard, from the cache when it is fresh, with the creation draft always read again.
 
-    回傳儀表板；快取還有效時直接用快取。
+    回傳儀表板；快取還有效時直接用快取，建卡草稿則每次重新讀。
 
     Args:
         refresh: whether to ignore the cache
@@ -52,4 +53,5 @@ async def get_dashboard(
         the dashboard
         儀表板
     """
-    return await dashboard_cache.get(lambda: build_dashboard(anki, handler_registry, session), refresh=refresh)
+    response = await dashboard_cache.get(lambda: build_dashboard(anki, handler_registry, session), refresh=refresh)
+    return with_current_draft(response, session, handler_registry)

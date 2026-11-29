@@ -19,7 +19,8 @@ export function TodaySection({
   onRetry: () => void
   retrying: boolean
 }) {
-  const data = section?.data
+  // 讀到時才有 data；讀不到的原因在 section.error。data exists only when the section was read
+  const data = section?.ok ? section.data : undefined
   const due = data ? data.new.count + data.learn.count + data.review.count : 0
   return (
     <SectionCard
@@ -30,33 +31,33 @@ export function TodaySection({
     >
       {!section ? (
         <SectionSkeleton height="h-[11.5rem] sm:h-[5.5rem]" />
-      ) : !data ? (
+      ) : !section.ok ? (
         <SectionErrorNotice error={section.error} onRetry={onRetry} retrying={retrying} />
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <StatTile
             label="新卡"
-            value={data.new.count}
-            to={cardsLink({ query: data.new.query })}
+            value={section.data.new.count}
+            to={cardsLink({ query: section.data.new.query })}
             title="今天還能學的新卡（已套用每日上限）；點進去列出所有新卡"
           />
           <StatTile
             label="學習中"
-            value={data.learn.count}
-            to={cardsLink({ query: data.learn.query })}
+            value={section.data.learn.count}
+            to={cardsLink({ query: section.data.learn.query })}
             title="今天到期的學習中卡片"
           />
           <StatTile
             label="複習"
-            value={data.review.count}
-            to={cardsLink({ query: data.review.query })}
+            value={section.data.review.count}
+            to={cardsLink({ query: section.data.review.query })}
             title="今天還剩的複習卡（已套用每日上限）；點進去列出所有到期的複習卡"
           />
           <StatTile
             label="今天已複習"
-            value={data.reviewed.count}
+            value={section.data.reviewed.count}
             hint="次"
-            to={cardsLink({ query: data.reviewed.query })}
+            to={cardsLink({ query: section.data.reviewed.query })}
             title="今天答過的次數（依 Anki 的換日時間）；點進去列出今天答過的卡"
           />
         </div>

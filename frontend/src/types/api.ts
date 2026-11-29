@@ -696,17 +696,15 @@ export interface CardRelationCreate {
 
 /** 儀表板某個區塊讀不到的原因。Why a dashboard section could not be read. */
 export interface DashboardSectionError {
-  /** 例如 `ANKI_UNREACHABLE`、`ANKI_ERROR`、`TIMEOUT`、`INTERNAL`。The error code. */
-  code: string;
+  /** 沒有回應、Anki 拒絕了請求、逾時、程式錯誤（詳見後端 log）。No answer, rejected, timeout, or a bug. */
+  code: 'ANKI_UNREACHABLE' | 'ANKI_ERROR' | 'TIMEOUT' | 'INTERNAL';
   message: string;
 }
 
-/** 儀表板的一個區塊：`ok` 時有 `data`，否則有 `error`。One dashboard section. */
-export interface DashboardSection<T> {
-  ok: boolean;
-  data: T | null;
-  error: DashboardSectionError | null;
-}
+/** 儀表板的一個區塊：讀到時有 `data`，讀不到時有 `error`，兩者只會有一個。One dashboard section. */
+export type DashboardSection<T> =
+  | { ok: true; data: T; error: null }
+  | { ok: false; data: null; error: DashboardSectionError };
 
 /** 一個數字與列出這些卡片的 Anki 搜尋語句（卡片頁的 `q`）。A number and its search. */
 export interface DashboardCount {
@@ -791,26 +789,36 @@ export interface DashboardModel {
 export interface DashboardSystem {
   /** 本機執行時為 `unknown`。`unknown` for local runs. */
   git_sha: string;
-  anki: { reachable: boolean; version: number | null; latency_ms: number | null; error: string | null };
+  anki:
+    | { reachable: true; version: number; latency_ms: number; error: null }
+    | { reachable: false; version: null; latency_ms: null; error: string };
   /** 後端啟動後還沒同步過時為 null。null if no sync since the backend started. */
   last_sync: { at: string; ok: boolean; error: string | null } | null;
   database: { reachable: boolean; error: string | null };
+  /** 列不出來時為空，原因在 `models_error`。Empty when they could not be listed. */
   models: DashboardModel[];
-  /** false 時顯示的是 `.env` 預設（讀不到存的設定）。false means the `.env` defaults are shown. */
+  /**
+   * 是否讀到存的設定；false 而 `models` 不是空的時，顯示的是 `.env` 預設。
+   * Whether the stored settings were read; false with models means the `.env` defaults.
+   */
   models_db_ok: boolean;
+  /** 模型列不出來的原因；列得出來時為 null。Why the models could not be listed. */
+  models_error: string | null;
 }
 
 /** 等著使用者處理的事。Things waiting for the user. */
 export interface DashboardPending {
+  /** 沒有或讀不到時為 null。null when there is none or it could not be read. */
   draft: { handler: string; title: string; status: DraftStatus } | null;
-  /** 讀不到 Anki 時為 null。null when Anki could not be read. */
-  leeches: DashboardCount | null;
-  leeches_error: string | null;
+  /** 草稿讀不到的原因；正常為 null。Why the draft could not be read. */
+  draft_error: string | null;
+  /** 頑固卡要讀 Anki，所以自己是一個區塊。Leech cards, a section of its own. */
+  leeches: DashboardSection<DashboardCount>;
 }
 
 /** `GET /dashboard` 的回應。The dashboard response. */
 export interface DashboardResponse {
-  /** 算出的時間（可能來自 60 秒快取）。When it was computed. */
+  /** 算出的時間（可能來自 60 秒快取；草稿每次重新讀）。When it was computed; the draft is always fresh. */
   generated_at: string;
   today: DashboardSection<DashboardToday>;
   counts: DashboardSection<DashboardCounts>;

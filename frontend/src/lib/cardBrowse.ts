@@ -139,6 +139,25 @@ export function pickNoteCard(cards: { card_id: number; note_id: number; ord: num
 }
 
 /**
+ * 從儀表板點進來的標記（`docs/wip/dashboard_stats_FEAT_2026-11-28.md` D8）：帶著它進卡片頁時，這一次不套
+ * 存在瀏覽器裡的卡片類型、筆記類型與層數，清單才會和儀表板上的數字一致；卡片頁讀到後就從網址拿掉。
+ * Marks a visit from the dashboard: the stored filters are skipped so the list matches the number.
+ */
+export const DASHBOARD_ENTRY_PARAM = 'from'
+/** `DASHBOARD_ENTRY_PARAM` 的值。The value of the dashboard entry parameter. */
+export const DASHBOARD_ENTRY_VALUE = 'dashboard'
+
+/**
+ * 是否從儀表板點進來。
+ * Whether the card page was opened from a dashboard link.
+ * @param params - 網址參數。The URL parameters.
+ * @returns 帶著儀表板標記時為 true。True with the dashboard marker.
+ */
+export function isDashboardEntry(params: URLSearchParams): boolean {
+  return params.get(DASHBOARD_ENTRY_PARAM) === DASHBOARD_ENTRY_VALUE
+}
+
+/**
  * 要記下來的瀏覽位置（下次從側邊欄回到這頁時恢復）：牌組、搜尋、頁碼、選取的卡片與正反面；
  * 跳轉紀錄與建卡畫面（`new`）只對這一輪瀏覽有意義，不記。參數依固定順序排列，同樣的位置得到同樣的字串。
  * The browse position to remember, without the jump trail, in a stable order.

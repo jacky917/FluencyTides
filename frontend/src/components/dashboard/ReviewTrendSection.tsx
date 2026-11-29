@@ -7,7 +7,10 @@ import { SectionCard, SectionErrorNotice, SectionSkeleton } from './parts'
 
 /** 繪圖區高度（px）。The plot height. */
 const PLOT_HEIGHT = 120
-/** 長條上方留給最大值標籤的空間。Room above the bars for the top label. */
+/**
+ * 繪圖區上緣到最高那根頂端的距離：最大值的格線畫在這裡，不貼著 SVG 的邊（標籤另外畫在繪圖區外）。
+ * The gap between the plot's top and the tallest bar, where the max gridline sits.
+ */
 const TOP_PAD = 4
 
 /**
@@ -27,7 +30,8 @@ export function ReviewTrendSection({
   onRetry: () => void
   retrying: boolean
 }) {
-  const data = section?.data
+  // 讀到時才有 data；讀不到的原因在 section.error。data exists only when the section was read
+  const data = section?.ok ? section.data : undefined
   return (
     <SectionCard
       title="複習趨勢"
@@ -39,19 +43,20 @@ export function ReviewTrendSection({
     >
       {!section ? (
         <SectionSkeleton height="h-[9.5rem]" />
-      ) : !data ? (
+      ) : !section.ok ? (
         <SectionErrorNotice error={section.error} onRetry={onRetry} retrying={retrying} />
       ) : (
-        <ReviewBarChart days={data.days} total={data.total} />
+        <ReviewBarChart days={section.data.days} total={section.data.total} />
       )}
     </SectionCard>
   )
 }
 
 /**
- * 每天複習數的長條圖（手刻 SVG）：滑過或聚焦一根顯示日期與次數；今天用較淡的同色，表示還在進行中。
- * 螢幕閱讀器讀隱藏的表格。
- * A hand-drawn SVG bar chart; hovering or focusing a bar shows its day and count; today is lighter.
+ * 每天複習數的長條圖（手刻 SVG）：滑鼠滑過一根顯示日期與次數；今天用和背景對比較低的同色，表示還在進行中。
+ * 鍵盤與螢幕閱讀器改讀下方隱藏的表格（30 根長條不各自成為 Tab 停靠點）。
+ * A hand-drawn SVG bar chart: hovering a bar shows its day and count; today has less contrast, as it
+ * is still going. Keyboard and screen reader users get the hidden table instead of 30 tab stops.
  * @param props.days - 每天的複習數，舊的在前、今天在最後。Reviews per day, today last.
  * @param props.total - 合計。The total.
  * @returns 圖表 JSX。Chart JSX.

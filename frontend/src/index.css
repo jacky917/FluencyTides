@@ -190,8 +190,10 @@
 
     /*
      * 圖表色（dataviz 預設色盤，已用驗證腳本對白底與暗色底檢查）：複習長條是單一數列（藍），今天還在進行中，
-     * 用同色系較淡的一階；卡片狀態依類別色盤的固定順序（藍、橘、青、紫、黃），旁邊一定有名稱與數字。
-     * Chart colours from the validated default palette; the state colours always sit beside names and numbers.
+     * 用同色系裡和背景對比較低的一階（亮色主題較淡、暗色主題較暗）；卡片狀態依類別色盤的固定順序
+     * （藍、橘、青、紫、黃），旁邊一定有名稱與數字。
+     * Chart colours from the validated default palette. Today's bar has less contrast with the background
+     * (lighter here, darker in the dark theme); the state colours always sit beside names and numbers.
      */
     --chart-bar: #2a78d6;
     --chart-bar-today: #86b6ef;

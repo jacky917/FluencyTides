@@ -13,6 +13,7 @@ import asyncio
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import FastAPI
@@ -31,6 +32,11 @@ from app.services.dashboard_service import (
     build_trend,
     read_counts,
 )
+
+# 自動套用的 fixture 會把這兩個換成固定值；先留住真的，給測試它們本身的測試用。
+# The autouse fixture replaces these two; keep the real ones for their own tests.
+real_check_database = dashboard_service.check_database
+real_read_global_models = dashboard_service.read_global_models
 from app.services.task_handlers.registry import CreatorNotFoundError
 
 TODAY = date(2026, 11, 28)
@@ -149,18 +155,15 @@ def _populate(anki: FakeAnki) -> None:
         scoped("added:7"): [1, 2],
         scoped("added:30"): [1, 2, 3, 4],
         scoped("tag:leech"): [9],
-        '(note:"Expression\\_Master\\_Dark")': [101, 102, 103],
-        '(note:"Speaking\\_Coach\\_Dark")': [104],
-        '(note:"Basic")': [105],
         'deck:"Default"': [1],
         'deck:"日本語"': [2, 3, 4, 5, 6, 7],
         'deck:"English"': [8, 9, 10],
     })
     anki.note_ids.update({
         "deck:*": [101, 102, 103, 104, 105, 106],
-        r'(note:"Expression\_Master\_Dark")': [101, 102, 103],
-        r'(note:"Speaking\_Coach\_Dark")': [104],
-        r'(note:"Basic")': [105],
+        scoped(r'(note:"Expression\_Master\_Dark")'): [101, 102, 103],
+        scoped(r'(note:"Speaking\_Coach\_Dark")'): [104],
+        scoped(r'(note:"Basic")'): [105],
     })
 
 
@@ -186,12 +189,14 @@ def _fresh_cache_and_probes(monkeypatch):
     async def database() -> DatabaseStatus:
         return DatabaseStatus(reachable=True)
 
-    async def models() -> tuple[list[ModelStatus], bool]:
-        return [ModelStatus(route_key="*", capability="llm", label="claude-code/sonnet")], True
+    async def models() -> tuple[list[ModelStatus], bool, str | None]:
+        return [ModelStatus(route_key="*", capability="llm", label="claude-code/sonnet")], True, None
 
     monkeypatch.setattr(dashboard_service, "check_database", database)
     monkeypatch.setattr(dashboard_service, "read_global_models", models)
     monkeypatch.setattr(dashboard_service.clock, "now", lambda: datetime(2026, 11, 28, 12, 0, 0))
+    # 時間的格式化依 APP_TIMEZONE；固定下來，不受本機 .env 影響。Pin the time zone used for formatting.
+    monkeypatch.setattr(settings, "APP_TIMEZONE", "Asia/Tokyo")
 
 
 @pytest.fixture
@@ -294,8 +299,9 @@ def test_reviews_section_fills_30_days_and_counts_streak(client):
 
 def test_system_reports_sha_anki_sync_database_and_models(client, anki, monkeypatch):
     monkeypatch.setenv("APP_GIT_SHA", "0123abcdef")
-    anki.last_sync = SimpleNamespace(at=datetime(2026, 11, 28, 3, 0, tzinfo=settings_tz()).timestamp(), ok=False,
-                                     error="AnkiWeb 拒絕")
+    anki.last_sync = SimpleNamespace(
+        at=datetime(2026, 11, 28, 3, 0, tzinfo=ZoneInfo("Asia/Tokyo")).timestamp(), ok=False, error="AnkiWeb 拒絕"
+    )
 
     system = client.get("/api/v1/dashboard").json()["system"]
 
@@ -310,12 +316,6 @@ def test_system_reports_sha_anki_sync_database_and_models(client, anki, monkeypa
     assert system["models_db_ok"] is True
 
 
-def settings_tz():
-    from app.core import clock
-
-    return clock.app_timezone()
-
-
 def test_pending_shows_draft_with_title_and_leeches(client, session):
     session.current = {"handler": "speaking_coach", "status": "ready"}
 
@@ -323,8 +323,8 @@ def test_pending_shows_draft_with_title_and_leeches(client, session):
 
     assert pending == {
         "draft": {"handler": "speaking_coach", "title": "對話卡", "status": "ready"},
-        "leeches": {"count": 1, "query": "tag:leech"},
-        "leeches_error": None,
+        "draft_error": None,
+        "leeches": {"ok": True, "data": {"count": 1, "query": "tag:leech"}, "error": None},
     }
 
 
@@ -355,8 +355,8 @@ def test_anki_down_fails_only_the_anki_sections(client, anki, session):
                                       "error": "無法連接到 AnkiConnect 伺服器"}
     assert body["system"]["database"]["reachable"] is True
     assert body["pending"]["draft"]["status"] == "generating"
-    assert body["pending"]["leeches"] is None
-    assert body["pending"]["leeches_error"] == "無法連接到 AnkiConnect 伺服器"
+    assert body["pending"]["leeches"]["ok"] is False
+    assert body["pending"]["leeches"]["error"] == {"code": "ANKI_UNREACHABLE", "message": "無法連接到 AnkiConnect 伺服器"}
 
 
 def test_anki_action_error_is_reported_as_anki_error(client, anki):
@@ -414,21 +414,25 @@ def test_failed_response_is_not_cached(client, anki):
     assert client.get("/api/v1/dashboard").json()["today"]["ok"] is True
 
 
+def _cacheable(value: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(cacheable=lambda: value)
+
+
 def test_cache_expires_after_ttl():
     built: list[int] = []
+    now = [0.0]
 
     async def build():
         built.append(1)
-        return SimpleNamespace(
-            today=SimpleNamespace(ok=True), counts=SimpleNamespace(ok=True), reviews=SimpleNamespace(ok=True),
-            pending=SimpleNamespace(leeches=object()),
-        )
+        return _cacheable()
 
     async def run() -> None:
         cache = DashboardCache(ttl=60)
-        with mock.patch.object(dashboard_service.time, "monotonic", side_effect=[0.0, 10.0, 61.0, 61.0]):
+        with mock.patch.object(dashboard_service.time, "monotonic", side_effect=lambda: now[0]):
             await cache.get(build)
+            now[0] = 59.0
             await cache.get(build)
+            now[0] = 61.0
             await cache.get(build)
 
     asyncio.run(run())
@@ -441,10 +445,7 @@ def test_concurrent_requests_share_one_build():
     async def build():
         built.append(1)
         await asyncio.sleep(0.01)
-        return SimpleNamespace(
-            today=SimpleNamespace(ok=True), counts=SimpleNamespace(ok=True), reviews=SimpleNamespace(ok=True),
-            pending=SimpleNamespace(leeches=object()),
-        )
+        return _cacheable()
 
     async def run() -> None:
         cache = DashboardCache()
@@ -452,6 +453,174 @@ def test_concurrent_requests_share_one_build():
 
     asyncio.run(run())
     assert len(built) == 1
+
+
+def test_a_failed_refresh_drops_the_previous_cache():
+    """重新整理發現失敗後，下一次請求不會再拿到較舊、看起來正常的資料。"""
+    results = iter([_cacheable(True), _cacheable(False), _cacheable(True)])
+    built: list[int] = []
+
+    async def build():
+        built.append(1)
+        return next(results)
+
+    async def run() -> None:
+        cache = DashboardCache()
+        await cache.get(build)
+        await cache.get(build, refresh=True)
+        await cache.get(build)
+
+    asyncio.run(run())
+    assert len(built) == 3
+
+
+def test_leech_failure_alone_is_not_cached(client, anki):
+    real_find_cards = anki.find_cards
+
+    async def failing(query: str) -> list[int]:
+        raise AnkiConnectError("down")
+
+    anki.find_cards = failing
+    assert client.get("/api/v1/dashboard").json()["pending"]["leeches"]["ok"] is False
+
+    anki.find_cards = real_find_cards
+    assert client.get("/api/v1/dashboard").json()["pending"]["leeches"]["data"]["count"] == 1
+
+
+def test_system_probe_failure_is_not_cached(client, monkeypatch):
+    states = iter([False, True])
+
+    async def database() -> DatabaseStatus:
+        return DatabaseStatus(reachable=next(states))
+
+    monkeypatch.setattr(dashboard_service, "check_database", database)
+    assert client.get("/api/v1/dashboard").json()["system"]["database"]["reachable"] is False
+    assert client.get("/api/v1/dashboard").json()["system"]["database"]["reachable"] is True
+
+
+def test_cached_response_still_shows_the_current_draft(client, anki, session):
+    client.get("/api/v1/dashboard")
+    calls = anki.version_calls
+    session.current = {"handler": "speaking_coach", "status": "generating"}
+
+    body = client.get("/api/v1/dashboard").json()
+
+    assert anki.version_calls == calls  # 來自快取 from the cache
+    assert body["pending"]["draft"]["status"] == "generating"
+
+
+# ---------------------------------------------------------------------------
+# 系統狀態與待處理一定回得來（System status and pending always answer）
+# ---------------------------------------------------------------------------
+
+
+def test_unexpected_error_from_the_anki_probe_still_answers_200(client, anki):
+    """例如 NAS 的代理回了 200 的 HTML：version 解析失敗，整頁仍是 200，其他區塊照常。"""
+
+    async def broken_version() -> int:
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    anki.get_version = broken_version
+
+    response = client.get("/api/v1/dashboard")
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["system"]["anki"]["reachable"] is False
+    assert "ValueError" in body["system"]["anki"]["error"]
+    assert body["today"]["ok"] is True
+
+
+def test_broken_draft_still_answers_200(client, session):
+    session.current = {"status": "ready"}  # 少了 handler
+
+    body = client.get("/api/v1/dashboard").json()
+
+    assert body["pending"]["draft"] is None
+    assert body["pending"]["draft_error"]
+    assert body["pending"]["leeches"]["ok"] is True
+
+
+def _key_view(route_key: str, labels: list[str]) -> SimpleNamespace:
+    views = [
+        SimpleNamespace(route_key=route_key, capability=f"cap{index}", label=label, problem=None)
+        for index, label in enumerate(labels)
+    ]
+    return SimpleNamespace(route_key=route_key, views=views)
+
+
+def test_global_models_keep_only_the_two_globals(monkeypatch):
+    from app.services import capability_route_service
+
+    async def list_routes():
+        return [_key_view("*", ["text"]), _key_view("*voice", ["eval", "stt"]), _key_view("jp_verb_pair", ["x"])], True
+
+    monkeypatch.setattr(capability_route_service, "list_routes", list_routes)
+
+    models, read_ok, error = asyncio.run(real_read_global_models())
+
+    assert [(m.route_key, m.label) for m in models] == [("*", "text"), ("*voice", "eval"), ("*voice", "stt")]
+    assert (read_ok, error) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [(TimeoutError(), "逾時"), (KeyError("route"), "KeyError")],
+)
+def test_global_models_failure_is_reported(monkeypatch, raised, expected):
+    from app.services import capability_route_service
+
+    async def list_routes():
+        raise raised
+
+    monkeypatch.setattr(capability_route_service, "list_routes", list_routes)
+
+    models, read_ok, error = asyncio.run(real_read_global_models())
+
+    assert (models, read_ok) == ([], False)
+    assert expected in error
+
+
+def test_models_error_is_shown_and_not_cached(client, monkeypatch):
+    async def models():
+        return [], False, "讀取模型設定逾時（超過 5 秒）"
+
+    monkeypatch.setattr(dashboard_service, "read_global_models", models)
+    system = client.get("/api/v1/dashboard").json()["system"]
+
+    assert system["models"] == []
+    assert system["models_error"] == "讀取模型設定逾時（超過 5 秒）"
+    assert dashboard_api.dashboard_cache._value is None
+
+
+def test_database_not_configured_is_unreachable_with_a_message(monkeypatch):
+    from app.infrastructure.database import corpus_database
+
+    monkeypatch.setattr(corpus_database, "corpus_async_session_factory", None)
+
+    status = asyncio.run(real_check_database())
+
+    assert status.reachable is False
+    assert "MySQL" in status.error
+
+
+def test_database_timeout_is_unreachable(monkeypatch):
+    from app.infrastructure.database import corpus_database
+
+    class SlowSession:
+        async def __aenter__(self):
+            await asyncio.sleep(1)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(corpus_database, "corpus_async_session_factory", SlowSession)
+    monkeypatch.setattr(dashboard_service, "PROBE_TIMEOUT", 0.05)
+
+    status = asyncio.run(real_check_database())
+
+    assert status.reachable is False
+    assert "逾時" in status.error
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +631,7 @@ def test_concurrent_requests_share_one_build():
 def test_trend_uses_reviewed_today_for_today_and_zero_fills():
     trend = build_trend(4, {TODAY: 99, TODAY - timedelta(days=2): 3}, TODAY, days=3)
 
-    assert [(day.date, day.count) for day in trend.days] == [
+    assert [(day.date.isoformat(), day.count) for day in trend.days] == [
         ("2026-11-26", 3), ("2026-11-27", 0), ("2026-11-28", 4),
     ]
     assert (trend.total, trend.average) == (7, 2.3)
@@ -569,3 +738,76 @@ def test_sync_records_success_and_failure_but_not_debounced_calls():
     with mock.patch.object(anki, "_invoke", mock.AsyncMock(side_effect=AnkiConnectError("x"))):
         asyncio.run(anki.sync())  # 10 秒內，被防抖略過
     assert anki.last_sync is first
+
+
+def test_multi_sends_params_and_leaves_out_a_missing_key():
+    anki = AnkiClient(url="http://anki.test")
+    anki._api_key = None
+    replies = [{"result": [1, 2], "error": None}]
+    with mock.patch.object(anki, "_invoke", mock.AsyncMock(return_value=replies)) as invoke:
+        asyncio.run(anki.multi([{"action": "findCards", "params": {"query": "deck:*"}}]))
+
+    assert invoke.await_args.kwargs["actions"] == [{"action": "findCards", "version": 6, "params": {"query": "deck:*"}}]
+
+
+def test_multi_error_names_the_sub_action():
+    anki = AnkiClient(url="http://anki.test")
+    replies = [{"result": [], "error": None}, {"result": None, "error": "bad query"}]
+    actions = [{"action": "findCards", "params": {"query": "a"}}, {"action": "findNotes", "params": {"query": "b"}}]
+    with mock.patch.object(anki, "_invoke", mock.AsyncMock(return_value=replies)):
+        with pytest.raises(AnkiActionError, match=r"multi\[1\] findNotes params=\{'query': 'b'\}: bad query"):
+            asyncio.run(anki.multi(actions))
+
+
+def test_multi_debug_log_does_not_contain_the_api_key(caplog):
+    """multi 的子動作都帶金鑰：debug log 只能記動作名稱。"""
+    anki = AnkiClient(url="http://anki.test", api_key="s3cret-key")
+    response = mock.Mock(status_code=200)
+    response.raise_for_status = mock.Mock()
+    response.json = mock.Mock(return_value={"result": [{"result": 6, "error": None}], "error": None})
+    with mock.patch.object(anki._client, "post", mock.AsyncMock(return_value=response)) as post:
+        with caplog.at_level("DEBUG", logger="app.infrastructure.anki.client"):
+            asyncio.run(anki.multi([{"action": "version"}]))
+
+    assert "s3cret-key" in str(post.await_args.kwargs["json"])  # 金鑰照樣送出 the key is still sent
+    assert "s3cret-key" not in caplog.text
+    assert "version" in caplog.text
+
+
+def test_sync_records_an_unexpected_failure_and_still_raises():
+    anki = AnkiClient(url="http://anki.test")
+    with mock.patch.object(anki, "_invoke", mock.AsyncMock(side_effect=ValueError("not json"))):
+        with pytest.raises(ValueError):
+            asyncio.run(anki.sync())
+
+    assert anki.last_sync.ok is False
+    assert anki.last_sync.error == "ValueError: not json"
+
+
+def test_every_count_links_to_the_query_it_was_counted_with(anki, registry):
+    """每個數字的搜尋語句（加上卡片頁的 deck:*）就是實際拿去計數的那一個。"""
+    counts = asyncio.run(read_counts(anki, registry))
+    sent = {item["params"]["query"] for item in anki.multi_calls[1] if "query" in (item.get("params") or {})}
+
+    linked = [*(getattr(counts.states, key) for key in ("new", "learn", "young", "mature", "suspended")),
+              counts.added_7, counts.added_30, *(row.notes for row in counts.by_type)]
+    assert all(dashboard_service._scoped(item.query) in sent for item in linked)
+
+
+def test_overlapping_states_keep_other_at_zero_and_warn(anki, registry, caplog):
+    anki.ids["deck:*"] = list(range(1, 9))  # 比五項加總少兩張
+
+    with caplog.at_level("WARNING", logger="app.services.dashboard_service"):
+        counts = asyncio.run(read_counts(anki, registry))
+
+    assert counts.states.other == 0
+    assert "不再互斥" in caplog.text
+
+
+def test_trend_only_sums_the_window_but_the_streak_uses_the_whole_history():
+    history = {TODAY - timedelta(days=offset): 1 for offset in range(1, 40)}
+
+    trend = build_trend(1, history, TODAY, days=3)
+
+    assert trend.total == 3
+    assert trend.streak == 40

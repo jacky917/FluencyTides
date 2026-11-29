@@ -67,7 +67,7 @@ export function SectionErrorNotice({
   onRetry,
   retrying,
 }: {
-  error: DashboardSectionError | null
+  error: DashboardSectionError
   onRetry: () => void
   retrying: boolean
 }) {
@@ -75,7 +75,7 @@ export function SectionErrorNotice({
     <div role="alert" className="flex flex-col items-start gap-3 rounded-lg border border-destructive/40 p-4 text-sm">
       <div className="flex items-start gap-2 text-destructive">
         <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-        <span>{error?.message ?? '讀不到這個區塊'}</span>
+        <span>{error.message}</span>
       </div>
       <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying}>
         重試

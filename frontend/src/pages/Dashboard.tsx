@@ -38,7 +38,11 @@ export default function Dashboard() {
     onError: (err) => toast.error('重新整理失敗', { description: describeApiError(err).message }),
   })
   const retry = () => refresh.mutate()
-  const backendError = isError && !data ? describeApiError(error).message : null
+  // 沒有資料時整頁讀不到；已經有資料時是背景重抓失敗，照樣顯示舊資料但要說清楚。
+  // No data: the whole page failed. With data: a background refetch failed, so say the data is old.
+  const failure = isError ? describeApiError(error) : null
+  const backendError = failure && !data ? failure : null
+  const staleError = failure && data ? failure.message : null
 
   return (
     <div className="space-y-6">
@@ -53,6 +57,11 @@ export default function Dashboard() {
               更新於 {clockTime(data.generated_at)}
             </span>
           )}
+          {staleError && (
+            <span role="status" className="text-xs text-warning-foreground" title={staleError}>
+              自動更新失敗，顯示的是舊資料
+            </span>
+          )}
           <Button variant="outline" size="sm" onClick={retry} disabled={refresh.isPending}>
             <RefreshCw className={cn('mr-2 h-4 w-4', refresh.isPending && 'animate-spin')} aria-hidden />
             重新整理
@@ -62,7 +71,7 @@ export default function Dashboard() {
 
       {backendError ? (
         <div role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">
-          讀不到儀表板：{backendError}
+          讀不到儀表板：{backendError.message}
         </div>
       ) : null}
 

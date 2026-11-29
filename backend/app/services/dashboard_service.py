@@ -2,14 +2,16 @@
 
 網頁儀表板：卡片數量、今日複習、複習趨勢與系統狀態（計畫書 docs/wip/dashboard_stats_FEAT_2026-11-28.md）。
 
-Every section is read in parallel with its own timeout, and a failing section only marks itself as failed
-(plan D1). Anki is queried through ``multi`` so each section costs one or two round trips to the NAS (D3). The
-whole response is cached for 60 seconds, but only when every Anki section succeeded, so a recovered Anki shows
-up on the next request (D5).
+Every section is read in parallel. The three Anki sections and the leech count each have their own timeout,
+and a failure only marks that section as failed; the system status and the creation draft catch every error
+themselves, so the response is always 200 (plan D1). Anki is queried through ``multi`` so each section costs
+one or two round trips to the NAS (D3). The whole response is cached for 60 seconds, but only when nothing
+in it failed, so a recovered service shows up on the next request (D5); the draft is always read fresh.
 
-每個區塊平行讀取、各自有逾時，一個區塊失敗只會把自己標成失敗（計畫書 D1）。Anki 透過 ``multi`` 查詢，
-每個區塊只需要一兩次到 NAS 的往返（D3）。整份回應快取 60 秒，但只有 Anki 的區塊全部成功時才快取，
-Anki 恢復後下一次請求就看得到（D5）。
+每個區塊平行讀取。三個 Anki 區塊與頑固卡數量各有逾時，失敗只會把那一塊標成失敗；系統狀態與建卡草稿自己
+接住所有錯誤，所以回應一定是 200（計畫書 D1）。Anki 透過 ``multi`` 查詢，每個區塊只需要一兩次到 NAS 的
+往返（D3）。整份回應快取 60 秒，但只有裡面沒有任何失敗時才快取，服務恢復後下一次請求就看得到（D5）；
+草稿每次都重新讀。
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, TypeVar
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core import clock
 from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError
@@ -57,27 +60,31 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# 每個區塊的逾時：NAS 上的 AnkiConnect 偶爾慢，但不能讓整頁等太久（計畫書 D1）。
-# Per-section timeout: AnkiConnect on the NAS is sometimes slow, but the page must not wait too long.
+# Per-section timeout: AnkiConnect on the NAS is sometimes slow, but the page must not wait too long. Longer
+# than the plan's first guess of 5 seconds so a large collection's counts are not cut off.
+# 每個區塊的逾時：NAS 上的 AnkiConnect 偶爾慢，但不能讓整頁等太久。比計畫書一開始估的 5 秒長，
+# 避免收藏很大時數量區塊被截斷。
 SECTION_TIMEOUT = 8.0
+# Timeout of each probe in the system section (AnkiConnect's version, MySQL's SELECT 1, the route settings).
 # 系統狀態裡單項檢查的逾時（AnkiConnect 的 version、MySQL 的 SELECT 1、讀路由設定）。
-# Timeout of each probe in the system section.
 PROBE_TIMEOUT = 5.0
 CACHE_TTL = 60.0
 REVIEW_DAYS = 30
-# Anki 統計頁對「成熟」的定義（計畫書 D3）。Anki's own definition of a mature card.
+# Anki's own definition of a mature card (plan D3). Anki 統計頁對「成熟」的定義（計畫書 D3）。
 MATURE_IVL = 21
-# Anki 預設的換日時間（凌晨 4 點）；只在今天還沒有複習、無法從 Anki 的資料推出「今天」時使用。
-# Anki's default day cutoff (4 a.m.); used only when today has no reviews yet, so Anki's data cannot tell
-# which day is today.
+# Anki's default day cutoff (4 a.m.). Used only when today has no reviews yet, so Anki's data cannot tell which
+# day is today; wrong by a day if the user changed the cutoff in Anki.
+# Anki 預設的換日時間（凌晨 4 點）。只在今天還沒有複習、無法從 Anki 的資料推出「今天」時使用；
+# 使用者在 Anki 改過換日時間時會差一天。
 ANKI_DAY_CUTOFF_HOURS = 4
 
 UNKNOWN_SHA = "unknown"
 ALL_DECKS = "deck:*"
 OTHER_TYPES_TITLE = "其他"
 
+# Disjoint state searches (plan D3). ``is:review`` also matches relearning cards, so young and mature exclude
+# ``is:learn``.
 # 排程狀態的搜尋語句，彼此互斥（計畫書 D3）。``is:review`` 也含重新學習中的卡，所以年輕、成熟都排除 ``is:learn``。
-# Disjoint state searches. ``is:review`` also matches relearning cards, so young and mature exclude ``is:learn``.
 STATE_QUERIES: dict[str, str] = {
     "suspended": "is:suspended",
     "new": "is:new -is:suspended",
@@ -87,7 +94,10 @@ STATE_QUERIES: dict[str, str] = {
 }
 ADDED_7_QUERY = "added:7"
 ADDED_30_QUERY = "added:30"
-# 今日的四個數字點下去列出的卡（不套每日上限）。What today's numbers link to (without the daily limits).
+# What today's numbers link to. The lists are not cut by the daily limits, and ``rated:1`` lists distinct cards
+# while the number counts reviews (see ``TodayStats``).
+# 今日的四個數字點下去列出的卡。清單不套每日上限；``rated:1`` 列的是不重複的卡，數字算的是複習次數
+# （見 ``TodayStats``）。
 TODAY_NEW_QUERY = "is:new -is:suspended"
 TODAY_LEARN_QUERY = "is:learn is:due"
 TODAY_REVIEW_QUERY = "is:review is:due -is:learn"
@@ -108,23 +118,23 @@ def git_sha() -> str:
 
 
 def _scoped(query: str) -> str:
-    """Return ``query`` limited to all decks, as the cards page searches.
+    """Return ``query`` with ``deck:*`` in front, exactly as the cards page sends a search without a deck.
 
-    回傳加上全部牌組條件的 ``query``，和卡片頁的搜尋相同。
+    回傳前面加上 ``deck:*`` 的 ``query``，和卡片頁在沒選牌組時送出的搜尋完全相同。
 
-    An Anki search is not limited to the current deck through AnkiConnect, but the cards page always adds
-    ``deck:*``, so the counts here use the same scope as the list a number links to.
+    A non-empty search already covers the whole collection, so ``deck:*`` does not change the count; it is added
+    so the count comes from the same query as the list a number links to (``card_browse_service.build_query``).
 
-    透過 AnkiConnect 搜尋不會只限目前牌組，但卡片頁一律加上 ``deck:*``，這裡用同樣的範圍，
-    數字和點過去看到的清單才會一致。
+    非空白的搜尋本來就涵蓋整個收藏，``deck:*`` 不會改變數量；加上它是為了讓數字和點過去的清單來自同一個
+    查詢（``card_browse_service.build_query``）。
 
     Args:
         query: an Anki search
             Anki 搜尋語句
 
     Returns:
-        the search with ``deck:*`` in front
-        前面加上 ``deck:*`` 的搜尋語句
+        the scoped search
+        加上範圍的搜尋語句
     """
     return f"{ALL_DECKS} ({query})"
 
@@ -143,6 +153,28 @@ def _top_level(deck_names: list[str]) -> list[str]:
         不含 ``::`` 的名稱
     """
     return [name for name in deck_names if "::" not in name]
+
+
+def _first_line(exc: BaseException) -> str:
+    """Return the first line of an exception's message, or its class name when the message is empty.
+
+    回傳例外訊息的第一行；訊息是空的時回傳類別名稱。
+
+    Driver errors (SQLAlchemy) append background links and SQL on later lines; the dashboard shows only the
+    first line, and the full error goes to the log.
+
+    驅動的錯誤（SQLAlchemy）會在後面幾行附上說明連結與 SQL；儀表板只顯示第一行，完整的錯誤寫在 log。
+
+    Args:
+        exc: the exception
+            例外
+
+    Returns:
+        a short message
+        簡短的訊息
+    """
+    message = str(exc).strip()
+    return message.splitlines()[0] if message else type(exc).__name__
 
 
 def _section_error(exc: BaseException) -> SectionError:
@@ -172,6 +204,13 @@ async def _section(name: str, read: Callable[[], Awaitable[T]]) -> Section[T]:
 
     以區塊逾時讀取一個區塊，失敗時轉成失敗的區塊。
 
+    Unreachable Anki and timeouts are logged as warnings (the Anki client has already logged the transport
+    error). An error Anki reports for the request itself is logged as an error, because on the dashboard it
+    almost always means a bad query or an unsupported AnkiConnect version. Anything else gets a traceback.
+
+    Anki 連不上與逾時記成 warning（Anki 客戶端已經記過傳輸層的錯誤）。Anki 對請求本身回報的錯誤記成 error，
+    因為在儀表板上它幾乎都代表查詢語句有錯或 AnkiConnect 版本不支援。其他錯誤記下完整的堆疊。
+
     Args:
         name: the section name, for the log
             區塊名稱，寫 log 用
@@ -183,13 +222,33 @@ async def _section(name: str, read: Callable[[], Awaitable[T]]) -> Section[T]:
         帶資料的區塊；讀取失敗或逾時時帶錯誤
     """
     try:
-        return Section(ok=True, data=await asyncio.wait_for(read(), SECTION_TIMEOUT))
-    except Exception as exc:  # noqa: BLE001 - 一個區塊的任何失敗都不能拖垮整個儀表板
-        if isinstance(exc, (AnkiConnectError, TimeoutError)):
-            logger.warning("儀表板區塊 %s 讀不到: %s", name, exc)
+        return Section.success(await asyncio.wait_for(read(), SECTION_TIMEOUT))
+    except Exception as exc:  # noqa: BLE001 - one section's failure must not take down the dashboard 一個區塊的任何失敗都不能拖垮整個儀表板
+        if isinstance(exc, TimeoutError):
+            logger.warning("儀表板區塊 %s 逾時（超過 %g 秒）", name, SECTION_TIMEOUT)
+        elif isinstance(exc, AnkiActionError):
+            logger.error("儀表板區塊 %s：Anki 拒絕了請求（多半是查詢語句或版本問題）: %s", name, exc)
+        elif isinstance(exc, AnkiConnectError):
+            logger.warning("儀表板區塊 %s 讀不到 Anki: %s", name, exc)
         else:
             logger.exception("儀表板區塊 %s 發生未預期的錯誤", name)
-        return Section(ok=False, error=_section_error(exc))
+        return Section.failure(_section_error(exc))
+
+
+def _due_total(row: dict[str, object]) -> int:
+    """Return the new, learning, and review cards left today in one ``getDeckStats`` row.
+
+    回傳 ``getDeckStats`` 一列今天還剩的新卡、學習中與複習卡合計。
+
+    Args:
+        row: one deck's stats
+            一個牌組的統計
+
+    Returns:
+        the sum of the three counts
+        三項的合計
+    """
+    return int(row["new_count"]) + int(row["learn_count"]) + int(row["review_count"])  # type: ignore[call-overload]
 
 
 # =============================================================================
@@ -202,9 +261,11 @@ async def read_today(anki: AnkiClient) -> TodayStats:
 
     讀取今天到期的數量（已套用每日上限）與今天的複習次數。
 
-    The due counts are those of the top-level decks added up, which is what Anki's deck list shows as the total.
+    Only the top-level decks are added up: a parent deck's counts already include its sub-decks. Only names
+    just read from ``deckNames`` are sent, because ``getDeckStats`` may create a deck for an unknown name.
 
-    到期數量是頂層牌組加總，也就是 Anki 牌組清單顯示的合計。
+    只加總頂層牌組：父牌組的數字已經含子牌組。只送剛從 ``deckNames`` 讀到的名稱，因為 ``getDeckStats``
+    遇到不存在的名稱可能會建立牌組。
 
     Args:
         anki: the AnkiConnect client
@@ -223,7 +284,7 @@ async def read_today(anki: AnkiClient) -> TodayStats:
         {"action": "getDeckStats", "params": {"decks": top}},
         {"action": "getNumCardsReviewedToday"},
     ])
-    rows = list(dict(stats).values()) if top else []  # type: ignore[call-overload]
+    rows = list(dict(stats).values())  # type: ignore[call-overload]
     return TodayStats(
         new=Count(count=sum(int(row["new_count"]) for row in rows), query=TODAY_NEW_QUERY),
         learn=Count(count=sum(int(row["learn_count"]) for row in rows), query=TODAY_LEARN_QUERY),
@@ -271,8 +332,9 @@ async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts
     if others:
         type_rows.append((None, OTHER_TYPES_TITLE, note_types_query(others)))
 
-    # 一次 multi 送出所有計數；結果依這個順序對回去。
-    # One multi with every count; the results are matched back in this order.
+    # One multi with every count, matched back by position: notes, the card counts, the card types, the decks,
+    # and getDeckStats last.
+    # 一次 multi 送出所有計數，依位置對回去：筆記、卡片計數、卡片類型、牌組，getDeckStats 一定在最後。
     card_queries = {
         "cards": ALL_DECKS,
         **{key: _scoped(query) for key, query in STATE_QUERIES.items()},
@@ -281,10 +343,9 @@ async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts
     }
     actions: list[dict[str, object]] = [{"action": "findNotes", "params": {"query": ALL_DECKS}}]
     actions += [{"action": "findCards", "params": {"query": query}} for query in card_queries.values()]
-    actions += [{"action": "findNotes", "params": {"query": query}} for _, _, query in type_rows]
+    actions += [{"action": "findNotes", "params": {"query": _scoped(query)}} for _, _, query in type_rows]
     actions += [{"action": "findCards", "params": {"query": deck_term(name)}} for name in top]
-    if top:
-        actions.append({"action": "getDeckStats", "params": {"decks": top}})
+    actions.append({"action": "getDeckStats", "params": {"decks": top}})
     results = await anki.multi(actions)
 
     notes_total = len(results[0])  # type: ignore[arg-type]
@@ -292,21 +353,22 @@ async def read_counts(anki: AnkiClient, registry: HandlerRegistry) -> CardCounts
     rest = results[1 + len(card_queries):]
     type_counts = rest[: len(type_rows)]
     deck_counts = rest[len(type_rows): len(type_rows) + len(top)]
-    due_by_name: dict[str, int] = {}
-    if top:
-        for row in dict(rest[-1]).values():  # type: ignore[call-overload]
-            due_by_name[str(row["name"])] = (
-                int(row["new_count"]) + int(row["learn_count"]) + int(row["review_count"])
-            )
+    due_by_name = {str(row["name"]): _due_total(row) for row in dict(rest[-1]).values()}  # type: ignore[call-overload]
 
     states = {key: Count(count=card_counts[key], query=query) for key, query in STATE_QUERIES.items()}
+    other = card_counts["cards"] - sum(item.count for item in states.values())
+    if other < 0:
+        # 互斥的前提被打破（Anki 的搜尋語意變了，或計數之間卡片剛好換了狀態）：照樣顯示，但要看得到。
+        # The disjointness assumption broke (Anki's search semantics changed, or cards moved between counts).
+        logger.warning(
+            "儀表板：卡片狀態加總 %d 超過總數 %d，STATE_QUERIES 可能不再互斥",
+            card_counts["cards"] - other,
+            card_counts["cards"],
+        )
     return CardCounts(
         notes=notes_total,
         cards=card_counts["cards"],
-        states=CardStates(
-            **states,
-            other=max(0, card_counts["cards"] - sum(item.count for item in states.values())),
-        ),
+        states=CardStates(**states, other=max(0, other)),
         added_7=Count(count=card_counts["added_7"], query=ADDED_7_QUERY),
         added_30=Count(count=card_counts["added_30"], query=ADDED_30_QUERY),
         by_type=[
@@ -332,12 +394,14 @@ def anki_today(reviewed_today: int, history: dict[date, int], now: datetime) -> 
 
     Anki dates its days by its own day cutoff and the Anki host's time zone, which this backend does not know.
     When there are reviews today, the newest day in the history is today. Otherwise the day is estimated from
-    ``now`` and Anki's default cutoff, moved past the newest day in the history if needed (that day cannot be
-    today, since today has no reviews).
+    ``now`` and Anki's default cutoff, assuming the Anki host uses ``APP_TIMEZONE``, and moved past the newest
+    day in the history if needed (that day cannot be today, since today has no reviews). A wrong estimate
+    shifts the trend's last bar and the streak by one day.
 
     Anki 以自己的換日時間與 Anki 主機的時區決定日期，這個後端不知道這兩者。今天有複習時，歷史中最新的
-    那天就是今天。否則依 ``now`` 與 Anki 預設的換日時間推算，必要時移到歷史中最新那天的後一天
-    （今天沒有複習，所以最新那天不會是今天）。
+    那天就是今天。否則依 ``now`` 與 Anki 預設的換日時間推算（假設 Anki 主機的時區就是 ``APP_TIMEZONE``），
+    必要時移到歷史中最新那天的後一天（今天沒有複習，所以最新那天不會是今天）。推算錯時，趨勢的最後一根
+    與連續天數會差一天。
 
     Args:
         reviewed_today: the number of reviews today, from Anki
@@ -365,9 +429,12 @@ def build_trend(reviewed_today: int, history: dict[date, int], today: date, days
 
     組出到 ``today`` 為止最近 ``days`` 天每天的複習次數。
 
-    Today's count is ``reviewed_today`` rather than the history's entry, because Anki reports it directly.
+    Today's count is ``reviewed_today`` rather than the history's entry, so the trend's last bar always matches
+    "reviewed today" in the today section; the two AnkiConnect actions can disagree around the day cutoff. The
+    streak looks at the whole history, so it can be longer than ``days``.
 
-    今天的數量用 ``reviewed_today``，不用歷史中的那一筆，因為 Anki 直接回報了今天的數字。
+    今天的數量用 ``reviewed_today``，不用歷史中的那一筆，讓趨勢的最後一根一定和「今日」區塊的「今天已複習」
+    相同；兩個 AnkiConnect 動作在換日前後可能不一致。連續天數看整段歷史，所以可能超過 ``days``。
 
     Args:
         reviewed_today: the number of reviews today
@@ -386,10 +453,11 @@ def build_trend(reviewed_today: int, history: dict[date, int], today: date, days
     counts = dict(history)
     counts[today] = reviewed_today
     window = [today - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
-    entries = [ReviewDay(date=day.isoformat(), count=counts.get(day, 0)) for day in window]
+    entries = [ReviewDay(date=day, count=counts.get(day, 0)) for day in window]
     total = sum(entry.count for entry in entries)
 
-    # 今天還沒複習不算中斷，從昨天往回數。Today without reviews yet does not break the streak.
+    # Today without reviews yet does not break the streak: count back from yesterday.
+    # 今天還沒複習不算中斷，從昨天往回數。
     streak = 0
     day = today if counts.get(today, 0) > 0 else today - timedelta(days=1)
     while counts.get(day, 0) > 0:
@@ -399,9 +467,9 @@ def build_trend(reviewed_today: int, history: dict[date, int], today: date, days
 
 
 async def read_reviews(anki: AnkiClient) -> ReviewTrend:
-    """Read the reviews per day of the last 30 days.
+    """Read the reviews per day of the last ``REVIEW_DAYS`` days.
 
-    讀取最近 30 天每天的複習次數。
+    讀取最近 ``REVIEW_DAYS`` 天每天的複習次數。
 
     Args:
         anki: the AnkiConnect client
@@ -431,9 +499,14 @@ async def read_reviews(anki: AnkiClient) -> ReviewTrend:
 
 
 async def _probe_anki(anki: AnkiClient) -> AnkiStatus:
-    """Call AnkiConnect's ``version`` and time the round trip.
+    """Call AnkiConnect's ``version`` and time the round trip; never raises.
 
-    呼叫 AnkiConnect 的 ``version`` 並量往返時間。
+    呼叫 AnkiConnect 的 ``version`` 並量往返時間；不會拋出例外。
+
+    It runs alongside the Anki sections, and AnkiConnect answers one request at a time, so the round trip can
+    include waiting behind them.
+
+    它和 Anki 區塊同時送出，而 AnkiConnect 一次只處理一個請求，所以往返時間可能包含排在它們後面的等待。
 
     Args:
         anki: the AnkiConnect client
@@ -447,16 +520,20 @@ async def _probe_anki(anki: AnkiClient) -> AnkiStatus:
     try:
         version = await asyncio.wait_for(anki.get_version(), PROBE_TIMEOUT)
     except TimeoutError:
+        logger.warning("儀表板：AnkiConnect 的 version 探測逾時（超過 %g 秒）", PROBE_TIMEOUT)
         return AnkiStatus(reachable=False, error=f"逾時（超過 {PROBE_TIMEOUT:g} 秒）")
     except AnkiConnectError as exc:
         return AnkiStatus(reachable=False, error=str(exc))
+    except Exception as exc:  # noqa: BLE001 - the system section must always answer (plan D1) 系統狀態一定要回得來
+        logger.exception("儀表板：AnkiConnect 的 version 探測發生未預期的錯誤")
+        return AnkiStatus(reachable=False, error=f"AnkiConnect 的回應無法解讀（{type(exc).__name__}），詳見後端 log")
     return AnkiStatus(reachable=True, version=version, latency_ms=round((time.perf_counter() - started) * 1000))
 
 
 async def check_database() -> DatabaseStatus:
-    """Run ``SELECT 1`` on the corpus database.
+    """Run ``SELECT 1`` on the corpus database; never raises.
 
-    在語料資料庫執行 ``SELECT 1``。
+    在語料資料庫執行 ``SELECT 1``；不會拋出例外。
 
     Returns:
         whether it answered, and why not
@@ -464,51 +541,63 @@ async def check_database() -> DatabaseStatus:
     """
     from app.infrastructure.database.corpus_database import require_corpus_session_factory
 
+    async def ping() -> None:
+        async with require_corpus_session_factory()() as session:
+            await session.execute(text("SELECT 1"))
+
     try:
-        factory = require_corpus_session_factory()
-
-        async def ping() -> None:
-            async with factory() as session:
-                await session.execute(text("SELECT 1"))
-
         await asyncio.wait_for(ping(), PROBE_TIMEOUT)
     except TimeoutError:
+        logger.warning("儀表板：語料資料庫的 SELECT 1 逾時（超過 %g 秒）", PROBE_TIMEOUT)
         return DatabaseStatus(reachable=False, error=f"逾時（超過 {PROBE_TIMEOUT:g} 秒）")
-    except Exception as exc:  # noqa: BLE001 - 驅動的錯誤種類很多，全部當成連不上
+    except (SQLAlchemyError, OSError) as exc:
+        # 連不上或沒設定（ConnectionError 是 OSError）：預期內的狀況。Unreachable or not configured: expected.
         logger.warning("儀表板：語料資料庫連不上: %s", exc)
-        return DatabaseStatus(reachable=False, error=str(exc) or type(exc).__name__)
+        return DatabaseStatus(reachable=False, error=_first_line(exc))
+    except Exception as exc:  # noqa: BLE001 - the system section must always answer 系統狀態一定要回得來
+        logger.exception("儀表板：檢查語料資料庫時發生未預期的錯誤")
+        return DatabaseStatus(reachable=False, error=f"檢查時發生未預期的錯誤（{type(exc).__name__}），詳見後端 log")
     return DatabaseStatus(reachable=True)
 
 
-async def read_global_models() -> tuple[list[ModelStatus], bool]:
-    """Read the models in effect for the text and voice globals.
+async def read_global_models() -> tuple[list[ModelStatus], bool, str | None]:
+    """Read the models in effect for the text and voice globals; never raises.
 
-    讀取文字與語音全域目前生效的模型。
+    讀取文字與語音全域目前生效的模型；不會拋出例外。
+
+    ``list_routes`` itself handles an unreadable database (it returns the ``.env`` defaults), so only a timeout
+    or a bug ends up in the error.
+
+    ``list_routes`` 自己會處理資料庫讀不到的情況（回傳 ``.env`` 預設），所以只有逾時或程式錯誤會成為錯誤訊息。
 
     Returns:
-        ``(models, whether the stored settings were read)``; ``([], False)`` when they could not be listed
-        ``(模型, 是否讀到存的設定)``；列不出來時為 ``([], False)``
+        ``(models, whether the stored settings were read, why nothing could be listed)``; the error is ``None``
+        whenever the models were listed
+        ``(模型, 是否讀到存的設定, 列不出來的原因)``；列得出來時錯誤為 ``None``
     """
     from app.services import capability_route_service
 
     try:
         key_views, read_ok = await asyncio.wait_for(capability_route_service.list_routes(), PROBE_TIMEOUT)
-    except Exception as exc:  # noqa: BLE001 - 讀不到模型只少一行，不影響其他狀態
-        logger.warning("儀表板：讀不到全域模型設定: %s", exc)
-        return [], False
+    except TimeoutError:
+        logger.warning("儀表板：讀取全域模型設定逾時（超過 %g 秒）", PROBE_TIMEOUT)
+        return [], False, f"讀取模型設定逾時（超過 {PROBE_TIMEOUT:g} 秒）"
+    except Exception as exc:  # noqa: BLE001 - one missing row must not hide the other statuses 少一列不能影響其他狀態
+        logger.exception("儀表板：讀取全域模型設定時發生未預期的錯誤")
+        return [], False, f"讀取模型設定失敗（{type(exc).__name__}），詳見後端 log"
     models = [
         ModelStatus(route_key=view.route_key, capability=view.capability, label=view.label, problem=view.problem)
         for key_view in key_views
         if key_view.route_key in (GLOBAL_ROUTE_KEY, VOICE_GLOBAL_ROUTE_KEY)
         for view in key_view.views
     ]
-    return models, read_ok
+    return models, read_ok, None
 
 
 async def read_system(anki: AnkiClient) -> SystemStatus:
-    """Read the state of the backend and its services; every probe reports its own failure.
+    """Read the state of the backend and its services; every probe reports its own failure, so this never raises.
 
-    讀取後端與各服務的狀態；每一項檢查自己回報失敗。
+    讀取後端與各服務的狀態；每一項檢查自己回報失敗，所以這裡不會拋出例外。
 
     Args:
         anki: the AnkiConnect client
@@ -518,7 +607,7 @@ async def read_system(anki: AnkiClient) -> SystemStatus:
         the system status
         系統狀態
     """
-    anki_status, database, (models, models_db_ok) = await asyncio.gather(
+    anki_status, database, (models, models_db_ok, models_error) = await asyncio.gather(
         _probe_anki(anki), check_database(), read_global_models()
     )
     record = anki.last_sync
@@ -533,6 +622,7 @@ async def read_system(anki: AnkiClient) -> SystemStatus:
         database=database,
         models=models,
         models_db_ok=models_db_ok,
+        models_error=models_error,
     )
 
 
@@ -541,10 +631,15 @@ async def read_system(anki: AnkiClient) -> SystemStatus:
 # =============================================================================
 
 
-def _draft(session: CreateSession, registry: HandlerRegistry) -> PendingDraft | None:
-    """Return the current card-creation draft with its display name.
+def read_draft(session: CreateSession, registry: HandlerRegistry) -> tuple[PendingDraft | None, str | None]:
+    """Return the current card-creation draft with its display name; never raises.
 
-    回傳目前的建卡草稿與它的顯示名稱。
+    回傳目前的建卡草稿與它的顯示名稱；不會拋出例外。
+
+    The draft lives in memory, so this is cheap and is read again even when the rest of the dashboard comes
+    from the cache.
+
+    草稿在記憶體裡，讀起來不花成本，所以儀表板其他部分來自快取時也會重新讀。
 
     Args:
         session: the site-wide create session
@@ -553,30 +648,31 @@ def _draft(session: CreateSession, registry: HandlerRegistry) -> PendingDraft | 
             handler 註冊表，用來取 creator 的標題
 
     Returns:
-        the draft, or ``None`` when there is none
-        草稿；沒有時為 ``None``
+        ``(the draft or None when there is none, why it could not be read)``
+        ``(草稿；沒有時為 None, 讀不到的原因)``
     """
     from app.services.task_handlers.registry import CreatorNotFoundError
 
-    snapshot = session.snapshot()
-    if snapshot is None:
-        return None
-    name = str(snapshot["handler"])
     try:
-        title = registry.get_creator(name).title
-    except CreatorNotFoundError:
-        title = name
-    return PendingDraft(handler=name, title=title, status=str(snapshot["status"]))
+        snapshot = session.snapshot()
+        if snapshot is None:
+            return None, None
+        name = str(snapshot["handler"])
+        try:
+            title = registry.get_creator(name).title
+        except CreatorNotFoundError:
+            logger.warning("儀表板：建卡草稿的 creator %s 已不在註冊表，標題改用名稱", name)
+            title = name
+        return PendingDraft(handler=name, title=title, status=snapshot["status"]), None  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 - the pending section must always answer 待處理一定要回得來
+        logger.exception("儀表板：讀取建卡草稿時發生未預期的錯誤")
+        return None, "讀取建卡草稿時發生未預期的錯誤，詳見後端 log"
 
 
 async def read_pending(anki: AnkiClient, session: CreateSession, registry: HandlerRegistry) -> PendingItems:
-    """Read what is waiting for the user: the creation draft and leech cards.
+    """Read what is waiting for the user: the creation draft and leech cards; never raises.
 
-    讀取等著使用者處理的事：建卡草稿與頑固卡。
-
-    The draft lives in memory and is always readable; the leech count needs Anki and is ``None`` when it fails.
-
-    草稿在記憶體裡，一定讀得到；頑固卡數量要讀 Anki，失敗時為 ``None``。
+    讀取等著使用者處理的事：建卡草稿與頑固卡；不會拋出例外。
 
     Args:
         anki: the AnkiConnect client
@@ -587,15 +683,15 @@ async def read_pending(anki: AnkiClient, session: CreateSession, registry: Handl
             handler 註冊表
 
     Returns:
-        the pending items
-        待處理的事
+        the pending items; the leech count is a section of its own because it needs Anki
+        待處理的事；頑固卡數量要讀 Anki，所以自己是一個區塊
     """
-    leeches = await _section("pending.leeches", lambda: anki.find_cards(_scoped(LEECH_QUERY)))
-    return PendingItems(
-        draft=_draft(session, registry),
-        leeches=Count(count=len(leeches.data), query=LEECH_QUERY) if leeches.ok and leeches.data is not None else None,
-        leeches_error=leeches.error.message if leeches.error else None,
-    )
+
+    async def leeches() -> Count:
+        return Count(count=len(await anki.find_cards(_scoped(LEECH_QUERY))), query=LEECH_QUERY)
+
+    draft, draft_error = read_draft(session, registry)
+    return PendingItems(draft=draft, draft_error=draft_error, leeches=await _section("pending.leeches", leeches))
 
 
 # =============================================================================
@@ -637,20 +733,26 @@ async def build_dashboard(anki: AnkiClient, registry: HandlerRegistry, session: 
     )
 
 
-def _all_anki_sections_ok(response: DashboardResponse) -> bool:
-    """Return whether every section that reads Anki succeeded.
+def with_current_draft(response: DashboardResponse, session: CreateSession, registry: HandlerRegistry) -> DashboardResponse:
+    """Return ``response`` with the draft read again, since its status changes faster than the cache expires.
 
-    回傳讀 Anki 的區塊是否全部成功。
+    回傳重新讀過草稿的 ``response``：草稿狀態變得比快取過期還快。
 
     Args:
-        response: the dashboard
-            儀表板
+        response: the dashboard, possibly from the cache
+            儀表板，可能來自快取
+        session: the site-wide create session
+            全站共用的建卡工作階段
+        registry: the handler registry
+            handler 註冊表
 
     Returns:
-        ``True`` if the response may be cached
-        回應可以快取時為 ``True``
+        a copy with the current draft; ``response`` itself is not changed
+        換上目前草稿的副本；``response`` 本身不變
     """
-    return response.today.ok and response.counts.ok and response.reviews.ok and response.pending.leeches is not None
+    draft, draft_error = read_draft(session, registry)
+    pending = response.pending.model_copy(update={"draft": draft, "draft_error": draft_error})
+    return response.model_copy(update={"pending": pending})
 
 
 class DashboardCache:
@@ -658,10 +760,14 @@ class DashboardCache:
 
     整份儀表板的短效快取，這個 process 內的所有請求共用。
 
-    Concurrent requests while the cache is being filled wait for that one computation instead of querying Anki
-    again. A response in which some Anki section failed is returned but not kept.
+    One computation runs at a time. Requests that arrive meanwhile wait for it and share its result when that
+    result was kept; when it was not (something failed, see ``DashboardResponse.cacheable``), each waiting
+    request computes again in turn. A result that is not kept also drops the previous one, so a refresh that
+    finds a failure is not followed by older, healthier data.
 
-    快取重算期間同時進來的請求，會等那一次的結果，不會再查一次 Anki。有 Anki 區塊失敗的回應照常回傳，但不留下。
+    同一時間只有一次計算。期間進來的請求會等它，結果被留下時就共用；沒被留下時（有東西失敗，見
+    ``DashboardResponse.cacheable``），等待中的請求會依序各自重算。沒被留下的結果也會丟掉先前的快取，
+    重新整理發現失敗之後，不會再拿到較舊、看起來正常的資料。
     """
 
     def __init__(self, ttl: float = CACHE_TTL) -> None:
@@ -678,14 +784,9 @@ class DashboardCache:
         self._value: DashboardResponse | None = None
         self._stored_at = 0.0
 
-    def clear(self) -> None:
-        """Forget the cached response.
-
-        丟掉快取的回應。
-        """
-        self._value = None
-
-    async def get(self, build: Callable[[], Awaitable[DashboardResponse]], *, refresh: bool = False) -> DashboardResponse:
+    async def get(
+        self, build: Callable[[], Awaitable[DashboardResponse]], *, refresh: bool = False
+    ) -> DashboardResponse:
         """Return the cached dashboard, or build and cache a new one.
 
         回傳快取的儀表板，或重新組一份並快取。
@@ -705,7 +806,7 @@ class DashboardCache:
             if fresh and not refresh:
                 return self._value  # type: ignore[return-value]
             response = await build()
-            if _all_anki_sections_ok(response):
+            if response.cacheable():
                 self._value, self._stored_at = response, time.monotonic()
             else:
                 self._value = None
