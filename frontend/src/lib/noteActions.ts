@@ -12,7 +12,7 @@
 
 import type { CardToggleState, GenericNoteDetail, HandlerInfo, JsonFieldSpec, JsonFieldState, PersonInsight } from '../types/api'
 
-/** 會帶出「劃掉」的清單：每一筆有失效日。Lists whose items can be struck out. */
+/** 清單的 item schema 有這個鍵（失效日）時，選單才有劃掉／離職。The item key that makes a list strikable. */
 const ENDED_KEY = 'ended'
 
 /**
@@ -25,7 +25,12 @@ const ENDED_KEY = 'ended'
  */
 export function actionChoices(handler: HandlerInfo | undefined, action: string, param: string): string[] {
   const schema = handler?.action_schemas?.[action] as { properties?: Record<string, { enum?: unknown[] }> } | undefined
-  const values = schema?.properties?.[param]?.enum
+  const property = schema?.properties?.[param]
+  const values = property?.enum
+  if (property && !Array.isArray(values)) {
+    // 動作與參數都在，卻讀不到可選值：後端 schema 的形狀變了（例如變成 anyOf），用到它的按鈕會整塊消失
+    console.error(`[noteActions] ${handler?.name}.${action} 的 ${param} 沒有 enum`, property)
+  }
   return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : []
 }
 
@@ -45,10 +50,12 @@ export function canRunAction(handler: HandlerInfo | undefined, action: string): 
 // ============================================================================
 
 /**
- * 編輯視窗要定位到的地方：哪一欄，以及（清單時）哪一筆或要不要新增一筆。
+ * 編輯視窗要定位到的地方：哪一張筆記的哪一欄，以及（清單時）哪一筆或要不要新增一筆。
  * Where the fields dialog should take the user.
  */
 export interface NoteFocus {
+  /** 這個定位屬於哪一張筆記；編輯視窗顯示的不是它時不定位。The note the focus belongs to. */
+  noteId: number
   /** 欄位名稱。The field. */
   field: string
   /** 卡面上的序號（可能過時）。The index on the card face. */
@@ -191,7 +198,7 @@ export function personItemMenu(
 // 口說卡：加音檔與刪一筆（F5、F6）
 // ============================================================================
 
-/** 口說卡 JSON 欄位的中文名稱（和後端 `speaking_actions.FIELD_TITLES` 相同）。Field titles. */
+/** 口說卡 JSON 欄位的中文名稱（和後端 `speaking_actions.FIELD_TITLES` 相同，改時一起改）。Field titles. */
 const FIELD_TITLES: Record<string, string> = { References: '參考範本', Recordings: '歷史錄音', Prompt_Audios: '正面語音' }
 
 /** 三語卡的語言碼與顯示名。The trilingual languages. */
@@ -212,7 +219,10 @@ export function speakingFieldTitle(field: string): string {
   return FIELD_TITLES[field] ?? field
 }
 
-/** 一筆的文字：內容，沒有就日期，再沒有就整筆（和後端 `entry_preview` 相同）。An entry's text. */
+/**
+ * 一筆的文字：內容，沒有就日期，再沒有就整筆。和後端 `entry_preview` 大致相同，只是 `content` 為 null 時這裡改用日期、
+ * 整筆用 JSON 表示（只影響顯示）。An entry's text.
+ */
 export function entryPreview(item: unknown): string {
   if (item && typeof item === 'object' && !Array.isArray(item)) {
     const record = item as Record<string, unknown>
@@ -232,6 +242,24 @@ export interface AudioTarget {
 }
 
 /**
+ * 加音檔位置的鍵：`{欄位}:{位置}`。The key of an audio target.
+ * @param field - 欄位。The field.
+ * @param index - 位置（數字、`last` 或語言碼）。The slot.
+ * @returns 鍵。The key.
+ */
+export const audioTargetKey = (field: string, index: string | number) => `${field}:${index}`
+
+/**
+ * `add_audio` 的參數。The parameters of `add_audio`.
+ * @param target - 位置。The target.
+ * @param clip - 上傳好的音檔、說話者、頭像檔名（不用頭像時為空字串）。The clip.
+ * @returns 參數。The parameters.
+ */
+export function addAudioParams(target: AudioTarget, clip: { audio: string; speaker: string; avatar: string }): Record<string, unknown> {
+  return { field_name: target.field_name, index: target.index, audio: clip.audio, speaker: clip.speaker.trim(), avatar: clip.avatar }
+}
+
+/**
  * 這張口說卡能加音檔的位置：正面語音（三語卡每個語言一條，會覆蓋）與每一筆參考範本。
  * Where audio can be added on a speaking card.
  * @param handler - handler 資訊（`add_audio` 的欄位從 `action_schemas` 讀）。The handler.
@@ -245,16 +273,16 @@ export function audioTargets(handler: HandlerInfo | undefined, note: GenericNote
     if (field === 'Prompt_Audios') {
       if (handler.name === TRILINGUAL_HANDLER) {
         for (const [code, name] of Object.entries(LANGS)) {
-          targets.push({ key: `${field}:${code}`, label: `正面語音（${name}，會換掉原本的）`, field_name: field, index: code })
+          targets.push({ key: audioTargetKey(field, code), label: `正面語音（${name}，會換掉原本的）`, field_name: field, index: code })
         }
       } else {
-        targets.push({ key: `${field}:last`, label: '正面語音（加在最後）', field_name: field, index: 'last' })
+        targets.push({ key: audioTargetKey(field, 'last'), label: '正面語音（加在最後）', field_name: field, index: 'last' })
       }
     } else if (field.startsWith('References')) {
       const items = note.json_fields?.[field]?.items ?? []
       items.forEach((item, i) => {
         targets.push({
-          key: `${field}:${i}`,
+          key: audioTargetKey(field, i),
           label: `${speakingFieldTitle(field)} ${i + 1}：${entryPreview(item).slice(0, 40)}`,
           field_name: field,
           index: String(i),
@@ -265,12 +293,39 @@ export function audioTargets(handler: HandlerInfo | undefined, note: GenericNote
   return targets
 }
 
-/** 能刪的一筆。An entry that can be deleted. */
+/** 清單的一筆（刪除用）。An entry of a deletable list. */
 export interface DeletableEntry {
   index: number
   label: string
-  /** 刪除時送回的那一筆（序號位移時後端不刪）。The entry as seen. */
+  /**
+   * 刪除時送回的那一筆（序號位移時後端不刪；網頁刪除一定要帶）。不是物件的舊資料為 null：網頁不能刪，要在 Anki 修正。
+   * The entry as seen; null when it is not an object, which the web cannot delete.
+   */
   expected: Record<string, unknown> | null
+}
+
+/** 不是物件的一筆不能在網頁刪的原因。Why a non-object entry cannot be deleted here. */
+export const NOT_DELETABLE = '這一筆的格式不是物件，網頁不能刪，請在 Anki 修正這個欄位。'
+
+/**
+ * `delete_entry` 的參數：帶上看到的那一筆，別處改過、序號位移時後端不刪。
+ * The parameters of `delete_entry`, with the entry as seen.
+ * @param field - 欄位。The field.
+ * @param index - 序號。The index.
+ * @param expected - 看到的那一筆。The entry as seen.
+ * @returns 參數。The parameters.
+ */
+export function deleteEntryParams(field: string, index: number, expected: Record<string, unknown>): Record<string, unknown> {
+  return { field_name: field, index, expected }
+}
+
+/**
+ * `set_toggle` 的參數：把卡面開關切到另一邊。The parameters of `set_toggle`, flipping the switch.
+ * @param toggle - 開關目前的狀態。The switch.
+ * @returns 參數。The parameters.
+ */
+export function toggleParams(toggle: CardToggleState): Record<string, unknown> {
+  return { name: toggle.name, field: toggle.field, on: !toggle.on }
 }
 
 /** 一欄能刪的清單。A list whose entries can be deleted. */
@@ -287,7 +342,7 @@ export interface EntryGroup {
  * The lists of a speaking card whose entries can be deleted.
  * @param handler - handler 資訊。The handler.
  * @param note - 筆記。The note.
- * @returns 每一欄的清單（沒有內容的欄位不列）。The lists.
+ * @returns 每一欄的清單；空清單也列（`entries` 為空），這張筆記沒有的欄位不列。The lists, empty ones included.
  */
 export function deletableEntries(handler: HandlerInfo | undefined, note: GenericNoteDetail | null | undefined): EntryGroup[] {
   if (!handler || !note) return []

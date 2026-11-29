@@ -32,10 +32,13 @@ from app.services.task_handlers.shared.trilingual_lang import LANG_DISPLAY, lang
 if TYPE_CHECKING:
     from app.services.card_service import CardService
 
-#: The Chinese names of the speaking cards' JSON fields (a trilingual field adds its language). TG's replies use the
-#: same names (``bot/utils/texts._FIELD_LABELS``, which also escapes them for Telegram); keep the two in step.
-#: 口說卡 JSON 欄位的中文名稱（三語卡的欄位另外接上語言）。TG 的回覆用同樣的名稱（``bot/utils/texts._FIELD_LABELS``，
-#: 另外為 Telegram 轉義），兩份要一致。
+#: The Chinese names of the speaking cards' JSON fields (a trilingual field adds its language). TG's replies
+#: (``bot/utils/texts._FIELD_LABELS``, which also escapes them for Telegram) and the web
+#: (``frontend/src/lib/noteActions.ts`` ``FIELD_TITLES``, with ``LANGS`` for ``LANG_DISPLAY``) use the same names;
+#: keep the three in step.
+#: 口說卡 JSON 欄位的中文名稱（三語卡的欄位另外接上語言）。TG 的回覆（``bot/utils/texts._FIELD_LABELS``，另外為
+#: Telegram 轉義）與網頁（``frontend/src/lib/noteActions.ts`` 的 ``FIELD_TITLES``，``LANGS`` 對應 ``LANG_DISPLAY``）
+#: 用同樣的名稱，三份要一致。
 FIELD_TITLES = {"References": "參考範本", "Recordings": "歷史錄音", "Prompt_Audios": "正面語音"}
 
 #: An optional avatar: a media file name (the same rule as ``MediaFileName``), or blank for none.

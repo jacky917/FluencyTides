@@ -1,0 +1,37 @@
+{
+  "_comment": "網頁送出的具名動作參數（card_face_deep_links 計畫書 D7 的做法）。前端 src/lib/actionContract.test.ts 檢查各個產生參數的函式產生的正好是這些（多一個、少一個都會失敗）；後端 tests/test_web_action_contract.py 用各 handler 的 ACTION_PARAMS（extra=forbid）驗證每一筆，並檢查 WEB_REQUIRED_PARAMS 有帶、動作開放給網頁。改參數時兩邊的測試一起改這份。",
+  "requests": {
+    "menu.hide": { "handler": "person_profile", "action": "set_hidden", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "hidden": true } },
+    "menu.show": { "handler": "person_profile", "action": "set_hidden", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "hidden": false } },
+    "menu.end": { "handler": "person_profile", "action": "set_history_status", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "ended": true } },
+    "menu.restore": { "handler": "person_profile", "action": "set_history_status", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "ended": false } },
+    "menu.remove": { "handler": "person_profile", "action": "remove_item", "params": { "field": "Company", "index": 2, "fingerprint": "fp" } },
+    "menu.followup_done": { "handler": "person_profile", "action": "set_followup_status", "params": { "index": 2, "fingerprint": "fp", "status": "done" } },
+    "menu.followup_open": { "handler": "person_profile", "action": "set_followup_status", "params": { "index": 2, "fingerprint": "fp", "status": "open" } },
+    "menu.goal_done": { "handler": "person_profile", "action": "set_goal_status", "params": { "index": 2, "fingerprint": "fp", "status": "done" } },
+    "menu.goal_dropped": { "handler": "person_profile", "action": "set_goal_status", "params": { "index": 2, "fingerprint": "fp", "status": "dropped" } },
+    "menu.goal_open": { "handler": "person_profile", "action": "set_goal_status", "params": { "index": 2, "fingerprint": "fp", "status": "open" } },
+    "link.pdel": { "handler": "person_profile", "action": "remove_item", "params": { "field": "Followups_JSON", "index": 0, "fingerprint": "fp0" } },
+    "link.pdone": { "handler": "person_profile", "action": "set_followup_status", "params": { "index": 0, "fingerprint": "fp0", "status": "done" } },
+    "link.pend": { "handler": "person_profile", "action": "set_history_status", "params": { "field": "Company", "index": 0, "fingerprint": "fp0", "ended": true } },
+    "link.pmask_on": { "handler": "person_profile", "action": "set_toggle", "params": { "name": "text_unmasked", "field": null, "on": false } },
+    "link.pmask_off": { "handler": "person_profile", "action": "set_toggle", "params": { "name": "text_unmasked", "field": null, "on": true } },
+    "link.del": {
+      "handler": "speaking_coach", "action": "delete_entry",
+      "params": { "field_name": "Recordings", "index": 1, "expected": { "date": "2026-11-02", "score": 91, "transcript": "Hi", "comment": "", "audio": "" } }
+    },
+    "toggle.hidden": { "handler": "person_profile", "action": "set_toggle", "params": { "name": "hidden", "field": "Photo", "on": true } },
+    "lists.delete_entry": {
+      "handler": "speaking_coach", "action": "delete_entry",
+      "params": { "field_name": "References", "index": 0, "expected": { "content": "Nice to meet you.", "audios": [] } }
+    },
+    "audio.coach_reference": {
+      "handler": "speaking_coach", "action": "add_audio",
+      "params": { "field_name": "References", "index": "0", "audio": "clip.mp3", "speaker": "Ann", "avatar": "" }
+    },
+    "audio.trilingual_prompt": {
+      "handler": "speaking_trilingual", "action": "add_audio",
+      "params": { "field_name": "Prompt_Audios", "index": "JA", "audio": "clip.mp3", "speaker": "", "avatar": "avatar_ann.png" }
+    }
+  }
+}

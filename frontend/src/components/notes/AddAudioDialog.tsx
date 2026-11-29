@@ -6,7 +6,7 @@ import { useNoteAction } from '../../hooks/useNoteAction'
 import { retryTransient } from '../../lib/apiError'
 import { FIELD_FOCUS } from '../../lib/interactionStyles'
 import { mediaFieldState } from '../../lib/mediaUpload'
-import type { AudioTarget } from '../../lib/noteActions'
+import { addAudioParams, type AudioTarget } from '../../lib/noteActions'
 import { cn } from '../../lib/utils'
 import type { AvatarInfo } from '../../types/api'
 import { MediaField } from '../shared/MediaField'
@@ -67,13 +67,7 @@ export function AddAudioDialog({ handlerName, noteId, targets, initialTarget, on
       handlerName,
       noteId,
       action: 'add_audio',
-      params: {
-        field_name: target.field_name,
-        index: target.index,
-        audio,
-        speaker: speaker.trim(),
-        avatar: avatar.kind === 'none' ? '' : avatar.filename,
-      },
+      params: addAudioParams(target, { audio, speaker, avatar: avatar.kind === 'none' ? '' : avatar.filename }),
       label: '加音檔',
       success: '已加上音檔',
     })

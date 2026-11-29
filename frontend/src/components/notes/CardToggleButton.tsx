@@ -1,5 +1,6 @@
 import { Eye, EyeOff, Loader2 } from 'lucide-react'
 import { useNoteAction } from '../../hooks/useNoteAction'
+import { toggleParams } from '../../lib/noteActions'
 import type { CardToggleState } from '../../types/api'
 import { Button } from '../ui/button'
 
@@ -15,7 +16,8 @@ interface CardToggleButtonProps {
 }
 
 /**
- * 一個卡面開關（F4、F7）：按鈕寫著按了會做什麼，按了以 `set_toggle` 切換；標籤由後端處理，網頁不知道標籤名稱。
+ * 一個卡面開關（F4、F7）：按鈕寫著按了會做什麼，按了以 `set_toggle` 切換。開關存在 Anki 標籤（tag）裡，
+ * 由後端處理，網頁不知道標籤名稱。
  * A card-face switch, flipped with `set_toggle`; the button names what pressing it does.
  * @returns 按鈕 JSX。Button JSX.
  */
@@ -36,7 +38,7 @@ export function CardToggleButton({ handlerName, noteId, toggle, actions, disable
           handlerName,
           noteId,
           action: 'set_toggle',
-          params: { name: toggle.name, field: toggle.field, on: !toggle.on },
+          params: toggleParams(toggle),
           label,
           success: `已${label}`,
         })

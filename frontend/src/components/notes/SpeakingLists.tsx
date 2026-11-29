@@ -1,7 +1,16 @@
 import { useState } from 'react'
 import { Loader2, Plus, Trash2 } from 'lucide-react'
 import { useNoteAction } from '../../hooks/useNoteAction'
-import { audioTargets, deletableEntries, speakingSectionId, type DeletableEntry, type EntryGroup } from '../../lib/noteActions'
+import {
+  NOT_DELETABLE,
+  audioTargetKey,
+  audioTargets,
+  deletableEntries,
+  deleteEntryParams,
+  speakingSectionId,
+  type DeletableEntry,
+  type EntryGroup,
+} from '../../lib/noteActions'
 import type { GenericNoteDetail, HandlerInfo } from '../../types/api'
 import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { Button } from '../ui/button'
@@ -14,8 +23,9 @@ interface SpeakingListsProps {
 }
 
 /**
- * 口說卡的清單（錄音、參考範本、正面語音）：每一筆可以刪除（F6，先確認），也可以加音檔（F5）。
- * 刪除時帶上看到的那一筆，別處改過、序號位移時後端不刪。
+ * 口說卡的清單（錄音、參考範本、正面語音）：每一筆可以刪除（F6，先確認）；參考範本的每一筆旁邊可以加音檔，
+ * 上方的「加音檔」可以選任何位置（含正面語音，F5）。刪除時帶上看到的那一筆，別處改過、序號位移時後端不刪；
+ * 不是物件的舊資料不能在網頁刪。
  * The speaking card's lists: delete an entry, or add an audio clip.
  * @returns 區塊 JSX；這種卡片沒有這些動作時為 null。Section JSX, or null.
  */
@@ -26,16 +36,16 @@ export function SpeakingLists({ handler, note }: SpeakingListsProps) {
   const emptyTitles = allGroups.filter((group) => !groups.includes(group)).map((group) => group.title)
   const targets = audioTargets(handler, note)
   const [adding, setAdding] = useState<string | null>(null)
-  const [confirming, setConfirming] = useState<{ group: EntryGroup; entry: DeletableEntry } | null>(null)
+  const [confirming, setConfirming] = useState<{ group: EntryGroup; entry: DeletableEntry & { expected: Record<string, unknown> } } | null>(null)
   const run = useNoteAction()
   if (allGroups.length === 0 && targets.length === 0) return null
 
-  const remove = (group: EntryGroup, entry: DeletableEntry) =>
+  const remove = (group: EntryGroup, entry: DeletableEntry & { expected: Record<string, unknown> }) =>
     run.mutate({
       handlerName: handler.name,
       noteId: note.note_id,
       action: 'delete_entry',
-      params: { field_name: group.field, index: entry.index, expected: entry.expected },
+      params: deleteEntryParams(group.field, entry.index, entry.expected),
       label: '刪除',
       success: `已刪除${group.title}的一筆`,
     })
@@ -62,21 +72,29 @@ export function SpeakingLists({ handler, note }: SpeakingListsProps) {
           </div>
           {group.error !== null && <p role="alert" className="text-sm text-destructive">資料格式壞了：{group.error}</p>}
           <ol className="space-y-1">
-            {group.entries.map((entry) => (
+            {group.entries.map((entry) => {
+              const { expected } = entry
+              return (
               <li key={entry.index} className="flex items-center gap-2 rounded-md border bg-muted/20 px-2 py-1 text-sm">
                 <span className="min-w-0 flex-1 truncate" title={entry.label}>{entry.index + 1}. {entry.label}</span>
-                {targets.some((target) => target.key === `${group.field}:${entry.index}`) && (
+                {targets.some((target) => target.key === audioTargetKey(group.field, entry.index)) && (
                   <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={run.isPending}
-                    onClick={() => setAdding(`${group.field}:${entry.index}`)}>
+                    onClick={() => setAdding(audioTargetKey(group.field, entry.index))}>
                     加音檔
                   </Button>
                 )}
-                <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" disabled={run.isPending}
-                  aria-label={`刪除${group.title}第 ${entry.index + 1} 筆`} onClick={() => setConfirming({ group, entry })}>
-                  {run.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                </Button>
+                {expected === null ? (
+                  <span className="text-xs text-muted-foreground" title={NOT_DELETABLE}>網頁不能刪</span>
+                ) : (
+                  <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" disabled={run.isPending}
+                    aria-label={`刪除${group.title}第 ${entry.index + 1} 筆`}
+                    onClick={() => setConfirming({ group, entry: { ...entry, expected } })}>
+                    {run.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  </Button>
+                )}
               </li>
-            ))}
+              )
+            })}
           </ol>
         </section>
       ))}

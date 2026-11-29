@@ -1326,11 +1326,14 @@ def json_field_state(raw: str) -> dict[str, object]:
 
     Each item also has its fingerprint (``item_fingerprint``, the same as the person card template's), so the web page
     can find the item a card link points at without a third copy of the algorithm (card_face_deep_links plan D5).
-    Only person cards declare editable JSON fields today; the fingerprint keys are theirs. Fingerprints can repeat,
-    so they are used together with the index (``resolve_index``).
+    Every JSON field gets fingerprints, but the keys hashed are the person card's: on other cards (speaking cards'
+    recordings, references) they do not tell items apart and must not be used to find one; deleting there sends the
+    entry itself (``expected``). Fingerprints can repeat, so they are used together with the index
+    (``resolve_index``).
 
     每一筆另附指紋（``item_fingerprint``，和人脈卡模板的相同），網頁找卡面連結指的那一筆時不必再寫第三份演算法
-    （card_face_deep_links 計畫書 D5）。目前只有人脈卡宣告可編輯的 JSON 欄位，指紋的鍵也是人脈卡的。指紋可能重複，
+    （card_face_deep_links 計畫書 D5）。所有 JSON 欄位都附指紋，但算的是人脈卡的鍵：其他卡片（口說卡的錄音、
+    參考範本）的指紋分不出哪一筆，不能拿來找同一筆；那邊刪除時送回整筆（``expected``）。指紋可能重複，
     要和序號一起用（``resolve_index``）。
 
     Args:
@@ -1382,11 +1385,13 @@ def web_action_schemas(handler: BaseHandler) -> dict[str, object]:
     回傳網頁能呼叫的每個具名動作的 JSON Schema（``GET /handlers`` 用）。
 
     The ``action`` key is left out (it is in the URL), and so are the actions only internal callers may use
-    (``INTERNAL_ACTIONS``). The web reads choices such as which fields ``delete_entry`` accepts from here instead of
-    keeping its own copy.
+    (``INTERNAL_ACTIONS``); ``WEB_REQUIRED_PARAMS`` are added to ``required`` (so the web sees ``delete_entry``'s
+    ``expected`` as required). The web reads choices such as which fields ``delete_entry`` accepts from here instead
+    of keeping its own copy.
 
-    不含 ``action`` 鍵（在網址上），也不含只給內部呼叫端的動作（``INTERNAL_ACTIONS``）。網頁從這裡讀
-    ``delete_entry`` 能刪哪些欄位之類的選項，不必自己再寫一份。
+    不含 ``action`` 鍵（在網址上），也不含只給內部呼叫端的動作（``INTERNAL_ACTIONS``）；``WEB_REQUIRED_PARAMS``
+    會加進 ``required``（網頁因此看到 ``delete_entry`` 的 ``expected`` 是必填）。網頁從這裡讀 ``delete_entry``
+    能刪哪些欄位之類的選項，不必自己再寫一份。
 
     Args:
         handler: the handler

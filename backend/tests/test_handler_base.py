@@ -374,10 +374,12 @@ class TestRegistryChecks:
                 },
                 "Nope_Field",
             ),
+            ({"CARD_SECTIONS": {"work": ()}}, "CARD_SECTIONS 的區塊"),
+            ({"CARD_SECTIONS": {"work": ("Nope_Field",)}}, "CARD_SECTIONS 的欄位 'Nope_Field'"),
         ],
         ids=["missing-model", "model-without-action", "not-a-model", "unknown-media", "unknown-media-kind",
              "toggle-model", "shared-tag", "unknown-internal", "unknown-web-required", "toggles-without-action", "action-without-toggles", "duplicate-toggle",
-             "unknown-toggle-field"],
+             "unknown-toggle-field", "empty-section", "unknown-section-field"],
     )
     def test_action_declarations_are_checked(self, attrs, problem):
         """每個動作都要有參數模型、媒體參數要在模型裡、卡面開關與 set_toggle 一起宣告（card_face_deep_links D3、D4）。"""

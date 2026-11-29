@@ -159,7 +159,8 @@ export interface JsonFieldState {
   items: unknown[];
   /**
    * 每一筆的指紋（和 `items` 一一對應，算法和人脈卡的卡面模板相同）；可能重複，要和序號一起用。
-   * Each item's fingerprint, as the card template computes it.
+   * 所有 JSON 欄位都有，但算的是人脈卡的鍵：其他卡片（口說卡）的指紋分不出哪一筆，不能拿來找同一筆。
+   * Each item's fingerprint, as the person card template computes it; meaningless on other cards.
    */
   fingerprints: string[];
   /** 欄位原始字串的雜湊；寫入時送回，用來偵測別處的修改。The version to send back. */

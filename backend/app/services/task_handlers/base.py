@@ -284,10 +284,10 @@ class BaseHandler(ABC):
             自己顯示的是哪一筆）
         CARD_TOGGLES: the card-face switches stored as tags (card_face_deep_links plan D4); declaring any requires
             the ``set_toggle`` action
-        CARD_SECTIONS: the fields behind each section's "+" on the card face (deep link ``psec``), keyed by the
-            section code the template uses
-            卡面各區塊的「+」（深連結 ``psec``）對應的欄位，鍵是模板用的區塊代號
             存在標籤裡的卡面開關（card_face_deep_links 計畫書 D4）；有宣告就要開放 ``set_toggle`` 動作
+        CARD_SECTIONS: the fields behind each section's "+" on the card face (deep link ``psec``), keyed by the
+            section code the template uses; checked at startup like the other declarations
+            卡面各區塊的「+」（深連結 ``psec``）對應的欄位，鍵是模板用的區塊代號；和其他宣告一樣在啟動時檢查
     """
 
     CAPABILITIES: ClassVar[HandlerCapabilities] = HandlerCapabilities()

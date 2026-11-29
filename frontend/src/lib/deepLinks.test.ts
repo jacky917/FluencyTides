@@ -18,9 +18,9 @@ describe('shared deep-link cases', () => {
     if (parsed === null) {
       expect(link).toBeNull()
     } else if (parsed.action === 'gen') {
-      expect(link).toEqual({ action: 'gen', targetId: parsed.target_id })
+      expect(link).toEqual({ kind: 'gen', targetId: parsed.target_id })
     } else {
-      expect(link).toEqual({ action: parsed.action, field: parsed.field, index: parsed.index, cardId: parsed.card_id })
+      expect(link).toEqual({ kind: 'card', action: parsed.action, field: parsed.field, index: parsed.index, cardId: parsed.card_id })
     }
   })
 
@@ -57,6 +57,7 @@ function handler(name: string, extra: Partial<HandlerInfo> = {}): HandlerInfo {
 }
 
 const state = (items: unknown[]): JsonFieldState => ({ items, fingerprints: items.map((_, i) => `fp${i}`), version: 'v', error: null })
+const broken: JsonFieldState = { items: [], fingerprints: [], version: 'v', error: 'JSON 解析失敗' }
 
 function note(fields: Record<string, string>, jsonFields: Record<string, JsonFieldState> = {}): GenericNoteDetail {
   return {
@@ -75,14 +76,15 @@ function note(fields: Record<string, string>, jsonFields: Record<string, JsonFie
   }
 }
 
-const plan = (payload: string, n: GenericNoteDetail, h?: HandlerInfo) => planDeepLink(parseDeepLink(payload)!, { note: n, handler: h })
+const plan = (payload: string, n: GenericNoteDetail, h: HandlerInfo) => planDeepLink(parseDeepLink(payload)!, { note: n, handler: h })
 
 describe('planDeepLink: person card', () => {
   const person = handler('person_profile', { card_sections: { work: ['Company', 'Education'], dates: ['Birthday'] } })
   const card = note(
-    { Display_Name: '田中さん', Company: '[]', Education: '[]', Birthday: '', Followups_JSON: '[]', Photo: '' },
-    { Company: state([{ company: 'QBC' }]), Education: state([]), Followups_JSON: state([{ item: 'N1' }]) },
+    { Display_Name: '田中さん', Company: '[]', Education: '[]', Birthday: '', Followups_JSON: '[]', Photo: '', Gifts_JSON: '' },
+    { Company: state([{ company: 'QBC' }]), Education: state([]), Followups_JSON: state([{ item: 'N1' }]), Gifts_JSON: broken },
   )
+  const at = (field: string, extra: object = {}) => ({ noteId: 5, field, ...extra })
 
   it('refuses a link from another card', () => {
     expect(plan('pview-Display_Name-none-PP_2', card, person)).toMatchObject({ kind: 'error' })
@@ -90,43 +92,50 @@ describe('planDeepLink: person card', () => {
 
   it('opens the fields dialog, adding to a list or focusing a field', () => {
     expect(plan('pview-Display_Name-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: null })
-    expect(plan('padd-Followups_JSON-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: { field: 'Followups_JSON', add: true } })
-    expect(plan('pfld-Photo-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: { field: 'Photo' } })
-    expect(plan('pedit-Display_Name-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: { field: 'Display_Name' } })
+    expect(plan('padd-Followups_JSON-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: at('Followups_JSON', { add: true }) })
+    expect(plan('pfld-Photo-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: at('Photo') })
+    expect(plan('pedit-Display_Name-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: at('Display_Name') })
+    expect(plan('pphoto-Photo-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: at('Photo') })
   })
 
   it('asks which field when a section has several, else goes straight there', () => {
     expect(plan('psec-work-none-PP_1', card, person)).toEqual({ kind: 'choose-field', title: '要新增哪一項？', fields: ['Company', 'Education'] })
     // 只有一欄、而且是文字欄位：直接定位修改
-    expect(plan('psec-dates-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: { field: 'Birthday' } })
+    expect(plan('psec-dates-none-PP_1', card, person)).toEqual({ kind: 'fields', focus: at('Birthday') })
     expect(plan('psec-nope-none-PP_1', card, person)).toMatchObject({ kind: 'error' })
-    expect(sectionFocus('Company', card.json_fields)).toEqual({ field: 'Company', add: true })
+    expect(sectionFocus(card, 'Company')).toEqual(at('Company', { add: true }))
+    expect(sectionFocus(card, 'Birthday')).toEqual(at('Birthday'))
   })
 
   it('opens the item menu at the item a long press points at', () => {
     expect(plan('pitm-Company-0_fp0-PP_1', card, person)).toEqual({
-      kind: 'fields', focus: { field: 'Company', index: 0, fingerprint: 'fp0', menu: true },
+      kind: 'fields', focus: at('Company', { index: 0, fingerprint: 'fp0', menu: true }),
     })
     expect(plan('pitm-Company-x-PP_1', card, person)).toMatchObject({ kind: 'error' })
   })
 
   it('confirms delete and done, strikes out directly', () => {
+    // 參數本身由 actionContract.test.ts 和後端的模型比對；這裡看確認與文字
     const remove = plan('pdel-Followups_JSON-0_fp0-PP_1', card, person)
-    expect(remove).toMatchObject({ kind: 'run', request: { action: 'remove_item', params: { field: 'Followups_JSON', index: 0, fingerprint: 'fp0' } } })
     expect(remove.kind === 'run' && remove.request.confirm?.destructive).toBe(true)
     const done = plan('pdone-Followups_JSON-0_fp0-PP_1', card, person)
-    expect(done).toMatchObject({ kind: 'run', request: { action: 'set_followup_status', params: { index: 0, fingerprint: 'fp0', status: 'done' } } })
     expect(done.kind === 'run' && done.request.confirm).toBeTruthy()
     const end = plan('pend-Company-0_fp0-PP_1', card, person)
-    expect(end).toMatchObject({ kind: 'run', request: { action: 'set_history_status', params: { field: 'Company', ended: true }, label: '標成離職' } })
-    expect(end.kind === 'run' && end.request.confirm).toBeUndefined()
+    expect(end).toEqual({ kind: 'run', request: {
+      action: 'set_history_status', params: { field: 'Company', index: 0, fingerprint: 'fp0', ended: true },
+      label: '標成離職', success: '已標成離職',
+    } })
+  })
+
+  it('says a broken list is broken, not that the card is stale', () => {
+    for (const verb of ['pitm', 'pdel', 'pdone', 'pend']) {
+      const result = plan(`${verb}-Gifts_JSON-0_fp0-PP_1`, card, person)
+      expect(result.kind === 'error' && result.message).toContain('資料格式壞了')
+    }
   })
 
   it('flips name masking to the state the link names (on = masked)', () => {
-    expect(plan('pmask-Display_Name-on-PP_1', card, person)).toMatchObject({
-      kind: 'run', request: { action: 'set_toggle', params: { name: 'text_unmasked', field: null, on: false } },
-    })
-    expect(plan('pmask-Display_Name-off-PP_1', card, person)).toMatchObject({ kind: 'run', request: { params: { on: true } } })
+    expect(plan('pmask-Display_Name-on-PP_1', card, person)).toMatchObject({ kind: 'run', request: { label: '改成內文遮名字' } })
     expect(plan('pmask-Display_Name-maybe-PP_1', card, person)).toMatchObject({ kind: 'error' })
   })
 
@@ -142,21 +151,80 @@ describe('planDeepLink: speaking card', () => {
       delete_entry: { properties: { field_name: { enum: ['Recordings', 'References', 'Prompt_Audios'] } } },
     },
   })
-  const recordings = [{ date: '2026-11-01' }, { date: '2026-11-02' }]
+  const recordings = [{ date: '2026-11-01' }, { date: '2026-11-02' }, 'old text']
   const card = note({ Card_ID: 'SC_1' }, { Recordings: state(recordings), References: state([{ content: 'Hi' }]), Prompt_Audios: state([]) })
 
   it('deletes an entry after confirming, sending the entry it saw', () => {
-    const last = plan('del-Recordings-last-SC_1', card, coach)
-    expect(last).toMatchObject({ kind: 'run', request: { action: 'delete_entry', params: { field_name: 'Recordings', index: 1, expected: recordings[1] } } })
-    expect(last.kind === 'run' && last.request.confirm?.message).toContain('2026-11-02')
+    const second = plan('del-Recordings-1-SC_1', card, coach)
+    expect(second).toMatchObject({ kind: 'run', request: { action: 'delete_entry' } })
+    expect(second.kind === 'run' && second.request.params).toEqual({ field_name: 'Recordings', index: 1, expected: recordings[1] })
+    expect(second.kind === 'run' && second.request.confirm?.message).toContain('2026-11-02')
     expect(plan('del-Recordings-5-SC_1', card, coach)).toMatchObject({ kind: 'error' })
     expect(plan('del-Prompt_Audios-0-SC_1', card, coach)).toEqual({ kind: 'error', message: '正面語音已經沒有資料。' })
+  })
+
+  it('refuses an entry the web cannot delete instead of sending a request that fails', () => {
+    // 不是物件的舊資料沒有 expected 可送，後端一定回 422
+    const result = plan('del-Recordings-last-SC_1', card, coach)
+    expect(result.kind === 'error' && result.message).toContain('網頁不能刪')
+  })
+
+  it('says a broken list is broken', () => {
+    const corrupted = note({ Card_ID: 'SC_1' }, { Recordings: broken, References: broken })
+    for (const payload of ['del-Recordings-0-SC_1', 'addaudio-References-0-SC_1']) {
+      const result = plan(payload, corrupted, coach)
+      expect(result.kind === 'error' && result.message).toContain('資料格式壞了')
+    }
   })
 
   it('opens the add-audio dialog at the slot the link names', () => {
     expect(plan('addaudio-References-0-SC_1', card, coach)).toEqual({ kind: 'add-audio', initialTarget: 'References:0' })
     expect(plan('addaudio-Prompt_Audios-none-SC_1', card, coach)).toEqual({ kind: 'add-audio', initialTarget: 'Prompt_Audios:last' })
     expect(plan('addaudio-References-3-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+  })
+
+  it('opens the trilingual slots the templates link to', () => {
+    const trilingual = handler('speaking_trilingual', {
+      action_schemas: { add_audio: { properties: { field_name: { enum: ['Prompt_Audios', 'References_JA'] } } } },
+    })
+    const tri = note({ Card_ID: 'ST_1' }, { References_JA: state([{ content: 'はじめまして' }]), Prompt_Audios: state([]) })
+    expect(plan('addaudio-Prompt_Audios-JA-ST_1', tri, trilingual)).toEqual({ kind: 'add-audio', initialTarget: 'Prompt_Audios:JA' })
+    expect(plan('addaudio-References_JA-0-ST_1', tri, trilingual)).toEqual({ kind: 'add-audio', initialTarget: 'References_JA:0' })
+    // 三語卡的正面語音每個語言一條，沒有「最後」
+    expect(plan('addaudio-Prompt_Audios-none-ST_1', tri, trilingual)).toMatchObject({ kind: 'error' })
+  })
+})
+
+describe('planDeepLink: every intercepted action', () => {
+  // 卡面攔下後就不開 TG：名單內的每個動作都要有處理，不能落到「沒有作用」
+  const everything = handler('x', {
+    card_sections: { work: ['Company'] },
+    action_schemas: { add_audio: { properties: { field_name: { enum: ['References'] } } } },
+  })
+  const card = note(
+    { Company: '[]', References: '[]', Recordings: '[]' },
+    { Company: state([{ company: 'QBC' }]), References: state([{ content: 'Hi' }]), Recordings: state([{ date: 'd' }]) },
+  )
+  const links: Record<(typeof WEB_DEEP_LINK_ACTIONS)[number], string> = {
+    padd: 'padd-Company-none-PP_1',
+    psec: 'psec-work-none-PP_1',
+    pitm: 'pitm-Company-0_fp0-PP_1',
+    pdone: 'pdone-Company-0_fp0-PP_1',
+    pend: 'pend-Company-0_fp0-PP_1',
+    pdel: 'pdel-Company-0_fp0-PP_1',
+    pedit: 'pedit-Company-none-PP_1',
+    pfld: 'pfld-Company-none-PP_1',
+    pview: 'pview-Company-none-PP_1',
+    pphoto: 'pphoto-Company-none-PP_1',
+    ptopic: 'ptopic-Company-none-PP_1',
+    pmask: 'pmask-Company-on-PP_1',
+    del: 'del-Recordings-0-PP_1',
+    addaudio: 'addaudio-References-0-PP_1',
+  }
+
+  it.each(WEB_DEEP_LINK_ACTIONS.map((action) => [action]))('routes %s', (action) => {
+    expect(plan(links[action], card, everything).kind).not.toBe('error')
+    expect(CASES.payloads.some(({ payload }) => payload.startsWith(`${action}-`))).toBe(true)
   })
 })
 

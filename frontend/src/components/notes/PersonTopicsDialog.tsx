@@ -18,6 +18,19 @@ interface PersonTopicsDialogProps {
 }
 
 /**
+ * 分析失敗時的下一步：提示詞模板壞了重試沒用；其他系統錯誤可以稍後再試；LLM 的錯誤可以重試或換模型。
+ * What to do after a failed analysis.
+ * @param code - 後端的 error_code（沒有時為 undefined）。The backend error code.
+ * @param status - HTTP 狀態碼。The status.
+ * @returns 提示。The hint.
+ */
+function errorHint(code: unknown, status: number | undefined): string {
+  if (code === 'TEMPLATE_ENGINE_ERROR' || code === 'TEMPLATE_NOT_FOUND') return '系統錯誤（提示詞模板），重試也沒有用，請通知管理員。'
+  if (status !== undefined && status >= 500 && status !== 502) return '系統發生未預期的錯誤，可以稍後再試；一直失敗的話請通知管理員。'
+  return '可以按「再想一次」；一直失敗的話，到工具設定替「人脈卡：分析與想話題」換一個模型。'
+}
+
+/**
  * 人脈卡的「AI 分析與話題」（F7）：打開就請 LLM 分析（約半分鐘），顯示分析與 3–5 個話題，可以「再想一次」。
  * 內文遮不遮名字是卡面開關 `text_unmasked`（和 TG 共用），下次分析時生效。只讀不寫卡片內容。
  * The person card's "AI insight and topics" dialog.
@@ -34,7 +47,7 @@ export function PersonTopicsDialog({ noteId, onClose }: PersonTopicsDialogProps)
   const suggest = useMutation({ mutationFn: (id: number) => FluencyTidesAPI.suggestPersonTopics(id) })
   const { mutate, reset } = suggest
 
-  // 打開（或換一個人）就開始分析，同一個人只自動分析一次（開發模式的 StrictMode 會把 effect 跑兩次，
+  // 打開（或換一個人）就開始分析，每次打開只自動分析一次（開發模式的 StrictMode 會把 effect 跑兩次，
   // 不能因此呼叫兩次 LLM）；關閉時清掉上一次的結果
   const started = useRef<number | null>(null)
   useEffect(() => {
@@ -51,6 +64,7 @@ export function PersonTopicsDialog({ noteId, onClose }: PersonTopicsDialogProps)
   const unmasked = findToggle(note, 'text_unmasked')
   const result = suggest.data
   const error = suggest.error ? describeApiError(suggest.error) : null
+  const errorCode = (suggest.error as { error_code?: unknown } | null)?.error_code
 
   return (
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
@@ -93,7 +107,7 @@ export function PersonTopicsDialog({ noteId, onClose }: PersonTopicsDialogProps)
               <p className="font-semibold text-destructive">分析失敗</p>
               <p className="[overflow-wrap:anywhere]">{error.message}</p>
               <p className="text-xs text-muted-foreground">
-                {error.status === 500 ? '系統錯誤（提示詞模板），重試也沒有用，請通知管理員。' : '可以按「再想一次」；一直失敗的話，到工具設定替「人脈卡：分析與想話題」換一個模型。'}
+                {errorHint(errorCode, error.status)}
               </p>
             </div>
           )}

@@ -21,7 +21,7 @@ from app.core.dependencies import get_anki_client, get_relation_service
 from app.core.exceptions import InvalidNoteFieldsError, JsonItemChangedError
 from app.schemas.anki import AnkiStoreMediaParams
 from app.schemas.llm.person_profile import LLMPersonTopicsResult
-from app.schemas.person_profile import TEXT_UNMASKED_TAG, item_fingerprint
+from app.schemas.person_profile import PERSON_CARD_SECTIONS, TEXT_UNMASKED_TAG, item_fingerprint
 from app.services import avatar_service
 from app.services import person_profile_topics as topics
 from app.services.media_staging import MediaStaging, media_staging
@@ -591,6 +591,12 @@ class TestWebReads:
         assert "References_JA" in trilingual["properties"]["field_name"]["enum"]
         assert "set_toggle" in handlers["person_profile"]["action_schemas"]
         assert handlers["vocabulary_mining"]["action_schemas"] == {}
+
+    def test_handlers_list_the_card_sections(self, client):
+        # 網頁的 psec 靠它找區塊的欄位，和 TG 用同一份
+        handlers = {h["name"]: h for h in client.get("/api/v1/handlers").json()}
+        assert handlers["person_profile"]["card_sections"] == {k: list(v) for k, v in PERSON_CARD_SECTIONS.items()}
+        assert handlers["speaking_coach"]["card_sections"] == {}
 
     def test_speaking_lists_come_back_parsed(self, client):
         detail = client.get("/api/v1/notes/1").json()

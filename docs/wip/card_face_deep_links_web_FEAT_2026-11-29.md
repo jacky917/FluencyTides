@@ -124,7 +124,7 @@ POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}
 - 回應是修改後的完整筆記（`GenericNoteDetail`）加同步提醒，網頁直接拿來更新畫面，不必再讀一次。
 - 參數驗證用各動作的 Pydantic 模型。人脈卡已經有（`_ActionParams`）；口說卡目前是手寫的 dict 檢查，補上模型。驗證失敗回 422，和建卡一致。
 - 動作參數裡的媒體檔：handler 宣告哪些動作的哪些參數是媒體（例如 `add_audio` 的 `audio`、`avatar`），API 沿用 `media_commit`：動作成功才把暫存檔存進 Anki，失敗時 Anki 不變。
-- 哪些動作開放給網頁：`GET /handlers` 的 `capabilities.actions` 已經列出，網頁照它決定按鈕是否可用。
+- 哪些動作開放給網頁：`GET /handlers` 的 `capabilities.actions` 已經列出，網頁照它決定按鈕是否可用。（實作改看同一個回應的 `action_schemas`：它排除只給 TG 的 `INTERNAL_ACTIONS`，也帶各參數的可選值，見 §12 P1、P2。）
 
 ### D4 卡面開關由 handler 宣告，網頁不知道標籤名稱
 
@@ -151,7 +151,7 @@ POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}
 ### D7 深連結的格式只解析一次，兩邊用同一份測試案例
 
 - 前端需要把 `start` 參數拆成動作、欄位、序號、Card_ID（格式見 `DeepLinkParser`）。這是很薄的一層，前端寫一個對應的解析函式。
-- 為了不讓兩邊漸行漸遠，把測試案例放在一份共用的 JSON（例如 `shared/deep_link_cases.json`，含各種動作、壞格式、舊版 `gen_`），後端的 pytest 與前端的 vitest 都讀它。CI 的 lint／測試 job 每次都跑（路徑過濾只決定要不要重建映像、部署），所以改這份案例一定會被前後端的測試跑到；不把它加進路徑過濾，免得只改測試案例也重建、部署前後端（§12 P3）。
+- 為了不讓兩邊漸行漸遠，把測試案例放在一份共用的 JSON（例如 `shared/deep_link_cases.json`，含各種動作、壞格式、舊版 `gen_`），後端的 pytest 與前端的 vitest 都讀它。CI 的 lint／測試 job 每次都跑（路徑過濾只決定要不要重建映像、部署），所以改這份案例一定會被前後端的測試跑到；不把它加進路徑過濾，免得只改測試案例也重建、部署前後端。動作參數也照同一個做法放一份 `shared/web_action_requests.json`（§12 總結審查）。
 
 ## 6. 能力清單
 
@@ -175,7 +175,7 @@ POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}
 | F1 | API 方法 | `runNoteAction(handler, noteId, action, params)`、`suggestPersonTopics(noteId)`、`listAvatars()`；型別跟著後端的 schema | — |
 | F2 | 編輯視窗定位 | `CardDetailModal` 接受「要定位的欄位與那一筆的指紋」：打開後捲到那一欄、標出那一列；`JsonFieldEditor` 支援標出指定的一列 | 編輯視窗 |
 | F3 | 人脈卡項目選單 | 一筆的操作：隱藏／顯示、劃掉／取消劃掉（職位是離職／恢復現職）、標成完成、刪除（`ConfirmDialog`）、修改（交給 F2）。依清單種類只顯示適用的項目，和 TG 的長按選單相同 | 編輯器每一列的「⋯」 |
-| F4 | 人脈卡欄位選單 | 修改（交給 F2）、卡面隱藏開關（B4）；照片另有「換照片」 | 編輯器的文字欄位與照片 |
+| F4 | 人脈卡欄位選單 | 修改（交給 F2）、卡面隱藏開關（B4）；照片另有「換照片」（實作沒有選單：欄位本來就能直接修改，旁邊只放隱藏開關，見 §12 P2） | 編輯器的文字欄位與照片 |
 | F5 | 加音檔對話框 | 上傳音檔（沿用 `MediaField` 的上傳）、選頭像（系統頭像或上傳圖片）、輸入說話者；送出呼叫 `add_audio` | 口說卡的編輯視窗 |
 | F6 | 刪除一筆 | 確認後呼叫 `delete_entry` | 口說卡的錄音清單 |
 | F7 | AI 話題對話框 | 等待中的狀態（約半分鐘）、分析與話題、「再想一次」、遮名字開關（B4） | 卡片頁人脈卡的「AI 分析與話題」按鈕（和「AI 整理」並排） |
@@ -190,14 +190,14 @@ POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}
 - 在 `window` 的 capture 階段攔 `click`：
   1. 往上找到 `<a href>`；網址是 `t.me/...?start=` 或 `tg://resolve?...&start=` 才處理。
   2. 取出 `start` 參數的動作前綴；不在名單內就什麼都不做。
-  3. 在名單內：`preventDefault`、`stopImmediatePropagation`，postMessage `{ type: 'anki-deep-link', payload }`。
-- 模板的三種跳法都會經過這裡：一般連結、人脈卡長按時的 `a.click()`（程式觸發的點擊一樣有 capture 階段）、口說卡「先存檔再改網址」的 body 監聽器（它在 bubble 階段，會被擋在前面）。
-- 和 `guiBrowse` 一樣檢查使用者真的點過（`navigator.userActivation`），不接受模板自己發出的跳轉。
+  3. 在名單內：`preventDefault`、`stopImmediatePropagation`，postMessage `{ type: 'anki-deep-link', start }`。
+- 模板的三種跳法都會經過這裡：一般連結、人脈卡長按時的 `a.click()`（程式觸發的點擊一樣有 capture 階段）、口說卡「先存檔再改網址」的 body 監聽器（它在 body 的 capture 階段，`window` 的 capture 比它早）。
+- 和 `guiBrowse` 一樣檢查使用者真的點過（`navigator.userActivation`），不接受模板自己發出的跳轉。觸控長按另外處理，見 §12 總結審查。
 
 ### 7.2 深連結路由表
 
 - 一個模組（例如 `lib/deepLinks.ts`）：D7 的解析函式，加上「動作 → 處理方式」的表。名單就是這張表的鍵。
-- 處理方式只呼叫 P2 的元件，例如：
+- 處理方式只呼叫 P2 的元件，例如下表。**實作以 §12 P3 的表為準**：名單是另一個陣列（型別檢查保證每一個都有處理）；`pfld` 是定位到那一欄（F4 沒有選單）；`pmask` 完成後以提示顯示目前狀態。
 
 | 動作 | 網頁的處理 |
 |---|---|
@@ -384,7 +384,7 @@ python -m pytest tests -q
 - 前端 509 項測試（新增 `lib/noteActions.test.ts` 19 項）、tsc、build 通過，eslint 沒有錯誤（18 個既有的 warning，沒有新增）；後端 2846 項測試通過。
 - 用真實的 FastAPI app、只把 AnkiConnect 換成記憶體裡的假 Anki（AI 話題回固定的假結果，不呼叫 LLM）在瀏覽器點過：人脈卡的卡面隱藏開關、待追蹤的「⋯」→ 標成完成（確認後狀態變成已完成）、對話卡的清單與刪除、加音檔（選位置、上傳、選內建頭像、說話者自動帶入，寫入的內容正確）、三語卡的清單與刪除、AI 話題與遮名字開關（切換後再分析，後端收到不遮）。
 - 點的時候抓到一個錯：待追蹤與目標的動作不收 `field`，網頁原本有送，被後端 422 擋下；已修正並補測試。
-- 沒有連真的 Anki；F2 的定位要到 P3 才有實際的入口（目前只有 `focus` 參數，沒有一般入口會帶它）。
+- 沒有連真的 Anki；F2 的定位在 P2 當時還沒有實際的入口（只有 `focus` 參數），P3 的卡面連結才用到它。
 
 ### P3 攔截（2026-11-29，同一個分支）
 
@@ -399,7 +399,7 @@ python -m pytest tests -q
 - **橋接腳本**（`lib/ankiFrame.ts`）：建立卡面時注入名單（只收英數字）。在 `window` 的 capture 階段攔點擊，往上找到 `<a href>`，符合下面三個條件才 `preventDefault`、`stopImmediatePropagation`，並送出 `anki-deep-link`：
   - 是 TG 連結。
   - 動作在名單內。
-  - 使用者真的點過（`navigator.userActivation`）。
+  - 使用者真的點過（`navigator.userActivation`；沒有這個 API 的瀏覽器照樣攔）。總結審查後另外接受「手指或滑鼠此刻還按在卡面上」，見下方總結審查。
 
   其他連結完全不碰。網頁端只收不超過 256 字元的 `start`。`CardFrame` 有 `onDeepLink` 才交出名單，沒有時卡面照舊。
 - **卡片頁**（`hooks/useCardDeepLinks.tsx`）：收到連結後流程如下：
@@ -450,7 +450,7 @@ python -m pytest tests -q
     - `pitm`：捲到職位、標出並展開選單，顯示「離職」。
     - `psec`：多欄時先選，選學歷後新增一列。
     - Card_ID 不同：提示對不上，沒有開 TG。
-    - 模板的 `a.click()`：一樣被攔下，打開待追蹤那一筆的選單。
+    - 模板的 `a.click()`：一樣被攔下，打開待追蹤那一筆的選單（桌機滑鼠；觸控長按見總結審查）。
   - 對話卡：
     - `del`：確認對話框，內容是那一筆。
     - `tg://` 的 `addaudio`：加音檔對話框，預選正面語音。
@@ -458,3 +458,105 @@ python -m pytest tests -q
   - 手機寬度：`tg://` 連結同樣攔下。
 - 沒有在真的 Anki 卡面、TG 上驗收（P4）。`pmask`、`ptopic`、`pend`、`pdel`、`pedit`、`pfld`、`pphoto`、`padd` 只有單元測試，沒有在瀏覽器逐一點過。
 
+### 總結審查（2026-11-29，P1–P3 做完後，同一個分支）
+
+`/multi-review all` 審 `origin/main...HEAD`，五個面向（code、tests、errors、comments、types）。這次修了全部的 Critical 與 Important；Medium 與建議留著（見最後）。
+
+**卡面連結攔下後不能靜默**（攔下就不會再開 TG，做不到時一定要說）：
+
+- `useCardDeepLinks`：
+  - 整段處理包在 `try` 裡。網頁自己的錯會記到主控台，並提示「網頁處理這個按鈕時出錯」。
+  - 讀筆記時一併讀 handler 清單（`ensureQueryData`，沿用快取，暫時性錯誤會重試）。讀不到、這種卡片沒有 handler、清單裡沒有它，各有自己的提示。原本 handler 清單還沒讀到時，會誤說成「卡面可能還沒更新」。
+  - 讀取期間換了卡片時不執行，並提示。
+  - 卡片還沒讀好時也提示。
+- `planDeepLink`：
+  - 需要 handler 的動作改成一定拿得到 handler，由呼叫端先確認。
+  - 欄位壞掉時說「資料格式壞了，請在 Anki 修正」，不說成「卡面過時」或「沒有資料」。編輯視窗的定位也一樣。
+- AI 話題的錯誤看 `error_code`：只有 `TEMPLATE_ENGINE_ERROR`／`TEMPLATE_NOT_FOUND` 說「提示詞模板，重試沒用」。其他 5xx 說可以稍後再試，LLM 的錯誤照舊建議重試或換模型。
+
+**型別**：
+
+- `WEB_DEEP_LINK_ACTIONS` 與 `planDeepLink` 用窮舉檢查綁在一起：名單加了動作卻漏寫處理，型別檢查不過。
+- `DeepLink` 加上 `kind`。
+- `NoteFocus` 帶 `noteId`：編輯視窗顯示的不是那張筆記時不定位。
+- 確認中的動作，型別保證有確認內容。
+- 不是物件的舊資料沒有 `expected` 可送，網頁送出一定回 422：
+  - 清單上改寫「網頁不能刪」。
+  - 卡面的 `del` 直接說明。
+- 沒有指紋的一筆不給選單。
+- 後端 `CARD_SECTIONS` 進啟動檢查：區塊不能沒有欄位，欄位要在定義檔裡。
+
+**觸控長按**：
+
+- 問題：人脈卡長按是 `pointerdown` 後 3 秒才 `a.click()`。依規範，觸控的 `pointerdown` 不算 user activation，要放開才算，所以手機上長按時 `isActive` 多半是 false，連結會照舊開 TG。
+- 修法：橋接腳本記下瀏覽器發出的 `pointerdown`（`isTrusted`，模板做不出來），放開或取消時清掉。手指此刻還按著（10 秒內）也算使用者按的。
+- 驗證：沒有在真的手機上驗證，P4 要試。
+
+**測試**：
+
+- 新增 `shared/web_action_requests.json`，作法同 D7：
+  - 前端 `actionContract.test.ts` 檢查每個產生參數的函式產生的正好是這些。這些函式有選單、深連結，還有新抽出的 `addAudioParams`、`deleteEntryParams`、`toggleParams`。
+  - 後端 `test_web_action_contract.py` 用各 handler 的 `ACTION_PARAMS`（`extra="forbid"`）驗證每一筆，並檢查 `WEB_REQUIRED_PARAMS` 有帶、動作有開放給網頁。
+  - P2 那次「多送 `field` 被 422 擋下」這一類錯誤，現在兩邊的測試都會抓到。
+- 送到後端的參數斷言改用 `toEqual`。
+- 名單內的每個動作都有路由、也在共用案例裡。
+- 補了測試：
+  - 三語卡的 `addaudio`。
+  - 壞掉的欄位。
+  - 不能刪的一筆。
+  - `GET /handlers` 的 `card_sections`。
+- 注入 iframe 的 `deepLinkStart` 在隔離的環境（`new Function`）用共用案例執行一次。它一旦參照模組裡的其他名稱，這個測試就會失敗。
+
+**註解與文件**：
+
+- 改正的註解：
+  - `base.py` 的 Attributes 中英對錯位。
+  - `deletableEntries` 的 `@returns`。
+  - 指紋只對人脈卡有意義（後端 docstring 與前端型別）。
+  - 動作 API 的說明（改指向 `action_schemas`）。
+  - 橋接腳本的 D1 說明（後備路徑、長按）。
+  - `PERSON_CARD_SECTIONS` 的 `EDITABLE_FIELDS` 參照。
+  - `FIELD_TITLES` 有三份。
+- 本計畫書：
+  - D3、D7、F4、§7.1、§7.2 註明實作的做法。
+  - P2 末段的「目前」改成「P2 當時」。
+
+**留著沒做**（Medium 與建議，之後視需要）：
+
+- `useNoteAction`：
+  - 成功後呼叫端的回調丟錯時，會被報成失敗。
+  - 結果未知（5xx、斷線）時不重讀筆記。
+  - 具名動作的 422 沒有記到主控台。
+- 逾時被說成「連不到後端」。
+- 頭像圖讀取失敗時一直顯示讀取中。
+- 加音檔選的位置不在了，送出鈕只灰掉、不說明。
+- `padd` 指到不能編輯的欄位時，沒有說明。
+- 停用原因只放在 `title`，觸控裝置看不到。
+- `pdel` 的確認沒有寫出是哪一筆。
+- 網頁做不到時，沒有「改用 TG」的退路。
+- 讀卡時壞掉的 JSON 欄位，log 沒有 note_id。
+- 橋接腳本的攔截條件、hook 的分派還沒抽成純函式測試。
+
+**驗證**
+
+```powershell
+cd frontend
+npx tsc -b
+npx vitest run
+npx eslint .
+npm run build
+```
+
+```powershell
+cd backend
+python -m ruff check app scripts tests
+python -m pytest tests -q
+```
+
+- 前端：575 項測試、tsc、build 通過，eslint 沒有新增 warning。
+- 後端：2894 項測試通過，ruff 沒有問題。
+- 用 P2 的假後端在瀏覽器點過：
+  - `pdone`：出現確認。
+  - Card_ID 不同：出現新的提示。
+  - 模板的 `a.click()`（`pitm`）：定位帶 `noteId` 後，照樣標出並展開那一筆的選單。
+- 觸控長按沒有在真的手機上試（P4）。

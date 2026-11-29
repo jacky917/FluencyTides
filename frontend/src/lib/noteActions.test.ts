@@ -135,9 +135,9 @@ describe('personItemMenu', () => {
 
   it('strikes out history items; a position says leaving', () => {
     const active = personItemMenu(target('Company', { company: 'QBC', ended: '' }), history, all)
-    expect(actionOf(active, '離職')?.params).toMatchObject({ ended: true })
+    expect(actionOf(active, '離職')?.params).toEqual({ field: 'Company', index: 2, fingerprint: 'fp', ended: true })
     const left = personItemMenu(target('Company', { company: 'QBC', ended: '2026-01-01' }), history, all)
-    expect(actionOf(left, '恢復現職')?.params).toMatchObject({ ended: false })
+    expect(actionOf(left, '恢復現職')?.params).toEqual({ field: 'Company', index: 2, fingerprint: 'fp', ended: false })
     const interest = personItemMenu(target('Interests', { value: '登山', ended: '' }), history, all)
     expect(labels(interest)).toContain('劃掉')
   })
@@ -213,6 +213,12 @@ describe('speaking lists', () => {
     expect(groups[1].entries).toEqual([])
     const withAudio = deletableEntries(coach, note({ References: state([{ content: 'Hi', audios: [{ audio: 'a.mp3' }] }]) }))
     expect(withAudio[0].entries[0].label).toBe('Hi（1 個音檔）')
+  })
+
+  it('marks an entry that is not an object as not deletable on the web', () => {
+    // 網頁刪除一定要帶 expected；舊的字串資料沒有，後端一定回 422
+    const groups = deletableEntries(coach, note({ Recordings: state(['old text']) }))
+    expect(groups[0].entries[0]).toEqual({ index: 0, label: 'old text', expected: null })
   })
 
   it('has nothing for a card without these actions', () => {

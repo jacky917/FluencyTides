@@ -72,6 +72,9 @@ function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, initiall
 }) {
   const item = state.items[index]
   const record = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {}
+  const fingerprint = state.fingerprints[index]
+  // 沒有指紋就無法確認是同一筆，不給選單（後端也會拒絕）
+  if (fingerprint === undefined) return null
   return (
     <PersonItemMenu
       handlerName={handler.name}
@@ -80,7 +83,7 @@ function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, initiall
         field,
         title: spec.title,
         index,
-        fingerprint: state.fingerprints[index] ?? '',
+        fingerprint,
         item,
         summary: itemSummary(record, itemFields(spec.item_schema)),
       }}
@@ -126,8 +129,10 @@ function showSyncWarning(warning: string | null) {
  * @param onDeleted - 刪除成功後的回呼。Called after a delete.
  * @returns 彈窗 JSX 或 null。Modal JSX or null.
  */
-export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDeleted, focus = null }: CardDetailModalProps) {
+export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDeleted, focus: requested = null }: CardDetailModalProps) {
   const queryClient = useQueryClient()
+  // 定位只用在它所屬的那張筆記（讀取期間換了卡片時不套到別張）
+  const focus = requested && note && requested.noteId === note.note_id ? requested : null
   // 唯讀欄位、JSON 欄位的格式與具名動作看 handler 宣告；有負責的 handler 時就要
   const needsHandlers = isOpen && Boolean(note?.handler)
   const {
@@ -215,11 +220,15 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
     ) : null
 
   // 定位：讀到筆記後捲到那一欄（文字欄位順便放上游標）；卡面連結指的那一筆已經不在時提醒
-  const focusKey = focus && note ? `${note.note_id}:${focus.field}:${focus.index ?? ''}:${focus.fingerprint ?? ''}` : null
+  const focusKey = focus && note
+    ? `${note.note_id}:${focus.field}:${focus.index ?? ''}:${focus.fingerprint ?? ''}:${focus.add ? 'add' : ''}:${focus.menu ? 'menu' : ''}`
+    : null
   useEffect(() => {
     if (!isOpen || isLoading || !focus || !note || focusKey === null) return
     const state = note.json_fields?.[focus.field]
-    if (state && (focus.index !== undefined || focus.fingerprint) && locateItem(state, focus.index, focus.fingerprint) === null) {
+    if (state && state.error !== null) {
+      toast.error('這個欄位的資料格式壞了', { description: `${focus.field}：${state.error}（請在 Anki 修正）` })
+    } else if (state && (focus.index !== undefined || focus.fingerprint) && locateItem(state, focus.index, focus.fingerprint) === null) {
       toast.warning('卡面上的這一筆已經變了', { description: '別處可能剛改過，請看目前的清單。' })
     }
     const element =
@@ -408,6 +417,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                     }
                     addOnOpen={focus?.field === name && focus.add === true}
                     renderItemMenu={
+                      // 每一筆的選單（和 TG 長按一筆相同）只有開放 remove_item 的卡片有（目前是人脈卡）
                       handler && canRunAction(handler, 'remove_item')
                         ? ({ index, dirty, highlighted, onEdit }) => (
                             <ItemMenu

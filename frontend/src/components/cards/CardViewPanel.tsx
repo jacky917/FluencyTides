@@ -153,10 +153,9 @@ export function CardViewPanel({
     setFieldsFocus(focus)
     onFieldsOpen(true)
   }
-  // 卡面上的 TG 按鈕（名單內的）改在網頁處理（P3）
+  // 卡面上的 TG 按鈕（名單內的）改在網頁處理（計畫書 D1）
   const deepLinks = useCardDeepLinks({
     noteId: card?.note_id ?? null,
-    handlers,
     openFields,
     openTopics: setTopicsNote,
   })

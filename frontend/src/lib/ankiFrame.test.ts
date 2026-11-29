@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { deepLinkStart } from './deepLinks'
 import {
   FRAME_BRIDGE_SCRIPT,
   MAX_FRAME_HEIGHT,
@@ -82,7 +84,17 @@ describe('AnkiConnect calls', () => {
 })
 
 describe('bridge script', () => {
-  it('is valid JavaScript after the nonce is filled in', () => {
+  it('runs the injected deepLinkStart on its own, as the frame does', () => {
+    // 注入 iframe 的是函式原始碼：在全域範圍重新建立它，參照到模組裡其他名稱時這裡會丟 ReferenceError
+    expect(FRAME_BRIDGE_SCRIPT).toContain(deepLinkStart.toString())
+    const isolated = new Function(`return (${deepLinkStart.toString()})`)() as typeof deepLinkStart
+    const cases = JSON.parse(
+      readFileSync(new URL('../../../shared/deep_link_cases.json', import.meta.url), 'utf-8'),
+    ) as { links: { href: string; start: string | null }[] }
+    for (const { href, start } of cases.links) expect(isolated(href)).toBe(start)
+  })
+
+  it('compiles after the nonce is filled in', () => {
     // String.raw 模板中誤寫的 ${ 會被插值成別的內容，tsc 與 eslint 都看不到
     expect(() => new Function(FRAME_BRIDGE_SCRIPT.replace('__NONCE__', 'abc123'))).not.toThrow()
   })

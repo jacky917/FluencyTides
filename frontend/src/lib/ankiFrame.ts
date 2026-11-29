@@ -115,6 +115,12 @@ export interface DeepLinkMessage {
 /** 深連結 `start` 參數的長度上限（TG 只收 64 字元，留餘裕）。Max `start` length. */
 export const MAX_DEEP_LINK_LENGTH = 256
 
+/**
+ * 按著卡面多久之內點到的深連結算使用者按的（毫秒）：人脈卡長按 3 秒觸發，留餘裕。
+ * How long a press on the card face counts as the user's, for long presses.
+ */
+const PRESS_WINDOW_MS = 10_000
+
 /** iframe → 網頁：模板呼叫了網頁版不支援的 AnkiConnect 動作。Frame → parent: an unsupported call. */
 export interface FrameNoticeMessage {
   type: 'anki-frame-notice'
@@ -255,10 +261,11 @@ export function isBareMediaName(name: string): boolean {
  *   `div`，只能從樣式判斷；選取文字時不算。等一下雙擊的時間才通知，雙擊選字不會翻面。
  * - 回報內容高度，並把 iframe 內的腳本錯誤轉給網頁顯示。
  * - TG 深連結（D1）：在 `window` 的 capture 階段攔點擊，往上找到 `<a href>`；是 `t.me`／`tg://` 連結、動作在名單內、
- *   而且使用者真的點過（`navigator.userActivation`；模板自己發出的跳轉不算）時才 `preventDefault`，把 `start`
- *   參數交給網頁（`anki-deep-link`）。其他連結完全不碰，瀏覽器照原本的方式開 TG。模板的三種跳法都會經過這裡：
- *   一般連結、長按時的 `a.click()`（程式觸發的點擊一樣有 capture 階段）、口說卡在 body 的 capture 階段
- *   「先存檔再改網址」（`window` 的 capture 比它早）。
+ *   而且使用者真的按過時才 `preventDefault`，把 `start` 參數交給網頁（`anki-deep-link`）。「真的按過」是
+ *   `navigator.userActivation` 還有效，或使用者的手指／滑鼠此刻還按在卡面上（長按：觸控的 `pointerdown` 不算 activation，
+ *   要放開才算，長按 3 秒觸發時手指還沒放開）；沒有 `userActivation` 的瀏覽器照樣攔。模板載入時自己發出的跳轉不攔。
+ *   其他連結完全不碰，瀏覽器照原本的方式開 TG。模板的三種跳法都會經過這裡：一般連結、長按時的 `a.click()`
+ *   （程式觸發的點擊一樣有 capture 階段）、口說卡在 body 的 capture 階段「先存檔再改網址」（`window` 的 capture 比它早）。
  *
  * The bridge script, injected before the template scripts.
  */
@@ -387,6 +394,14 @@ export const FRAME_BRIDGE_SCRIPT = String.raw`(() => {
     // TG 深連結：名單內的動作交給網頁處理，其他照舊開 TG（D1）
     const deepLinkActions = new Set(__DEEP_LINK_ACTIONS__);
     const startOf = ${deepLinkStart.toString()};
+    // 使用者此刻按著卡面（只認瀏覽器發出的事件，模板做不出來）：長按觸發時 activation 可能還沒生效
+    let pressedAt = null;
+    window.addEventListener('pointerdown', (event) => {
+      if (event.isTrusted) pressedAt = Date.now();
+    }, true);
+    for (const type of ['pointerup', 'pointercancel']) {
+      window.addEventListener(type, () => { pressedAt = null; }, true);
+    }
     window.addEventListener('click', (event) => {
       if (deepLinkActions.size === 0) return;
       const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
@@ -395,9 +410,10 @@ export const FRAME_BRIDGE_SCRIPT = String.raw`(() => {
       if (start === null || start.length > ${MAX_DEEP_LINK_LENGTH}) return;
       const cut = start.indexOf('-');
       if (cut < 0 || !deepLinkActions.has(start.slice(0, cut))) return;
-      // 沒有 userActivation 的瀏覽器照樣攔；有的話只攔使用者剛點過的（模板自己發出的跳轉照舊）
+      // 沒有 userActivation 的瀏覽器照樣攔；有的話只攔使用者剛按過或正按著的（模板自己發出的跳轉照舊）
       const activation = navigator.userActivation;
-      if (activation && !activation.isActive) return;
+      const pressing = pressedAt !== null && Date.now() - pressedAt < ${PRESS_WINDOW_MS};
+      if (activation && !activation.isActive && !pressing) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       post({ type: 'anki-deep-link', start });
@@ -544,7 +560,7 @@ const FRAME_BASE_STYLE = `html{overflow-wrap:anywhere}
  * @param faceHtml - Anki 渲染好的正面或背面 HTML。The rendered face.
  * @param ord - 卡片模板序號（0 起算）。Template ordinal.
  * @param nonce - 這份文件的識別碼，只含英數字。Document identifier (alphanumeric).
- * @param deepLinkActions - 網頁處理的深連結動作（只含英數字）；空的時不攔任何深連結。The deep-link actions the
+ * @param deepLinkActions - 網頁處理的深連結動作（不是英數字的名稱會被略過）；空的時不攔任何深連結。The deep-link actions the
  *   web handles; none are intercepted when empty.
  * @returns 完整的 HTML 文件。The full document.
  */

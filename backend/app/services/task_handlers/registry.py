@@ -515,10 +515,12 @@ def _action_problems(handler: BaseHandler) -> list[str]:
 
     Every declared action needs an ``ActionParams`` model (the web API validates with it) and nothing else may have
     one; media parameters must be fields of that model with a known kind; ``set_toggle`` is declared exactly when
-    there are switches, with ``SetToggleParams``; switch names are unique and no two switches share a tag.
+    there are switches, with ``SetToggleParams``; switch names are unique and no two switches share a tag; every card
+    section names at least one field (whether the fields exist is checked by ``_unknown_declared_fields``).
 
     每個宣告的動作都要有 ``ActionParams`` 模型（網頁 API 用它驗證），沒宣告的動作不能有；媒體參數要是那個模型的
-    欄位、種類要認得；有開關才宣告 ``set_toggle``，模型是 ``SetToggleParams``；開關名稱不重複，兩個開關不共用標籤。
+    欄位、種類要認得；有開關才宣告 ``set_toggle``，模型是 ``SetToggleParams``；開關名稱不重複，兩個開關不共用標籤；
+    每個卡面區塊至少有一個欄位（欄位存不存在由 ``_unknown_declared_fields`` 檢查）。
 
     Args:
         handler: the handler to check
@@ -575,6 +577,9 @@ def _action_problems(handler: BaseHandler) -> list[str]:
     tags = [tag for toggle in handler.CARD_TOGGLES for tag in toggle.tags()]
     if len(set(tags)) != len(tags):
         problems.append(f"CARD_TOGGLES 有兩個開關用到同一個標籤：{tags}")
+    empty_sections = [section for section, fields in handler.CARD_SECTIONS.items() if not fields]
+    if empty_sections:
+        problems.append(f"CARD_SECTIONS 的區塊 {empty_sections} 沒有欄位")
     return problems
 
 
@@ -602,6 +607,7 @@ def _unknown_declared_fields(handler: BaseHandler) -> list[str]:
         "MEDIA_FIELDS": tuple(handler.MEDIA_FIELDS),
         "GRAPH": handler.GRAPH.field_names(),
         "CARD_TOGGLES": tuple(field for toggle in handler.CARD_TOGGLES for field in toggle.fields),
+        "CARD_SECTIONS": tuple(field for fields in handler.CARD_SECTIONS.values() for field in fields),
     }
     if not any(declared.values()):
         return []
