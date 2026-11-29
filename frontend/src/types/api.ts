@@ -778,26 +778,33 @@ export interface DashboardReviews {
 }
 
 /**
- * 最後一次 AnkiWeb 同步。`kind`：成功 `ok`；要人工處理 `full_sync`（需要全量同步或衝突）、`not_logged_in`；
- * Anki 連不上 `unreachable`、沒有回應 `timeout`；其他 `failed`。
- * The last AnkiWeb sync and why it failed.
+ * 同步失敗的原因：要人工處理 `full_sync`（需要全量同步或衝突）、`not_logged_in`（沒登入 AnkiWeb）；
+ * 連不上 AnkiConnect `unreachable`（含代理回 502 之類）、沒有在時間內回應 `timeout`；其他 `failed`。
+ * Why a sync failed.
  */
-export interface DashboardSyncStatus {
-  at: string;
-  ok: boolean;
-  kind: 'ok' | 'full_sync' | 'not_logged_in' | 'unreachable' | 'timeout' | 'failed';
-  error: string | null;
-}
+export type DashboardSyncFailureKind = 'full_sync' | 'not_logged_in' | 'unreachable' | 'timeout' | 'failed';
+
+/** 同步結果的種類：成功 `ok` 或失敗的原因。The sync outcome kind. */
+export type DashboardSyncKind = 'ok' | DashboardSyncFailureKind;
+
+/** 最後一次 AnkiWeb 同步；`ok` 與 `kind` 一定一致。The last AnkiWeb sync; `ok` always agrees with `kind`. */
+export type DashboardSyncStatus =
+  | { at: string; ok: true; kind: 'ok'; error: null }
+  | { at: string; ok: false; kind: DashboardSyncFailureKind; error: string };
 
 /**
  * 某一種模型呼叫（文字 LLM 或語音評分）能不能用，依後端啟動以來真實呼叫的結果（不另外發測試請求）。
  * Whether one kind of model call works, from real calls since the backend started.
  */
 export interface DashboardCallStatus {
+  /** 最近一次成功的時間（ISO 8601，`APP_TIMEZONE`）；還沒有時為 null。The latest success. */
   last_success_at: string | null;
+  /** 最近一次失敗的時間；還沒有時為 null。The latest failure. */
   last_failure_at: string | null;
   /** 最近一次失敗的錯誤訊息第一行。The latest failure's first error line. */
   last_error: string | null;
+  /** 失敗的對象（例如模型標籤）；只在滑過時顯示。What failed, for the tooltip only. */
+  last_failure_source: string | null;
   /** 最近一次呼叫是否失敗（失敗晚於成功）。Whether the latest call failed. */
   failing: boolean;
   /** 全域設定目前不能用的原因（套件沒裝、`.env` 設定錯誤）。Why the global setting cannot be used. */

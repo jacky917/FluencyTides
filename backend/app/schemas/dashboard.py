@@ -1,6 +1,7 @@
 """Response models for the web dashboard.
 
-網頁儀表板的回應模型（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md）。
+網頁儀表板的回應模型（計畫書 docs/archive/dashboard_stats_FEAT_2026-11-28.md、
+docs/wip/dashboard_health_FEAT_2026-11-29.md）。
 
 The dashboard is one response made of independent sections; each one either carries its data or says why it
 could not be read, so Anki being down still leaves the other sections visible (plan D1).
@@ -12,7 +13,7 @@ could not be read, so Anki being down still leaves the other sections visible (p
 import datetime as dt
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.infrastructure.anki.client import SyncKind
 from app.services.create_session import DraftStatus
@@ -283,13 +284,18 @@ class AnkiStatus(BaseModel):
 
     AnkiConnect 有沒有回應。
 
+    ``reachable`` and ``kind`` must agree: ``reachable`` exactly when ``kind`` is ``ok``.
+
+    ``reachable`` 與 ``kind`` 必須一致：``kind`` 是 ``ok`` 時 ``reachable`` 才為真。
+
     Attributes:
         reachable: whether the ``version`` action succeeded
             ``version`` 動作是否成功
-        kind: ``ok``; ``unreachable`` (no connection, Anki is not running); ``timeout`` (no answer, Anki is
-            busy or stuck on a dialog); ``error`` (it answered with something unexpected)
-            ``ok``；``unreachable``（連不上，Anki 沒在跑）；``timeout``（沒有回應，Anki 忙碌中或卡在對話框）；
-            ``error``（有回應但內容不對）
+        kind: ``ok``; ``unreachable`` (no connection, or a transport or HTTP error such as a proxy's 502);
+            ``timeout`` (connected but no answer in time: Anki is busy or stuck on a dialog); ``error`` (it
+            answered with something unexpected)
+            ``ok``；``unreachable``（連線建立不起來，或傳輸、HTTP 錯誤，例如代理回 502）；``timeout``（連上了但
+            沒有在時間內回應：Anki 忙碌中或卡在對話框）；``error``（有回應但內容不對）
         version: the AnkiConnect API version
             AnkiConnect API 版本
         latency_ms: the round trip of that call in milliseconds
@@ -299,16 +305,26 @@ class AnkiStatus(BaseModel):
     """
 
     reachable: bool
-    kind: AnkiProbeKind = "ok"
+    kind: AnkiProbeKind
     version: int | None = None
     latency_ms: int | None = None
     error: str | None = None
+
+    @model_validator(mode="after")
+    def _reachable_matches_kind(self) -> "AnkiStatus":
+        if self.reachable != (self.kind == "ok"):
+            raise ValueError(f"AnkiStatus 的 reachable={self.reachable} 與 kind={self.kind} 不一致")
+        return self
 
 
 class SyncStatus(BaseModel):
     """The most recent AnkiWeb sync attempt since the backend started.
 
     後端啟動以來最近一次 AnkiWeb 同步。
+
+    ``ok`` and ``kind`` must agree: ``ok`` exactly when ``kind`` is ``ok``.
+
+    ``ok`` 與 ``kind`` 必須一致：``kind`` 是 ``ok`` 時 ``ok`` 才為真。
 
     Attributes:
         at: when it finished, ISO 8601 in ``APP_TIMEZONE``
@@ -325,8 +341,14 @@ class SyncStatus(BaseModel):
 
     at: str
     ok: bool
-    kind: SyncKind = "ok"
+    kind: SyncKind
     error: str | None = None
+
+    @model_validator(mode="after")
+    def _ok_matches_kind(self) -> "SyncStatus":
+        if self.ok != (self.kind == "ok"):
+            raise ValueError(f"SyncStatus 的 ok={self.ok} 與 kind={self.kind} 不一致")
+        return self
 
 
 class DatabaseStatus(BaseModel):
@@ -351,9 +373,13 @@ class CallStatus(BaseModel):
     某一種模型呼叫（文字 LLM 或語音評分）能不能用，依真實呼叫的結果。
 
     No test request is sent; the times come from the in-memory records of real calls since the backend
-    started (``app.infrastructure.call_record``).
+    started (``app.infrastructure.call_record``). The record covers every route key and model of this kind
+    (a rarely used route failing also counts, until any call succeeds again), while ``problem`` only checks
+    the global setting.
 
     不另外發測試請求；時間來自後端啟動以來真實呼叫的記憶體紀錄（``app.infrastructure.call_record``）。
+    紀錄涵蓋這一種呼叫的所有用途鍵與模型（冷門用途鍵失敗也算，直到任何一次呼叫又成功），``problem``
+    則只檢查全域設定。
 
     Attributes:
         last_success_at: the latest successful call, ISO 8601 in ``APP_TIMEZONE``; ``None`` if none yet
@@ -362,6 +388,8 @@ class CallStatus(BaseModel):
             最近一次失敗的時間；還沒有時為 ``None``
         last_error: the first line of the latest failure's error
             最近一次失敗的錯誤訊息第一行
+        last_failure_source: what failed, for example the client's model label; shown only on hover
+            失敗的對象，例如客戶端的模型標籤；只在滑過時顯示
         failing: whether the latest call failed (a failure later than the latest success)
             最近一次呼叫是否失敗（失敗晚於最近一次成功）
         problem: why the global setting cannot be used right now (a package missing, ``.env`` misconfigured);
@@ -372,6 +400,7 @@ class CallStatus(BaseModel):
     last_success_at: str | None = None
     last_failure_at: str | None = None
     last_error: str | None = None
+    last_failure_source: str | None = None
     failing: bool = False
     problem: str | None = None
 

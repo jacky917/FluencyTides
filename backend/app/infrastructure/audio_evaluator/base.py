@@ -82,15 +82,18 @@ class BaseAudioEvaluator(abc.ABC):
         把子類別 ``evaluate_audio`` 的每次呼叫記下來，給儀表板看能不能用。
 
         See ``app.infrastructure.call_record``; return values and exceptions are unchanged.
+        ``AudioNotScoredError`` is not recorded as a failure.
 
-        見 ``app.infrastructure.call_record``；回傳值與例外不變。
+        見 ``app.infrastructure.call_record``；回傳值與例外不變。``AudioNotScoredError`` 不記成失敗。
 
         Args:
             **kwargs: passed on to ``object.__init_subclass__``
                 原樣交給 ``object.__init_subclass__``
         """
         super().__init_subclass__(**kwargs)
-        record_subclass_method(cls, "evaluate_audio", speech_eval_calls)
+        # A recording that cannot be scored (no speech, no reference answer) is an expected outcome, not a
+        # broken evaluator. 錄音無法評分（沒有語音、沒有參考答案）是預期內的結果，不是評分器壞了。
+        record_subclass_method(cls, "evaluate_audio", speech_eval_calls, not_failures=(AudioNotScoredError,))
 
     @abc.abstractmethod
     async def evaluate_audio(

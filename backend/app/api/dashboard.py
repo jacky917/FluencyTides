@@ -64,8 +64,8 @@ async def get_dashboard(
     response_model=SyncStatus | None,
     summary="馬上同步 AnkiWeb",
     description=(
-        "不受 10 秒防抖限制，最長等 60 秒；結果（kind：ok、full_sync、not_logged_in、unreachable、timeout、"
-        "failed）同時記成「最後一次同步」。同步失敗也回 200。"
+        "不受 10 秒防抖限制，最長約等 60 秒；結果（kind：ok、full_sync、not_logged_in、unreachable、timeout、"
+        "failed）同時記成「最後一次同步」。同步失敗也回 200；什麼都沒記下時（不應發生）回 null。"
     ),
 )
 async def sync_dashboard(anki: AnkiClient = Depends(get_anki_client)) -> SyncStatus | None:

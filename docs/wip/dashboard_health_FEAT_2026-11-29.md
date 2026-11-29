@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-11-29 |
 | **性質** | 新增機能設計 + 實作工作項（接續已完成的儀表板計畫） |
-| **狀態** | 🚧 實作中（2026-11-29，D1–D3 方向與 §8 的 Q1–Q7 全部照建議，使用者確認） |
+| **狀態** | 🚧 實作完成、待 PR（2026-11-29；D1–D3 與 §8 的 Q1–Q7 照建議，多面向審查後 Q1 修訂見 §8；實作紀錄見 §10） |
 | **範圍** | 後端：新端點 `POST /api/v1/dashboard/sync`；同步失敗依原因分類；LLM 與語音評分記下最近一次成功（與失敗）的時間；系統狀態拿掉模型名稱。前端：「重新整理」先同步再重讀、動畫持續到結束；燈號右邊寫一行簡短原因，手機也不換行 |
 | **不動** | 儀表板其他區塊（今日、卡片數量、趨勢、待處理）；快取規則（60 秒，自動重抓不同步）；工具設定頁（模型名稱繼續在那裡看）；`GET /api/health` |
 | **PR / 進度** | 分支 `feat/dashboard-health`（從 `origin/main`） |
@@ -45,25 +45,28 @@
   1. 呼叫同步，按鈕文字「同步中…」、圖示轉圈、不能再按。
   2. 不論同步成功與否，接著用 `refresh=true` 重讀儀表板，按鈕文字「讀取中…」。
   3. 都結束才停止轉圈。
-- 同步失敗不擋重讀：重讀之後，燈號與系統狀態會顯示這次同步的原因。
-- 只有手動按才同步；切回分頁、60 秒到期的自動重抓維持原樣（不同步）。
+- 同步失敗不擋重讀：重讀之後，燈號與系統狀態會顯示這次同步的原因。同步**請求本身**失敗（送不出去、後端回錯誤）時跳提示，並在下一次同步請求成功之前亮黃燈「同步請求失敗」。
+- 只有頁首的「重新整理」會同步；切回分頁、60 秒到期的自動重抓、各區塊錯誤裡的「重試」都只重讀、不同步。
 - **和儀表板計畫「只讀不寫」的非目標**：同步會把 Anki 的變更推上或拉下 AnkiWeb，不是單純讀取。這是使用者明確要求的例外，只發生在手動按「重新整理」時。
 
 ### D2 同步失敗的分類
 
-`AnkiClient.sync` 記錄的 `SyncRecord` 多一個 `kind`，依失敗原因分成：
+`AnkiClient.sync` 記錄的 `SyncRecord` 多一個 `kind`（必填，和 `ok` 必須一致），依失敗原因分成：
 
-| `kind` | 怎麼判斷 | 燈號 | 燈號右邊的文字 |
+| `kind` | 怎麼判斷 | 頁首燈號 | 燈號右邊的文字 |
 |---|---|---|---|
 | `ok` | 同步成功 | 綠 | （不寫） |
-| `manual` | AnkiConnect 回報需要全量同步或衝突：錯誤訊息含 `Sync status`（AnkiConnect 的 `sync` 在 `out.required` 不是「沒有變更」或「一般同步」時丟出 `Sync status X not one of …`）或 `ChangesRequired`；或沒登入 AnkiWeb（`sync: auth not configured`） | 黃 | 「Anki需要手動同步」；沒登入時「Anki未登入AnkiWeb」 |
-| `unreachable` | 連不上 AnkiConnect（連線被拒） | 紅 | 「Anki連不上」 |
-| `timeout` | 同步逾時（60 秒）。Anki 跳出對話框（例如全量同步的確認）時，AnkiConnect 的請求會一直等不到回應 | 紅（Q1） | 「Anki沒有回應」 |
-| `failed` | 其他失敗（AnkiWeb 暫時不通、網路錯誤等） | 黃 | 「同步失敗」 |
+| `full_sync` | AnkiConnect 回報需要全量同步或衝突：錯誤訊息含 `Sync status`（AnkiConnect 的 `sync` 在 `out.required` 不是「沒有變更」或「一般同步」時丟出 `Sync status N not one of …`）或 `ChangesRequired` | 黃 | 「Anki需要手動同步」 |
+| `not_logged_in` | 沒登入 AnkiWeb（`sync: auth not configured`） | 黃 | 「Anki未登入AnkiWeb」 |
+| `unreachable` | 連不上 AnkiConnect：連線被拒、連線階段逾時（主機或網路不通）、傳輸或 HTTP 錯誤（例如代理回 502） | 黃（Q1 修訂） | 「上次同步Anki沒回應」 |
+| `timeout` | 連上了但沒有在時間內回應（60 秒）。Anki 跳出對話框（例如全量同步的確認）時，請求會一直等不到回應 | 黃（Q1 修訂） | 「上次同步Anki沒回應」 |
+| `failed` | 其他失敗（AnkiWeb 拒絕、帳密失效等）；以及之後新增、前端還不認得的原因 | 黃 | 「AnkiWeb同步失敗」 |
 
-- 兩段錯誤訊息的文字依 AnkiConnect 原始碼（`Sync status`、`ChangesRequired` 已經是現有程式在辨認的字樣），實作時再對照 NAS 上的 AnkiConnect 版本確認。
-- 判斷要在 `AnkiConnectError` 把原始訊息換成友善提示之前做：`AnkiConnectError` 多一個屬性（例如 `needs_manual_sync`），在 `__init__` 換訊息時一起設定，`sync` 依它分類。
-- 系統狀態的「AnkiWeb 同步」那一列沿用這個分類，細節寫完整的錯誤訊息（例如「請打開電腦版 Anki 檢查同步狀態，可能需要手動選擇上傳到 AnkiWeb」）。
+- 同步紀錄只在下一次同步才更新，所以它的「連不上」「沒有回應」只算黃燈並寫出時間；**現在**連不連得到由 AnkiConnect 的檢查決定（D4 的紅燈）。按重新整理時，同步逾時後緊接著的檢查若仍逾時，照樣紅燈。
+- 錯誤訊息的文字依 AnkiConnect 原始碼（`Sync status`、`ChangesRequired` 原本就是程式在辨認的字樣），實作時已用 `httpx.MockTransport` 模擬各種回應測過；NAS 上的實際訊息要在正式機遇到時確認。
+- 判斷在 `AnkiConnectError` 把原始訊息換成友善提示之前做：`AnkiConnectError.sync_issue`（`full_sync`、`not_logged_in` 或 `None`）在 `__init__` 換訊息時一起設定，`sync_failure_kind` 依它分類。逾時另拋 `AnkiConnectTimeoutError`（子類別，原本的 `except AnkiConnectError` 照常運作）；連線階段的逾時不重試，避免同步時等上三倍時間。
+- **全量同步的說明依方向**：`Sync status N` 的 N 是 Anki 的 `ChangesRequired`。2 雙方都有變更，要人決定保留哪一邊（選錯會蓋掉另一邊的複習紀錄）；3 本機是空的，選「從 AnkiWeb 下載」；4 AnkiWeb 上沒有資料，選「上傳到 AnkiWeb」；其他或沒有狀態碼時寫通用說明。訊息保留狀態碼。原本的訊息一律叫人「上傳到 AnkiWeb」，可能蓋掉手機上的複習。
+- 系統狀態的「AnkiWeb 同步」那一列沿用這個分類，細節寫完整的說明；`failed` 另加「請到電腦版 Anki 手動同步一次確認」。同步失敗的 warning log 也記下 `kind`。
 - 「這次啟動後還沒同步」維持灰色、不算進燈號，提示「按重新整理會同步」。
 
 ### D3 LLM 只看最近一次成功的時間（使用者決定，2026-11-29）
@@ -71,7 +74,9 @@
 - 不主動發請求檢查；在真實呼叫的共同入口記下結果，只存記憶體（和同步紀錄相同，重啟就清空）。
   - **文字 LLM**：`BaseLLMClient` 子類別的 `generate_structured_data`（所有文字 LLM 呼叫的入口），在基底類別包一層（例如 `__init_subclass__` 包住子類別的實作），成功時記時間。
   - **語音評分**：`BaseAudioEvaluator` 子類別的 `evaluate_audio`，同樣方式。`stt_llm` 評分內部會呼叫文字 LLM，所以一次語音評分也會更新文字 LLM 的時間，這是對的（文字 LLM 確實被成功呼叫了）。
-  - 實作時先確認沒有呼叫繞過這兩個入口（例如直接呼叫 SDK）。
+  - 已確認沒有呼叫繞過這兩個入口：SDK 的 import 只在各個客戶端子類別、`endpoints.py`、`stt/whisper_client.py`；服務層都經過 `generate_structured_data`，語音評分器的 SDK 呼叫都在 `evaluate_audio` 裡。
+  - 「錄音無法評分」（`AudioNotScoredError`：沒有偵測到語音、沒有參考答案）是預期內的結果，不記成失敗。取消（包括呼叫端自己的逾時）不記錄。只看呼叫本身有沒有拋出例外：呼叫端事後驗證輸出失敗，仍算成功。
+  - 一筆紀錄涵蓋同一種呼叫的所有用途鍵與模型；失敗時記下是哪個模型（`last_failure_source`），只放在滑過那一列狀態時的說明，畫面上不寫模型名稱。
 - 系統狀態：拿掉「全域（文字）」「全域（語音）」的模型名稱列，改成兩列：
   - 「文字 LLM」：「3 分鐘前成功」；這次啟動後還沒呼叫過時灰色「這次啟動後還沒用過」。
   - 「語音評分」：同上。
@@ -88,17 +93,22 @@
   | 優先 | 燈號 | 文字 | 情況 |
   |---|---|---|---|
   | 1 | 紅 | 後端連不上 | 整頁讀不到、背景重抓或重新整理失敗 |
-  | 2 | 紅 | Anki連不上 | AnkiConnect 連線被拒 |
-  | 3 | 紅 | Anki沒有回應 | AnkiConnect 或同步逾時（Q1） |
-  | 4 | 黃 | Anki需要手動同步 | D2 的 `manual` |
-  | 5 | 黃 | Anki未登入AnkiWeb | D2 的 `manual`（沒登入） |
-  | 6 | 黃 | 同步失敗 | D2 的 `failed` |
-  | 7 | 黃 | 資料庫連不上 | 語料資料庫 `SELECT 1` 失敗 |
-  | 8 | 黃 | LLM最近失敗 | 最近一次失敗晚於最近一次成功（Q2） |
-| 9 | 黃 | LLM設定有問題 | 端點需要的套件沒裝、`.env` 設定錯誤（Q3） |
-  | 10 | 黃 | 部分資料讀不到 | Anki 連得到，但某個區塊失敗（`ANKI_ERROR`、`INTERNAL`）或草稿讀不到 |
+  | 2 | 紅 | Anki連不上 | AnkiConnect 的檢查現在連不上（`unreachable`） |
+  | 3 | 紅 | Anki沒有回應 | AnkiConnect 的檢查現在逾時（`timeout`，Q1 修訂） |
+  | 4 | 黃 | 同步請求失敗 | 這次按重新整理時，同步請求本身失敗（D1） |
+  | 5 | 黃 | Anki需要手動同步 | D2 的 `full_sync` |
+  | 6 | 黃 | Anki未登入AnkiWeb | D2 的 `not_logged_in` |
+  | 7 | 黃 | 上次同步Anki沒回應 | D2 的 `unreachable`、`timeout`（Anki 現在也連不上時不另外列） |
+  | 8 | 黃 | AnkiWeb同步失敗 | D2 的 `failed` 與不認得的原因 |
+  | 9 | 黃 | AnkiConnect回應異常 | AnkiConnect 有回應但內容不對（`AnkiStatus.kind = error`） |
+  | 10 | 黃 | 資料庫連不上 | 語料資料庫 `SELECT 1` 失敗 |
+  | 11 | 黃 | LLM最近失敗 | 最近一次失敗晚於最近一次成功（Q2） |
+  | 12 | 黃 | LLM設定有問題 | 端點需要的套件沒裝、`.env` 設定錯誤（Q3） |
+  | 13 | 黃 | 讀不到模型設定 | 讀不到能力路由的設定，無法做上一項檢查 |
+  | 14 | 黃 | 建卡草稿讀不到 | 讀草稿時發生意外錯誤（不受 Anki 影響，一律列出） |
+  | 15 | 黃 | 部分資料讀不到 | Anki 現在連得到，但今日、複習趨勢、卡片數量或頑固卡讀不到；滑過時列出是哪些 |
 
-- 「Anki連不上」「Anki沒有回應」從 AnkiConnect 的探測結果判斷（`system.anki`）；探測要區分連線被拒與逾時，`AnkiStatus` 多一個 `kind`（`ok`、`unreachable`、`timeout`、`error`）。
+- 紅燈只看**現在**的 AnkiConnect 檢查（`system.anki`）；`AnkiStatus.kind` 區分 `ok`、`unreachable`、`timeout`、`error`，和 `reachable` 必須一致。Anki 現在連不上時各區塊一定讀不到，不另外列「部分資料讀不到」。
 - 判斷寫成一個純函式（`lib/dashboard.ts`，取代現在的 `failedParts`），回傳燈號顏色、主要文字與全部問題清單，附測試。
 
 ### D5 手機不換行
@@ -111,26 +121,27 @@
 
 ### D6 頁首燈號與系統狀態的一致
 
-- 燈號依 D4 的優先順序；系統狀態每一列的圖示用同一套顏色（紅只給連不上、沒有回應；需要人工處理是黃）。
-- 現在的「AnkiConnect 連不上」在系統狀態裡是紅色叉叉，維持；「AnkiWeb 同步」失敗目前是黃色，`manual` 也是黃色，但文字改成「需要手動同步」。
+- 燈號依 D4 的優先順序；系統狀態每一列的圖示用同一套顏色：紅只給現在連不上、沒有回應（後端、AnkiConnect），需要人工處理與過去的同步紀錄是黃。
+- 「AnkiConnect」連不上、沒有回應是紅色，回應異常是黃色；「AnkiWeb 同步」一律黃色（`full_sync` 寫「需要手動同步」，連不上與逾時寫出時間）；「語料資料庫」連不上從紅色改成黃色。
 
 ## 4. 改動清單
 
 **後端**
 
-- `backend/app/infrastructure/anki/client.py`：`AnkiConnectError` 記下是否需要手動同步；`SyncRecord.kind`；`sync` 依 D2 分類（含逾時）。
-- `backend/app/services/dashboard_service.py`：`sync_now()`（給新端點）；`_probe_anki` 區分連線被拒與逾時；系統狀態改成 LLM 最近成功時間；拿掉 `read_global_models`。
-- `backend/app/schemas/dashboard.py`：`SyncStatus.kind`、`AnkiStatus.kind`；`SystemStatus` 拿掉 `models`、`models_db_ok`、`models_error`，加 `llm`、`voice`（最近一次成功與失敗的時間、失敗原因、設定問題）；`DashboardResponse.cacheable()` 跟著調整。
+- `backend/app/infrastructure/anki/client.py`：`AnkiConnectError.sync_issue` 與依方向的全量同步說明；`AnkiConnectTimeoutError`；連線階段逾時歸成連不上、不重試；`SyncRecord.kind`（必填、和 `ok` 一致）與 `sync_failure_kind`；`sync` 依 D2 分類並在 log 記下 `kind`。
+- `backend/app/services/dashboard_service.py`：`sync_now()`（給新端點）；`_probe_anki` 區分連不上、逾時與回應異常；`read_llm_settings` 取代 `read_global_models`；`call_status`、`sync_status`；快取命中時 `with_live_state` 重讀草稿、最後一次同步與模型呼叫紀錄。
+- `backend/app/schemas/dashboard.py`：`SyncStatus.kind`、`AnkiStatus.kind`（必填，和 `ok`／`reachable` 一致）；`SystemStatus` 拿掉 `models`、`models_db_ok`、`models_error`，加 `text_llm`、`speech_eval`（`CallStatus`：最近一次成功與失敗的時間、失敗原因與對象、設定問題）、`llm_settings_error`；`DashboardResponse.cacheable()` 跟著調整。
 - `backend/app/api/dashboard.py`：`POST /dashboard/sync`。
-- 新的「最近一次呼叫」紀錄：放在 `app/infrastructure/llm/` 與 `audio_evaluator/` 共用的小模組（例如 `app/infrastructure/usage_record.py`），基底類別包住子類別的入口。
-- 測試：同步分類（各種錯誤訊息、逾時）、新端點、探測分類、LLM 與語音紀錄（成功、失敗、子類別被包到）、`cacheable()`。
+- `backend/app/infrastructure/call_record.py`（新）：最近一次呼叫的紀錄；`BaseLLMClient`、`BaseAudioEvaluator` 的 `__init_subclass__` 包住子類別的入口（語音評分排除 `AudioNotScoredError`）。
+- `backend/Dockerfile`：不能加 `--workers` 的說明補上這些記憶體紀錄。
+- 測試：同步分類（各種錯誤訊息、全量同步的方向、用真的客戶端模擬逾時、連線失敗、502）、新端點（含沒帶金鑰回 401、同步拋例外仍回 200）、探測分類、紀錄的一致性檢查、LLM 與語音紀錄（成功、失敗、繼承只包一次、無法評分不算失敗、取消不記錄、記錄出錯不取代原本的例外、記下失敗的對象）、快取命中時的即時狀態、`cacheable()`。
 
 **前端**
 
 - `frontend/src/api/client.ts`、`types/api.ts`：`syncDashboard()`；型別跟著後端。
-- `frontend/src/pages/Dashboard.tsx`：重新整理＝同步＋重讀，按鈕文字與動畫；燈號旁的原因文字；窄螢幕的頁首。
-- `frontend/src/lib/dashboard.ts`：D4 的判斷函式（取代 `failedParts`），附測試。
-- `frontend/src/components/dashboard/SystemSection.tsx`：同步列依 `kind` 顯示；LLM 兩列改成最近成功時間。
+- `frontend/src/pages/Dashboard.tsx`：重新整理＝同步＋重讀，按鈕文字與動畫；同步請求失敗的狀態；各區塊的「重試」只重讀；燈號旁的原因文字；窄螢幕的頁首。
+- `frontend/src/lib/dashboard.ts`：`headerStatus`（D4，取代 `failedParts`）、`syncLine`、`callLine`，附測試。
+- `frontend/src/components/dashboard/SystemSection.tsx`、`parts.tsx`：同步列依 `kind` 顯示；LLM 兩列改成最近一次結果；狀態列可帶滑過說明。
 
 ## 5. 實作順序
 
@@ -146,20 +157,23 @@
 
 - **AnkiConnect 在全量同步時的實際行為**：依 AnkiConnect 原始碼，`sync` 在需要全量同步時丟出 `Sync status …`；但 NAS 上的 Anki 版本若會先跳出對話框，請求可能變成一直等到逾時（D2 的 `timeout`）。兩種都有對應的文字，實際是哪一種要在正式機遇到時確認。
 - **同步會寫入**：手動按「重新整理」等於要求一次同步；若 Anki 本地有尚未同步的變更，會被推上 AnkiWeb。這是預期行為，但要在計畫書與按鈕的提示寫清楚（例如滑過時「同步 AnkiWeb 並重新讀取」）。
-- **同步很慢**：最壞 60 秒，期間按鈕一直轉；60 秒後記成「Anki沒有回應」。
+- **同步很慢**：最壞約 60 秒（連線中斷會重試），期間按鈕一直轉；逾時後記成 `timeout`。
+- **背景同步期間的檢查**：Anki 在同步時主執行緒忙碌，這時自動重抓的 AnkiConnect 檢查可能逾時，頁首會短暫亮紅燈「Anki沒有回應」，同步結束後恢復。
 - **紀錄只在記憶體**：部署重啟後同步與 LLM 都回到「這次啟動後還沒…」，是預期行為。
 - **包住子類別的入口**：用 `__init_subclass__` 包方法要注意子類別再被繼承時不要包兩次、不要改變例外型別與回傳值；測試要涵蓋。
 
 ## 7. 驗收
 
-- [ ] 按「重新整理」：轉圈持續到同步與重讀都結束，按鈕文字依序「同步中…」「讀取中…」，期間不能重按。
-- [ ] 同步成功後「AnkiWeb 同步」顯示「剛剛成功」，燈號綠燈。
-- [ ] 模擬全量同步錯誤：燈號黃燈，右邊寫「Anki需要手動同步」；系統狀態寫出完整說明。
-- [ ] AnkiConnect 連不上：紅燈「Anki連不上」；後端連不上：紅燈「後端連不上」。
-- [ ] 同時有多個問題時只寫最重要的一個，滑過列出全部。
-- [ ] 系統狀態沒有模型名稱；「文字 LLM」「語音評分」顯示最近一次成功的時間或「這次啟動後還沒用過」。
-- [ ] 375px 寬時頁首不換行。
-- [ ] 後端 pytest、前端 tsc、eslint、vitest、build 通過。
+以下用假後端（真實的儀表板路由，加上假 Anki）在瀏覽器確認；正式機的 AnkiConnect 實際訊息待遇到時確認。
+
+- [x] 按「重新整理」：轉圈持續到同步與重讀都結束，按鈕文字依序「同步中…」「讀取中…」，期間不能重按。
+- [x] 同步成功後「AnkiWeb 同步」顯示「剛剛成功」，燈號綠燈。
+- [x] 模擬全量同步錯誤：燈號黃燈，右邊寫「Anki需要手動同步」；系統狀態寫出依方向的說明。
+- [x] AnkiConnect 連不上：紅燈「Anki連不上」；後端連不上：紅燈「後端連不上」。
+- [x] 同時有多個問題時只寫最重要的一個，滑過列出全部。
+- [x] 系統狀態沒有模型名稱；「文字 LLM」「語音評分」顯示最近一次結果或「這次啟動後還沒用過」。
+- [x] 375px 寬時頁首不換行。
+- [x] 後端 pytest、前端 tsc、eslint、vitest、build 通過。
 
 ## 8. 待決事項
 
@@ -182,6 +196,12 @@
 | Q6 | 窄螢幕的頁首 | 「更新於」收進燈號提示、重新整理只剩圖示；`sm` 以上不變 |
 | Q7 | 「部分資料讀不到」要不要寫字 | 寫 |
 
+修訂（2026-11-29，多面向審查後，使用者確認「全部照建議修」）：
+
+| # | 事項 | 修訂 |
+|---|---|---|
+| Q1 | 同步紀錄的連不上、逾時 | 改成黃燈「上次同步Anki沒回應」並寫出時間；紅燈只看**現在**的 AnkiConnect 檢查（連不上、沒有回應）。原因：同步紀錄只在下一次同步才更新，Anki 恢復後紅燈會一直亮著，還會蓋掉其他問題 |
+
 ## 9. 討論時的選項（留存）
 
 | # | 事項 | 選項 | 建議 |
@@ -193,3 +213,19 @@
 | Q5 | 綠燈時燈號右邊要不要寫字 | A. 不寫；B. 寫「正常」 | **A**：正常時不需要看，省下空間 |
 | Q6 | 窄螢幕的頁首 | A. 「更新於」收進燈號提示、重新整理只剩圖示；B. 兩行排列 | **A**：符合「手機不換行」；`sm` 以上不變 |
 | Q7 | 「部分資料讀不到」（Anki 連得到但某個區塊失敗）要不要寫字 | A. 寫「部分資料讀不到」；B. 只亮黃燈不寫 | **A**：和其他黃燈一致，滑過列出是哪些區塊 |
+
+## 10. 實作紀錄
+
+**2026-11-29，分支 `feat/dashboard-health`**
+
+- commit：計畫書；實作（S1–S3）；多面向審查後的修正。
+- 驗證：後端 2781 項、前端測試與 tsc、eslint、build 通過；用假後端在瀏覽器看過同步中、同步成功、需要全量同步（黃燈）、Anki 連不上（紅燈）、手機寬度。
+- 多面向審查（code、errors、tests、comments、types）沒有 Critical；修正的項目：
+  - 同步紀錄的連不上、逾時改成黃燈（Q1 修訂，見 §8）。
+  - 錄音無法評分（`AudioNotScoredError`）不再記成語音評分失敗。
+  - 全量同步的說明依 `ChangesRequired` 的方向，不再一律叫人上傳。
+  - `kind` 改成必填並檢查和 `ok`／`reachable` 一致；前端遇到不認得的值往「有問題」那邊顯示。
+  - 連線階段的逾時歸成連不上、不重試。
+  - 同步請求本身失敗時亮黃燈；各區塊的「重試」只重讀。
+  - 呼叫紀錄：記錄出錯不取代原本的例外；失敗時記下對象（只在滑過時顯示）。
+  - 註解、計畫書與實作對齊；補測試（401、真的客戶端模擬傳輸錯誤、取消、無法評分等）。

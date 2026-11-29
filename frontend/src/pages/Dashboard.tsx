@@ -10,7 +10,7 @@ import { ReviewTrendSection } from '../components/dashboard/ReviewTrendSection'
 import { SystemSection } from '../components/dashboard/SystemSection'
 import { TodaySection } from '../components/dashboard/TodaySection'
 import { describeApiError } from '../lib/apiError'
-import { clockTime, headerStatus, type HeaderStatus, type HeaderTone } from '../lib/dashboard'
+import { clockTime, headerStatus, issueText, type HeaderStatus, type HeaderTone } from '../lib/dashboard'
 import { cn } from '../lib/utils'
 
 /** 儀表板的 query key。The dashboard's query key. */
@@ -23,6 +23,8 @@ type RefreshPhase = 'idle' | 'syncing' | 'loading'
 
 const PHASE_LABELS: Record<RefreshPhase, string> = { idle: '重新整理', syncing: '同步中…', loading: '讀取中…' }
 
+// label 只在沒有問題清單時顯示（灰燈、綠燈）；黃燈、紅燈一定帶著問題，提示裡列的是問題。
+// The label shows only without issues (grey, green); amber and red always carry their issues.
 const TONE_STYLES: Record<HeaderTone, { light: string; text: string; label: string }> = {
   loading: { light: 'bg-muted-foreground/40 animate-pulse', text: '', label: '連線中' },
   ok: { light: 'bg-status-good', text: '', label: '全部正常' },
@@ -41,7 +43,7 @@ const TONE_STYLES: Record<HeaderTone, { light: string; text: string; label: stri
  */
 function StatusLight({ status, updatedAt }: { status: HeaderStatus; updatedAt: string | null }) {
   const style = TONE_STYLES[status.tone]
-  const summary = status.issues.length > 0 ? status.issues.join('、') : style.label
+  const summary = status.issues.length > 0 ? status.issues.map(issueText).join('、') : style.label
   const title = updatedAt ? `${summary}（更新於 ${updatedAt}）` : summary
   return (
     <span role="status" title={title} className="flex min-w-0 items-center gap-1.5">
@@ -57,8 +59,10 @@ function StatusLight({ status, updatedAt }: { status: HeaderStatus; updatedAt: s
 /**
  * 儀表板（總覽）：今日、複習趨勢、卡片數量、待處理、系統狀態
  * （`docs/archive/dashboard_stats_FEAT_2026-11-28.md`）。每個區塊各自顯示讀不到的原因，其他照常。
- * 「重新整理」先同步 AnkiWeb 再重讀（`docs/wip/dashboard_health_FEAT_2026-11-29.md` D1）。
- * The dashboard: each section shows its own failure; the refresh button syncs AnkiWeb, then reloads.
+ * 「重新整理」先同步 AnkiWeb 再重讀（`docs/wip/dashboard_health_FEAT_2026-11-29.md` D1）；各區塊的「重試」
+ * 只重讀，不同步。
+ * The dashboard: each section shows its own failure; the refresh button syncs AnkiWeb, then reloads, while a
+ * section's retry only reloads.
  * @returns 儀表板頁面 JSX。Dashboard page JSX.
  */
 export default function Dashboard() {
@@ -71,15 +75,23 @@ export default function Dashboard() {
     retry: 1,
   })
   const [phase, setPhase] = useState<RefreshPhase>('idle')
+  // 這次按重新整理時同步請求本身失敗的原因；下一次同步請求成功時清掉。Cleared by the next successful request.
+  const [syncRequestError, setSyncRequestError] = useState<string | null>(null)
   const refresh = useMutation({
-    mutationFn: async () => {
-      setPhase('syncing')
-      try {
-        // 同步的結果（成功或失敗的原因）會出現在重讀之後的儀表板；這裡只處理請求本身送不出去。
-        // The sync's outcome shows up in the reloaded dashboard; only a failed request is handled here.
-        await FluencyTidesAPI.syncDashboard()
-      } catch (err) {
-        toast.error('同步請求失敗，仍會重新讀取', { description: describeApiError(err).message })
+    mutationFn: async ({ sync }: { sync: boolean }) => {
+      if (sync) {
+        setPhase('syncing')
+        try {
+          // 同步的結果（成功或失敗的原因）會出現在重讀之後的儀表板；這裡只處理同步請求本身失敗
+          // （送不出去或後端回錯誤），它不會留在儀表板的資料裡，所以另外記著給燈號用。
+          // The sync's outcome shows up in the reloaded dashboard; a failed request itself is kept for the light.
+          await FluencyTidesAPI.syncDashboard()
+          setSyncRequestError(null)
+        } catch (err) {
+          const message = describeApiError(err).message
+          setSyncRequestError(message)
+          toast.error('同步請求失敗，仍會重新讀取', { description: message })
+        }
       }
       setPhase('loading')
       return FluencyTidesAPI.getDashboard(true)
@@ -88,7 +100,8 @@ export default function Dashboard() {
     onError: (err) => toast.error('重新整理失敗', { description: describeApiError(err).message }),
     onSettled: () => setPhase('idle'),
   })
-  const retry = () => refresh.mutate()
+  const syncAndReload = () => refresh.mutate({ sync: true })
+  const reload = () => refresh.mutate({ sync: false })
   // 沒有資料時整頁讀不到，顯示錯誤；已經有資料時是背景重抓失敗，照樣顯示舊資料（燈號是紅燈）。
   // No data: the whole page failed. With data: a refetch failed; the old data stays and the light is red.
   const failure = isError ? describeApiError(error) : null
@@ -97,7 +110,7 @@ export default function Dashboard() {
   // The light follows the latest attempt: red when a refetch or a manual refresh failed after the last data.
   const refreshFailedAt = refresh.isError ? refresh.submittedAt : 0
   const lastFailed = Math.max(isError ? errorUpdatedAt : 0, refreshFailedAt) > dataUpdatedAt
-  const status = headerStatus(data, lastFailed)
+  const status = headerStatus(data, { lastFailed, syncRequestError })
   const updatedAt = data ? clockTime(data.generated_at) : null
   const busy = refresh.isPending
 
@@ -117,7 +130,7 @@ export default function Dashboard() {
             variant="outline"
             size="sm"
             className="shrink-0"
-            onClick={retry}
+            onClick={syncAndReload}
             disabled={busy}
             aria-label={busy ? PHASE_LABELS[phase] : '同步 AnkiWeb 並重新讀取'}
             title="同步 AnkiWeb 並重新讀取"
@@ -137,9 +150,9 @@ export default function Dashboard() {
       <div className="grid gap-4 lg:grid-cols-2">
         {!backendError && (
           <>
-            <TodaySection section={data?.today} onRetry={retry} retrying={busy} />
-            <ReviewTrendSection section={data?.reviews} onRetry={retry} retrying={busy} />
-            <CardCountsSection section={data?.counts} onRetry={retry} retrying={busy} />
+            <TodaySection section={data?.today} onRetry={reload} retrying={busy} />
+            <ReviewTrendSection section={data?.reviews} onRetry={reload} retrying={busy} />
+            <CardCountsSection section={data?.counts} onRetry={reload} retrying={busy} />
             <PendingSection pending={data?.pending} />
           </>
         )}

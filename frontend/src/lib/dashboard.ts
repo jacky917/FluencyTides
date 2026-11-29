@@ -88,13 +88,21 @@ export function monthDay(day: string): string {
 /** 頁首燈號的顏色。The header light's colour. */
 export type HeaderTone = 'loading' | 'ok' | 'warn' | 'error'
 
+/** 頁首燈號的一個問題：燈號旁的簡短文字與滑過時的細節。One issue of the header light. */
+export interface HeaderIssue {
+  /** 燈號右邊顯示的簡短文字（中文 8 字左右）。The short text next to the light. */
+  text: string
+  /** 滑過時附在後面的細節，例如讀不到的區塊。Extra detail for the tooltip. */
+  detail?: string
+}
+
 /** 頁首燈號：顏色、燈號右邊的簡短原因與所有問題。The header light. */
 export interface HeaderStatus {
   tone: HeaderTone
   /** 燈號右邊的一行原因（最重要的那一個）；綠燈與灰燈時為 null。The reason shown next to the light. */
   text: string | null
   /** 所有問題，依重要程度；滑過時列出。Every issue, most important first. */
-  issues: string[]
+  issues: HeaderIssue[]
 }
 
 /** 各區塊的名稱，給「部分資料讀不到」列出是哪些。Section names for the partial-failure issue. */
@@ -105,56 +113,98 @@ const SECTION_NAMES: readonly [keyof Pick<DashboardResponse, 'today' | 'reviews'
 ]
 
 /**
- * 頁首燈號的判斷（`docs/wip/dashboard_health_FEAT_2026-11-29.md` D4）：紅燈只給完全連不上（後端、Anki），
- * 需要人工處理與其他問題是黃燈；燈號右邊只寫最重要的一個原因，滑過時列出全部。
- * The header light: red only when the backend or Anki cannot be reached at all, amber for everything
+ * 最後一次同步留下的問題（頁首用）。同步紀錄只在下一次同步才更新，所以它的「連不上」「沒有回應」只算黃燈，
+ * 現在連不連得到看 AnkiConnect 的檢查結果。
+ * The issue a past sync left; its "unreachable" and "timeout" are amber, since only the probe tells the present.
+ * @param sync - 最後一次同步；還沒同步過時為 null。The last sync, or null.
+ * @returns 問題；沒有問題時為 null。The issue, or null.
+ */
+function syncIssue(sync: DashboardSyncStatus | null): HeaderIssue | null {
+  if (!sync || sync.ok) return null
+  switch (sync.kind) {
+    case 'full_sync':
+      return { text: 'Anki需要手動同步' }
+    case 'not_logged_in':
+      return { text: 'Anki未登入AnkiWeb' }
+    case 'unreachable':
+    case 'timeout':
+      return { text: '上次同步Anki沒回應' }
+    default:
+      // failed，以及之後新增、這裡還不認得的原因：一律當成失敗。Unknown kinds count as failures too.
+      return { text: 'AnkiWeb同步失敗' }
+  }
+}
+
+/**
+ * 頁首燈號的判斷（`docs/wip/dashboard_health_FEAT_2026-11-29.md` D4）：紅燈只給「現在」完全連不上
+ * （後端讀不到，或 AnkiConnect 的檢查連不上、沒有回應）；需要人工處理與其他問題是黃燈。燈號右邊只寫最重要的
+ * 一個原因，滑過時列出全部。
+ * The header light: red only when the backend or Anki cannot be reached right now, amber for everything
  * else that went wrong; the most important reason is shown, all of them in the tooltip.
  * @param data - 儀表板；還沒有資料時為 undefined。The dashboard, or undefined before the first load.
- * @param lastFailed - 最近一次讀取（自動重抓或重新整理）是否失敗。Whether the latest fetch failed.
+ * @param state.lastFailed - 最近一次讀取（自動重抓或重新整理）是否失敗。Whether the latest fetch failed.
+ * @param state.syncRequestError - 這次按重新整理時，同步請求本身失敗的原因。Why the sync request failed.
  * @returns 燈號的顏色、原因與所有問題。The light's colour, reason, and issues.
  */
-export function headerStatus(data: DashboardResponse | undefined, lastFailed: boolean): HeaderStatus {
-  if (lastFailed) return { tone: 'error', text: '後端連不上', issues: ['後端連不上或回應錯誤'] }
+export function headerStatus(
+  data: DashboardResponse | undefined,
+  state: { lastFailed: boolean; syncRequestError?: string | null },
+): HeaderStatus {
+  if (state.lastFailed) return { tone: 'error', text: '後端連不上', issues: [{ text: '後端連不上或回應錯誤' }] }
   if (!data) return { tone: 'loading', text: null, issues: [] }
 
   const { system, pending } = data
-  const sync = system.last_sync
-  const errors: string[] = []
-  const warnings: string[] = []
-  if (system.anki.kind === 'unreachable' || sync?.kind === 'unreachable') errors.push('Anki連不上')
-  else if (system.anki.kind === 'timeout' || sync?.kind === 'timeout') errors.push('Anki沒有回應')
+  const errors: HeaderIssue[] = []
+  const warnings: HeaderIssue[] = []
+  const ankiDown = system.anki.kind === 'unreachable' || system.anki.kind === 'timeout'
+  if (system.anki.kind === 'unreachable') errors.push({ text: 'Anki連不上' })
+  if (system.anki.kind === 'timeout') errors.push({ text: 'Anki沒有回應' })
 
-  if (sync?.kind === 'full_sync') warnings.push('Anki需要手動同步')
-  if (sync?.kind === 'not_logged_in') warnings.push('Anki未登入AnkiWeb')
-  if (sync?.kind === 'failed') warnings.push('同步失敗')
-  if (!system.database.reachable) warnings.push('資料庫連不上')
-  if (system.text_llm.failing || system.speech_eval.failing) warnings.push('LLM最近失敗')
-  if (system.text_llm.problem || system.speech_eval.problem || system.llm_settings_error) warnings.push('LLM設定有問題')
-  // Anki 連不上時各區塊一定讀不到，原因已經在上面，不另外列。Sections fail anyway when Anki is down.
-  if (errors.length === 0) {
+  if (state.syncRequestError) warnings.push({ text: '同步請求失敗', detail: state.syncRequestError })
+  const fromSync = syncIssue(system.last_sync)
+  // Anki 現在就連不上時，上次同步的「沒回應」不另外列。Not repeated while Anki is down right now.
+  if (fromSync && !(ankiDown && fromSync.text === '上次同步Anki沒回應')) warnings.push(fromSync)
+  if (system.anki.kind === 'error') warnings.push({ text: 'AnkiConnect回應異常' })
+  if (!system.database.reachable) warnings.push({ text: '資料庫連不上' })
+  if (system.text_llm.failing || system.speech_eval.failing) warnings.push({ text: 'LLM最近失敗' })
+  if (system.text_llm.problem || system.speech_eval.problem) warnings.push({ text: 'LLM設定有問題' })
+  if (system.llm_settings_error) warnings.push({ text: '讀不到模型設定' })
+  if (pending.draft_error) warnings.push({ text: '建卡草稿讀不到' })
+  // Anki 現在連不上時各區塊一定讀不到，原因已經在紅燈裡，不另外列。Sections fail anyway while Anki is down.
+  if (!ankiDown) {
     const failed = SECTION_NAMES.filter(([key]) => !data[key].ok).map(([, name]) => name)
     if (!pending.leeches.ok) failed.push('頑固卡')
-    if (pending.draft_error) failed.push('建卡草稿')
-    if (system.anki.kind === 'error') failed.push('AnkiConnect')
-    if (failed.length > 0) warnings.push(`部分資料讀不到（${failed.join('、')}）`)
+    if (failed.length > 0) warnings.push({ text: '部分資料讀不到', detail: failed.join('、') })
   }
 
   const issues = [...errors, ...warnings]
-  if (errors.length > 0) return { tone: 'error', text: errors[0], issues }
-  if (warnings.length > 0) return { tone: 'warn', text: warnings[0].replace(/（.*）$/, ''), issues }
+  if (errors.length > 0) return { tone: 'error', text: errors[0].text, issues }
+  if (warnings.length > 0) return { tone: 'warn', text: warnings[0].text, issues }
   return { tone: 'ok', text: null, issues: [] }
 }
 
-/** 系統狀態一列的內容（顏色、狀態文字、細節）。One line of the system status. */
+/**
+ * 問題清單的一行文字（滑過時的提示用）。
+ * One issue as tooltip text.
+ * @param issue - 問題。The issue.
+ * @returns 文字，有細節時附在括號裡。The text, with the detail in parentheses.
+ */
+export function issueText(issue: HeaderIssue): string {
+  return issue.detail ? `${issue.text}（${issue.detail}）` : issue.text
+}
+
+/** 系統狀態一列的內容（顏色、狀態文字、細節、滑過時的說明）。One line of the system status. */
 export interface StatusLineContent {
   tone: 'ok' | 'warn' | 'error' | 'idle'
   status: string
   detail: string | null
+  /** 滑過狀態時的說明，例如失敗的模型。The tooltip, for example the model that failed. */
+  title?: string
 }
 
 /**
- * 「AnkiWeb 同步」那一列：要人工處理是黃色、Anki 連不上或沒有回應是紅色（和頁首燈號同一套規則）。
- * The AnkiWeb sync line, coloured by the same rules as the header light.
+ * 「AnkiWeb 同步」那一列：要人工處理、上次同步時連不上都是黃色（現在連不連得到看 AnkiConnect 那一列）。
+ * The AnkiWeb sync line; a past sync's problems are amber, the AnkiConnect line tells the present.
  * @param sync - 最後一次同步；這次啟動後還沒同步時為 null。The last sync, or null.
  * @param now - 現在（算相對時間）。Now, for relative times.
  * @returns 這一列的內容。The line.
@@ -162,25 +212,24 @@ export interface StatusLineContent {
 export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLineContent {
   if (!sync) return { tone: 'idle', status: '這次啟動後還沒同步', detail: '按右上角的重新整理會同步' }
   const when = relativeTime(sync.at, now)
+  if (sync.ok) return { tone: 'ok', status: `${when}成功`, detail: null }
   switch (sync.kind) {
-    case 'ok':
-      return { tone: 'ok', status: `${when}成功`, detail: null }
     case 'full_sync':
       return { tone: 'warn', status: '需要手動同步', detail: sync.error }
     case 'not_logged_in':
       return { tone: 'warn', status: '未登入 AnkiWeb', detail: sync.error }
     case 'unreachable':
-      return { tone: 'error', status: 'Anki 連不上', detail: sync.error }
+      return { tone: 'warn', status: `${when}Anki 連不上`, detail: sync.error }
     case 'timeout':
-      return { tone: 'error', status: 'Anki 沒有回應', detail: sync.error }
+      return { tone: 'warn', status: `${when}Anki 沒有回應`, detail: sync.error }
     default:
-      return { tone: 'warn', status: `${when}失敗`, detail: sync.error }
+      return { tone: 'warn', status: `${when}失敗`, detail: `${sync.error}（請到電腦版 Anki 手動同步一次確認）` }
   }
 }
 
 /**
- * 「文字 LLM」「語音評分」那一列：依真實呼叫的最近一次結果，不寫模型名稱。
- * A model call line, from the latest real call; no model names.
+ * 「文字 LLM」「語音評分」那一列：依真實呼叫的最近一次結果，不寫模型名稱（失敗的模型只放在滑過的說明）。
+ * A model call line, from the latest real call; the failing model only appears in the tooltip.
  * @param call - 呼叫狀態。The call status.
  * @param now - 現在（算相對時間）。Now, for relative times.
  * @returns 這一列的內容。The line.
@@ -188,7 +237,12 @@ export function syncLine(sync: DashboardSyncStatus | null, now: Date): StatusLin
 export function callLine(call: DashboardCallStatus, now: Date): StatusLineContent {
   if (call.problem) return { tone: 'warn', status: '設定有問題', detail: call.problem }
   if (call.failing && call.last_failure_at) {
-    return { tone: 'warn', status: `${relativeTime(call.last_failure_at, now)}失敗`, detail: call.last_error }
+    return {
+      tone: 'warn',
+      status: `${relativeTime(call.last_failure_at, now)}失敗`,
+      detail: call.last_error,
+      title: call.last_failure_source ? `失敗的是 ${call.last_failure_source}` : undefined,
+    }
   }
   if (call.last_success_at) return { tone: 'ok', status: `${relativeTime(call.last_success_at, now)}成功`, detail: null }
   return { tone: 'idle', status: '這次啟動後還沒用過', detail: null }
