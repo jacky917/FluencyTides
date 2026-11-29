@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Loader2, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, failureTitle, isBackendError } from '../lib/apiError'
+import { jsonSectionId } from '../lib/noteActions'
 import { inputValue, itemErrors, itemFields, itemSummary, newItem, type ItemField } from '../lib/jsonItemForm'
 import type { JsonFieldSpec, JsonFieldState } from '../types/api'
 import { Button } from './ui/button'
@@ -29,6 +30,15 @@ interface JsonFieldEditorProps {
   onReload: () => void
   /** 有未儲存的修改時通知外層（關閉彈窗前提醒）。Reports unsaved changes. */
   onDirtyChange?: (field: string, dirty: boolean) => void
+  /** 要標出並捲到的那一筆（卡面連結指的，見 `locateItem`）。The item to highlight and scroll to. */
+  highlightIndex?: number | null
+  /** 打開時新增一筆並捲過去（卡面的「＋」）。Adds an item when opened. */
+  addOnOpen?: boolean
+  /**
+   * 每一筆的操作（例如人脈卡的選單）：`dirty` 時表示清單有未儲存的修改，`onEdit` 跳到那一筆的第一個輸入框。
+   * Per-item actions; `onEdit` focuses the item's first input.
+   */
+  renderItemMenu?: (args: { index: number; dirty: boolean; highlighted: boolean; onEdit: () => void }) => ReactNode
 }
 
 const TEXTAREA_CLASS =
@@ -57,6 +67,9 @@ export function JsonFieldEditor({
   onSaved,
   onReload,
   onDirtyChange,
+  highlightIndex = null,
+  addOnOpen = false,
+  renderItemMenu,
 }: JsonFieldEditorProps) {
   const fields = useMemo(() => itemFields(spec.item_schema), [spec.item_schema])
   const [items, setItems] = useState<Record<string, unknown>[]>(() => asRecords(state.items))
@@ -65,20 +78,49 @@ export function JsonFieldEditor({
   const [errors, setErrors] = useState<Map<number, Map<string, string>>>(new Map())
   const [conflict, setConflict] = useState(false)
 
+  // 卡面的「＋」（addOnOpen）：還沒存或放棄之前，每次回到讀取時的內容都在最後接上那一筆新的。放在這裡而不是
+  // 另一個只跑一次的 effect：開發模式 StrictMode 會把 effect 跑兩次、筆記重新讀取也會再回到讀取時的內容，
+  // 都會把另外加的那一筆蓋掉
+  const addPending = useRef(addOnOpen)
+  const editableState = canEdit && state.error === null
+  const [highlight, setHighlight] = useState<number | null>(highlightIndex)
+
   // 回到讀取時的內容。重新載入時若伺服器的資料沒變，react-query 會沿用同一個物件、下面的 effect 不會再跑，
   // 所以「放棄修改」要自己呼叫它，不能只靠重新載入
   const resetToState = useCallback(() => {
-    setItems(asRecords(state.items))
+    const adding = addPending.current && editableState
+    setItems([...asRecords(state.items), ...(adding ? [newItem(spec.item_schema)] : [])])
     setVersion(state.version)
-    setDirty(false)
+    setDirty(adding)
     setErrors(new Map())
     setConflict(false)
-  }, [state.items, state.version])
+    if (adding) setHighlight(state.items.length)
+  }, [state.items, state.version, editableState, spec.item_schema])
+  const discard = () => {
+    addPending.current = false
+    resetToState()
+  }
 
   // 讀到新的版本（重新載入、別處寫入後重新整理）時換成新的內容
   useEffect(resetToState, [resetToState])
 
   useEffect(() => onDirtyChange?.(field, dirty), [field, dirty, onDirtyChange])
+
+  // 卡面連結指的那一筆（或新增的那一筆）：捲過去並標出
+  const listRef = useRef<HTMLOListElement>(null)
+  useEffect(() => {
+    if (highlightIndex !== null) setHighlight(highlightIndex)
+  }, [highlightIndex])
+  useEffect(() => {
+    if (highlight === null) return
+    const row = listRef.current?.children[highlight]
+    if (row instanceof HTMLElement) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [highlight, items.length])
+  const focusItem = (index: number) => {
+    setHighlight(index)
+    const first = fields[0]
+    if (first) document.getElementById(`json-${field}-${index}-${first.key}`)?.focus()
+  }
 
   const editable = canEdit && state.error === null
   const change = (next: Record<string, unknown>[]) => {
@@ -98,6 +140,7 @@ export function JsonFieldEditor({
   const save = useMutation({
     mutationFn: () => FluencyTidesAPI.updateJsonField(handlerName, noteId, field, items, version),
     onSuccess: (result) => {
+      addPending.current = false
       setItems(asRecords(result.items))
       setVersion(result.version)
       setDirty(false)
@@ -122,7 +165,7 @@ export function JsonFieldEditor({
   })
 
   return (
-    <section className="space-y-2 rounded-md border p-3" aria-label={spec.title}>
+    <section id={jsonSectionId(field)} className="space-y-2 rounded-md border p-3" aria-label={spec.title}>
       <div className="flex items-center gap-2">
         <h3 className="text-sm font-semibold">{spec.title}</h3>
         <span className="text-xs text-muted-foreground">
@@ -159,15 +202,20 @@ export function JsonFieldEditor({
       )}
 
       {items.length === 0 && <p className="text-xs text-muted-foreground">還沒有資料。</p>}
-      <ol className="space-y-2">
+      <ol ref={listRef} className="space-y-2">
         {items.map((item, index) => {
           const itemError = errors.get(index)
           return (
-            <li key={index} className="rounded-md border bg-muted/20 p-2">
-              <div className="mb-2 flex items-center gap-1">
+            <li
+              key={index}
+              className={`rounded-md border bg-muted/20 p-2 ${highlight === index ? 'ring-2 ring-primary' : ''}`}
+              aria-current={highlight === index ? 'true' : undefined}
+            >
+              <div className="mb-2 flex flex-wrap items-center gap-1">
                 <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
                   {index + 1}. {itemSummary(item, fields) || '（新的一筆）'}
                 </span>
+                {renderItemMenu && index < state.items.length && renderItemMenu({ index, dirty, highlighted: highlight === index, onEdit: () => focusItem(index) })}
                 {editable && (
                   <>
                     <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="上移" disabled={index === 0}
@@ -206,7 +254,7 @@ export function JsonFieldEditor({
 
       {editable && dirty && (
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="outline" onClick={resetToState} disabled={save.isPending}>
+          <Button size="sm" variant="outline" onClick={discard} disabled={save.isPending}>
             放棄修改
           </Button>
           <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>

@@ -1,0 +1,39 @@
+{
+  "_comment": "TG 深連結 /start 參數的解析案例，後端 pytest（tests/test_deep_link_cases.py）與前端 vitest（src/lib/deepLinks.test.ts）都讀這份（docs/wip/card_face_deep_links_web_FEAT_2026-11-29.md D7）。parsed 為 null 表示不認得；action 是參數最前面的動作前綴。links 只給前端：卡面連結的網址取出 start 參數。",
+  "payloads": [
+    { "payload": "rec-Recordings-last-SC_1", "parsed": { "action": "rec", "field": "Recordings", "index": "last", "card_id": "SC_1" } },
+    { "payload": "recording-Recordings_JA-last-ST_1", "parsed": { "action": "recording", "field": "Recordings_JA", "index": "last", "card_id": "ST_1" } },
+    { "payload": "del-Recordings-0-SC_1", "parsed": { "action": "del", "field": "Recordings", "index": "0", "card_id": "SC_1" } },
+    { "payload": "del-Recordings_JA-2-9f1c2e4a-1b2c-4d5e-8f90-123456789abc", "parsed": { "action": "del", "field": "Recordings_JA", "index": "2", "card_id": "9f1c2e4a-1b2c-4d5e-8f90-123456789abc" } },
+    { "payload": "addaudio-References-1-SC_1", "parsed": { "action": "addaudio", "field": "References", "index": "1", "card_id": "SC_1" } },
+    { "payload": "addaudio-Prompt_Audios-none-SC_1", "parsed": { "action": "addaudio", "field": "Prompt_Audios", "index": "none", "card_id": "SC_1" } },
+    { "payload": "addaudio-Prompt_Audios-JA-ST_1", "parsed": { "action": "addaudio", "field": "Prompt_Audios", "index": "JA", "card_id": "ST_1" } },
+    { "payload": "ttsaudio-References-0-SC_1", "parsed": { "action": "ttsaudio", "field": "References", "index": "0", "card_id": "SC_1" } },
+    { "payload": "pview-Display_Name-none-PP_20261024_123456_abcd", "parsed": { "action": "pview", "field": "Display_Name", "index": "none", "card_id": "PP_20261024_123456_abcd" } },
+    { "payload": "padd-Followups_JSON-none-PP_1", "parsed": { "action": "padd", "field": "Followups_JSON", "index": "none", "card_id": "PP_1" } },
+    { "payload": "psec-work-none-PP_1", "parsed": { "action": "psec", "field": "work", "index": "none", "card_id": "PP_1" } },
+    { "payload": "pitm-Company-0_195wj2i-PP_1", "parsed": { "action": "pitm", "field": "Company", "index": "0_195wj2i", "card_id": "PP_1" } },
+    { "payload": "pdone-Followups_JSON-1_r1tbnf-PP_1", "parsed": { "action": "pdone", "field": "Followups_JSON", "index": "1_r1tbnf", "card_id": "PP_1" } },
+    { "payload": "pend-Interests-0_1ks3weh-PP_1", "parsed": { "action": "pend", "field": "Interests", "index": "0_1ks3weh", "card_id": "PP_1" } },
+    { "payload": "pdel-Followups_JSON-0_14vynru-PP_1", "parsed": { "action": "pdel", "field": "Followups_JSON", "index": "0_14vynru", "card_id": "PP_1" } },
+    { "payload": "pedit-Notes-none-PP_1", "parsed": { "action": "pedit", "field": "Notes", "index": "none", "card_id": "PP_1" } },
+    { "payload": "pfld-Photo-none-PP_1", "parsed": { "action": "pfld", "field": "Photo", "index": "none", "card_id": "PP_1" } },
+    { "payload": "pphoto-Photo-none-PP_1", "parsed": { "action": "pphoto", "field": "Photo", "index": "none", "card_id": "PP_1" } },
+    { "payload": "ptopic-Display_Name-none-PP_1", "parsed": { "action": "ptopic", "field": "Display_Name", "index": "none", "card_id": "PP_1" } },
+    { "payload": "pmask-Display_Name-off-PP_1", "parsed": { "action": "pmask", "field": "Display_Name", "index": "off", "card_id": "PP_1" } },
+    { "payload": "gen_abc", "parsed": { "action": "gen", "target_id": "abc" } },
+    { "payload": "del-Recordings-0", "parsed": null },
+    { "payload": "nope-Recordings-0-SC_1", "parsed": null },
+    { "payload": "", "parsed": null }
+  ],
+  "links": [
+    { "href": "https://t.me/fluency_bot?start=del-Recordings-0-SC_1", "start": "del-Recordings-0-SC_1" },
+    { "href": "tg://resolve?domain=fluency_bot&start=addaudio-References-1-SC_1", "start": "addaudio-References-1-SC_1" },
+    { "href": "https://t.me/fluency_bot?start=del-Recordings-0-9f1c2e4a%2D1b2c", "start": "del-Recordings-0-9f1c2e4a-1b2c" },
+    { "href": "https://telegram.me/fluency_bot?start=pview-Display_Name-none-PP_1", "start": "pview-Display_Name-none-PP_1" },
+    { "href": "https://t.me/fluency_bot", "start": null },
+    { "href": "https://example.com/?start=del-Recordings-0-SC_1", "start": null },
+    { "href": "javascript:alert(1)", "start": null },
+    { "href": "not a url", "start": null }
+  ]
+}

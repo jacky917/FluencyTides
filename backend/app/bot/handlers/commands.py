@@ -49,9 +49,18 @@ from app.bot.utils.texts import (
     error_detail,
     field_label,
     state_minutes,
+    sync_suffix,
 )
-from app.core.exceptions import AnkiFieldCorruptedError, RelationSyncNeedsForceError, RelationSyncRefusedError
-from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
+from app.core.exceptions import (
+    AnkiFieldCorruptedError,
+    HandlerOperationUnsupportedError,
+    InvalidNoteFieldsError,
+    JsonItemChangedError,
+    JsonListEmptyError,
+    RelationSyncNeedsForceError,
+    RelationSyncRefusedError,
+)
+from app.services.task_handlers.shared import speaking_actions
 from app.schemas.tg.deep_link import (
     DeleteEntryAction,
     GenerateCardAction,
@@ -115,12 +124,13 @@ async def command_start_handler(
             注入的 AnkiClient
         user_state_manager: the injected user state manager
             注入的使用者狀態管理器
-        card_service: the injected card service, used for deletion and person-card links
-            注入的 CardService，供刪除條目與人脈卡連結使用
+        card_service: the injected card service, used for person-card links
+            注入的 CardService，供人脈卡連結使用
         state: the aiogram FSM context, needed by person-card links; without it they are refused
             aiogram FSM 上下文，人脈卡連結需要它；沒有時拒絕處理
-        note_service: the injected note service, needed by person-card links; without it they are refused
-            注入的筆記服務，人脈卡連結需要它；沒有時拒絕處理
+        note_service: the injected note service, needed by delete and person-card links; without it they are
+            refused
+            注入的筆記服務，刪除與人脈卡連結需要它；沒有時拒絕處理
     """
     args = message.text.split()[1:] if message.text else []
 
@@ -252,7 +262,11 @@ async def command_start_handler(
         return
 
     if isinstance(action, DeleteEntryAction):
-        await _handle_delete_entry(message, anki_client, card_service, action)
+        if note_service is None:
+            logger.error("刪除連結沒有注入 note_service（middleware 沒接上）")
+            await message.answer("❌ 這個連結暫時無法處理，請稍後再試。")
+            return
+        await _handle_delete_entry(message, anki_client, note_service, action)
         return
 
     if isinstance(action, PersonLinkAction):
@@ -277,27 +291,20 @@ async def command_start_handler(
 async def _handle_delete_entry(
     message: Message,
     anki_client: AnkiClient,
-    card_service: "CardService",
+    note_service: "NoteService",
     action: DeleteEntryAction,
 ) -> None:
-    """Handle the Workflow C deletion logic.
+    """Handle the Workflow C deletion: confirm the link, show what goes, and delete through the card's handler.
 
-    處理 Workflow C 的刪除邏輯。
+    處理 Workflow C 的刪除：確認連結、找出要刪的那一筆，經卡片的 handler 刪除。
 
-    All JSON field reads and writes go through ``AnkiJsonFieldManager`` (S065): the stored format is not uniform —
-    ``Recordings_*`` written by the voice flow are HTML-escaped (``&quot;``), while ``References_*`` written directly
-    by import scripts are raw JSON. A bare ``json.loads`` only happens to work for the latter and always fails when
-    deleting a recording.
+    The rules (which fields may be deleted from, how the index is read, when the entry counts as gone) belong to
+    the speaking handlers' ``delete_entry`` action and ``speaking_actions.locate_entry``, shared with the web
+    (card_face_deep_links plan B2); this function only finds the card and words the replies. The index is a
+    number or ``last``; an out-of-range index means the card display is probably stale.
 
-    JSON 欄位的讀寫一律經由 ``AnkiJsonFieldManager``（S065）：這些欄位的儲存
-    格式並不一致——經語音流程寫入的 ``Recordings_*`` 是 HTML 轉義過的
-    （``&quot;``），而匯入腳本直寫的 ``References_*`` 是未轉義的原始 JSON。
-    直接 ``json.loads`` 只在後者碰巧成立，刪除錄音時必定失敗。
-
-    Only References, Recordings, Prompt_Audios, and the trilingual ``References_*`` / ``Recordings_*`` fields may be
-    deleted from. The index is a number or ``last``; an out-of-range index means the card display is probably stale.
-
-    只能刪除 References、Recordings、Prompt_Audios 與三語卡的 ``References_*`` / ``Recordings_*`` 欄位。
+    規則（哪些欄位能刪、序號怎麼讀、什麼時候算這一筆不在了）屬於口說 handler 的 ``delete_entry`` 動作與
+    ``speaking_actions.locate_entry``，和網頁共用（card_face_deep_links 計畫書 B2）；這裡只找卡片、組回覆。
     索引為數字或 ``last``；越界多半代表卡片畫面還沒更新。
 
     Args:
@@ -305,23 +312,13 @@ async def _handle_delete_entry(
             Telegram 訊息物件
         anki_client: the injected AnkiConnect client
             注入的 AnkiClient
-        card_service: the injected card service, used for the safe JSON field write-back
-            注入的 CardService，供 JSON 欄位安全寫回
+        note_service: the note service; the deletion and the sync go through it
+            筆記服務；刪除與同步經過它
         action: the delete-entry action model
             刪除條目的動作模型
     """
-    from app.services.task_handlers.shared.trilingual_lang import LANG_CODES
-
     field_name = action.field_name
-    # 既有卡片（無後綴）+ 三語卡（Recordings_ZH/JA/EN、References_ZH/JA/EN）
-    allowed_fields = ("References", "Recordings", "Prompt_Audios") + tuple(
-        f"{base}_{lang}"
-        for base in ("References", "Recordings")
-        for lang in LANG_CODES
-    )
-    if field_name not in allowed_fields:
-        await message.answer("❌ 這個刪除連結不支援，請回 Anki 重新點。")
-        return
+    section_name = field_label(field_name)
 
     # 查詢 Anki 卡片
     try:
@@ -345,84 +342,56 @@ async def _handle_delete_entry(
         await message.answer(ANKI_UNREACHABLE)
         return
 
-    # 讀取 JSON 欄位
-    field_data = note_info.fields.get(field_name, {})
-    raw_json = str(field_data.get("value", "")).strip()
-
-    section_name = field_label(field_name)
-    if not raw_json:
-        await message.answer(f"❌ {section_name}已經沒有資料。")
+    # 這種卡片能不能刪這一欄、序號格式對不對：由 handler 的動作模型決定
+    index: int | str = int(action.index) if action.index.isascii() and action.index.isdigit() else action.index
+    try:
+        note_service.check_action(note_info.modelName, "delete_entry", {"field_name": field_name, "index": index})
+    except (HandlerOperationUnsupportedError, InvalidNoteFieldsError) as e:
+        logger.info("刪除連結被拒（%s, %s, %s）：%s", note_info.modelName, field_name, action.index, e)
+        await message.answer("❌ 這個刪除連結不支援，請回 Anki 重新點。")
         return
 
-    # 以共用解析器讀取：會先剝除 Anki 插入的 HTML、還原 &quot; 等實體，
-    # 因此對「轉義」與「未轉義」兩種既存格式都成立（S065）。
-    # The shared parser strips Anki-injected HTML and unescapes entities such
-    # as &quot;, so it handles both stored formats (S065).
+    # 先找出要刪的那一筆（刪完要顯示它）；和刪除用同一份規則。刪除時帶上這一筆（expected），
+    # 讀完到刪除之間別處改過、序號指到別筆時就不刪，顯示的一定是真正刪掉的那一筆
+    raw_json = str(note_info.fields.get(field_name, {}).get("value", ""))
     try:
-        items_list = AnkiJsonFieldManager.parse_field_string(raw_json)
+        items, position = speaking_actions.locate_entry(raw_json, field_name, index)
+    except JsonListEmptyError:
+        await message.answer(f"❌ {section_name}已經沒有資料。")
+        return
+    except JsonItemChangedError:
+        # 最常見的原因是卡片畫面還沒更新（剛刪過一筆，索引已位移）
+        await message.answer(_ENTRY_GONE)
+        return
     except AnkiFieldCorruptedError as e:
         await message.answer(f"❌ {section_name}的資料無法解析：{error_detail(e)}")
         return
 
-    # 驗證索引範圍
+    params = {"field_name": field_name, "index": position}
+    if isinstance(items[position], dict):
+        params["expected"] = items[position]
     try:
-        index_val = int(action.index)
-    except ValueError:
-        if action.index == "last" and items_list:
-            index_val = len(items_list) - 1
-        elif action.index == "last":
-            await message.answer(f"❌ {section_name}已經沒有資料。")
-            return
-        else:
-            await message.answer(_ENTRY_GONE)
-            return
-
-    if index_val < 0 or index_val >= len(items_list):
-        # 最常見的原因是卡片畫面還沒更新（剛刪過一筆，索引已位移）
+        warning = await note_service.run_action(note_id, "delete_entry", params)
+    except JsonItemChangedError:
+        # 讀完到刪除之間別處改過：那一筆不在了，或序號已經指到別筆
         await message.answer(_ENTRY_GONE)
         return
-
-    # 執行刪除
-    removed_item = items_list.pop(index_val)
-
-    # 以共用寫入器回寫：內部會 html.escape，避免 Anki 富文本編輯器把值內含的
-    # HTML（如評語中的 <span style="color:red">）當成標籤解析而損毀 JSON。
-    # 直接寫入未轉義的 json.dumps 會讓欄位格式與語音流程不一致（S065）。
-    # The shared writer html-escapes the payload so Anki's rich-text editor
-    # cannot reinterpret embedded HTML (e.g. <span style="color:red"> inside a
-    # comment) as markup and corrupt the JSON. Writing raw json.dumps here
-    # would desync the field format from the voice flow (S065).
-    try:
-        await AnkiJsonFieldManager.update_field(
-            card_service, note_id, field_name, items_list
-        )
+    except AnkiFieldCorruptedError as e:
+        await message.answer(f"❌ {section_name}的資料無法解析：{error_detail(e)}")
+        return
     except (AnkiConnectError, FluencyTidesError) as e:
         logger.error("更新 Anki 卡片欄位失敗: %s", e)
         # 寫回失敗代表沒有刪到、索引也沒位移：可以直接再點一次同一個刪除按鈕
         await message.answer(f"❌ 寫回 Anki 失敗：{error_detail(e)}\n可回 Anki 再點一次刪除。")
         return
 
-    removed_preview = ""
-    if isinstance(removed_item, dict):
-        removed_preview = removed_item.get(
-            "content", removed_item.get("date", str(removed_item))
-        )
-    else:
-        removed_preview = str(removed_item)
-
-    # 嘗試觸發同步
-    from app.bot.handlers.callbacks import _sync_with_warning
-    sync_warning = await _sync_with_warning(anki_client)
-
+    removed_preview = speaking_actions.entry_preview(items[position])
     # 內容是使用者資料（References 已被 parse_field_string 還原過實體）：不轉義的話含 < 或 & 時
     # 這則確認送不出去，使用者以為沒刪而再點一次，就會刪到下一筆
     await message.answer(
-        f"✅ 已刪除{section_name}：{escape_tg(str(removed_preview), 100)}\n"
-        f"剩 {len(items_list)} 筆。{sync_warning}"
+        f"✅ 已刪除{section_name}：{escape_tg(removed_preview, 100)}\n"
+        f"剩 {len(items) - 1} 筆。{sync_suffix(warning)}"
     )
-
-
-
 
 
 @router.message(Command("help"))

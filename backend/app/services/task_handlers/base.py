@@ -20,7 +20,9 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.core.exceptions import (
     FieldNotEditableError,
@@ -30,7 +32,99 @@ from app.core.exceptions import (
 )
 from app.infrastructure.anki.search import note_types_query
 from app.services.media_names import MediaKind, media_field_text
-from app.services.task_handlers.capabilities import GraphSpec, HandlerCapabilities, JsonFieldSpec, SearchField
+from app.services.task_handlers.capabilities import (
+    CardToggle,
+    GraphSpec,
+    HandlerCapabilities,
+    JsonFieldSpec,
+    SearchField,
+)
+
+#: The named action that flips a card-face switch (``CARD_TOGGLES``); the base class implements it.
+#: 切換卡面開關（``CARD_TOGGLES``）的具名動作；由基底實作。
+SET_TOGGLE = "set_toggle"
+
+#: What a media parameter of a named action takes from the web (``ACTION_MEDIA``): an ``audio`` or ``image`` upload,
+#: or ``avatar``: an image upload or one of the built-in avatars (``GET /avatars``). Blank is always allowed.
+#: 具名動作的媒體參數從網頁能填什麼（``ACTION_MEDIA``）：``audio``、``image`` 的上傳，或 ``avatar``：圖片上傳或內建
+#: 頭像（``GET /avatars``）之一。空白一律可以。
+ActionMediaKind = Literal["audio", "image", "avatar"]
+ACTION_MEDIA_KINDS: tuple[str, ...] = get_args(ActionMediaKind)
+
+
+class ActionParams(BaseModel):
+    """The parameters of a named action; unknown keys are rejected (card_face_deep_links plan D3).
+
+    具名動作的參數：多餘的鍵擋掉（card_face_deep_links 計畫書 D3）。
+
+    Each handler declares one subclass per action in ``ACTION_PARAMS``. ``action`` is the action's name: the
+    service layer fills it in, so callers never send it themselves.
+
+    每個 handler 在 ``ACTION_PARAMS`` 為每個動作宣告一個子類別。``action`` 是動作名稱，由服務層填入，呼叫端不用送。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    action: str
+
+
+class SetToggleParams(ActionParams):
+    """The parameters of ``set_toggle``: which switch, for which field, and on or off.
+
+    ``set_toggle`` 的參數：哪個開關、哪個欄位、開或關。
+    """
+
+    name: str
+    field: str | None = None
+    on: bool
+
+
+def parse_action_params[P: BaseModel](model: type[P], parameters: Mapping[str, object]) -> P:
+    """Validate action parameters inside a handler, turning a failure into a business error.
+
+    在 handler 裡驗證動作參數，失敗時轉成業務錯誤。
+
+    Internal callers such as TG get an ``InvalidNoteFieldsError`` worded 「{action} 的參數不正確：欄位：原因」; the web
+    API validates first (``NoteService.validate_note_action``) and answers 422 with field locations instead.
+
+    TG 等內部呼叫端拿到 ``InvalidNoteFieldsError``，訊息是「{action} 的參數不正確：欄位：原因」；網頁 API 先驗證
+    （``NoteService.validate_note_action``），回 422 並指出欄位。
+
+    Args:
+        model: the parameter model of the action
+            動作的參數模型
+        parameters: the action parameters, including ``action``
+            動作參數，含 ``action``
+
+    Returns:
+        the validated parameters
+        驗證後的參數
+
+    Raises:
+        InvalidNoteFieldsError: if the parameters are invalid; the message names the first problem
+            若格式不對；訊息指出第一個問題
+    """
+    try:
+        return model.model_validate(dict(parameters))
+    except ValidationError as e:
+        raise InvalidNoteFieldsError(f"{parameters.get('action')} 的參數不正確：{first_error(e)}") from e
+
+
+def first_error(error: ValidationError) -> str:
+    """Return the first validation error as 「field：reason」 text.
+
+    第一個驗證錯誤的「欄位：原因」。
+
+    Args:
+        error: the validation error
+            驗證錯誤
+
+    Returns:
+        the text
+        文字
+    """
+    first = error.errors()[0]
+    location = ".".join(str(part) for part in first.get("loc", ()))
+    return f"{location}：{first.get('msg', '')}" if location else str(first.get("msg", ""))
 
 #: The decision on a duplicate found before generating: ``overwrite`` deletes the old card once the new one is
 #: created, ``allow`` allows the duplicate.
@@ -169,9 +263,40 @@ class BaseHandler(ABC):
             prompt, reference answers and target language); ``None`` means the cards cannot be recorded
             這個 handler 的卡片怎麼錄音評分（用途鍵，以及每個欄位的提示詞、參考答案與目標語言）；
             ``None`` 表示卡片不能錄音評分
+        ACTION_PARAMS: the parameter model of each named action (an ``ActionParams`` subclass); every action in
+            ``CAPABILITIES.actions`` must have one, so the web API can validate before writing (card_face_deep_links
+            plan D3)
+            每個具名動作的參數模型（``ActionParams`` 的子類別）；``CAPABILITIES.actions`` 的每個動作都要有，網頁 API
+            才能在寫入前驗證（card_face_deep_links 計畫書 D3）
+        ACTION_MEDIA: per action, its media parameters and what each takes from the web (``ActionMediaKind``). The web
+            API accepts only an upload of that kind (``POST /media``), a built-in avatar for ``avatar``, or blank, and
+            stores the uploads in Anki only when the action succeeds (``media_commit``). TG calls are not checked here:
+            its files are already in Anki.
+            每個動作的媒體參數，以及各自從網頁能填什麼（``ActionMediaKind``）。網頁 API 只收那個種類的上傳
+            （``POST /media``）、``avatar`` 另收內建頭像，或空白，並在動作成功時才把上傳存進 Anki（``media_commit``）。
+            TG 的呼叫不在這裡檢查：它的檔案已經在 Anki 裡。
+        INTERNAL_ACTIONS: actions offered to internal callers only (TG, scripts), never to the web API, for example
+            ``add_recording``, which only TG's scoring flow may write
+            只給內部呼叫端（TG、腳本）、不給網頁 API 的動作，例如只有 TG 評分流程能寫的 ``add_recording``
+        WEB_REQUIRED_PARAMS: per action, the parameters the web must send although internal callers may leave them
+            out, for example ``delete_entry``'s ``expected`` (the page always knows which entry it shows)
+            每個動作裡網頁一定要送、內部呼叫端可以省略的參數，例如 ``delete_entry`` 的 ``expected``（網頁一定知道
+            自己顯示的是哪一筆）
+        CARD_TOGGLES: the card-face switches stored as tags (card_face_deep_links plan D4); declaring any requires
+            the ``set_toggle`` action
+            存在標籤裡的卡面開關（card_face_deep_links 計畫書 D4）；有宣告就要開放 ``set_toggle`` 動作
+        CARD_SECTIONS: the fields behind each section's "+" on the card face (deep link ``psec``), keyed by the
+            section code the template uses; checked at startup like the other declarations
+            卡面各區塊的「+」（深連結 ``psec``）對應的欄位，鍵是模板用的區塊代號；和其他宣告一樣在啟動時檢查
     """
 
     CAPABILITIES: ClassVar[HandlerCapabilities] = HandlerCapabilities()
+    ACTION_PARAMS: ClassVar[Mapping[str, type[ActionParams]]] = {}
+    ACTION_MEDIA: ClassVar[Mapping[str, Mapping[str, ActionMediaKind]]] = {}
+    INTERNAL_ACTIONS: ClassVar[tuple[str, ...]] = ()
+    WEB_REQUIRED_PARAMS: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+    CARD_TOGGLES: ClassVar[tuple[CardToggle, ...]] = ()
+    CARD_SECTIONS: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     GRAPH: ClassVar[GraphSpec] = GraphSpec()
     RELATION_LABEL_FIELD: ClassVar[str | None] = None
     JSON_FIELDS: ClassVar[tuple[str, ...]] = ()
@@ -195,6 +320,94 @@ class BaseHandler(ABC):
             欄位按鈕；沒有宣告時為空
         """
         return self.SEARCH_FIELDS
+
+    def parse_action(self, parameters: Mapping[str, object]) -> ActionParams:
+        """Validate a named action's parameters with the model declared for it in ``ACTION_PARAMS``.
+
+        以 ``ACTION_PARAMS`` 為這個動作宣告的模型驗證參數。
+
+        Handlers parse through this rather than naming the model again, so the web API's pre-check and the action
+        itself always use the same model.
+
+        handler 經這裡解析，不再自己寫一次模型名稱：網頁 API 的事前驗證與動作本身用的一定是同一個模型。
+
+        Args:
+            parameters: the action parameters, including ``action``
+                動作參數，含 ``action``
+
+        Returns:
+            the validated parameters (an instance of the declared model)
+            驗證後的參數（宣告的模型的實例）
+
+        Raises:
+            HandlerOperationUnsupportedError: if no model is declared for the action
+                若這個動作沒有宣告模型
+            InvalidNoteFieldsError: if the parameters are invalid
+                若參數格式不對
+        """
+        model = self.ACTION_PARAMS.get(str(parameters.get("action")))
+        if model is None:
+            raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{parameters.get('action')}")
+        return parse_action_params(model, parameters)
+
+    def card_toggles(self, tags: Iterable[str]) -> list[dict[str, object]]:
+        """Return the state of every card-face switch, read from the note's tags.
+
+        從筆記的標籤讀出每個卡面開關的狀態。
+
+        Args:
+            tags: the note's tags
+                筆記的標籤
+
+        Returns:
+            ``[{"name", "title", "field", "on"}]`` in declaration order, one entry per field for a switch with fields
+            ``[{"name", "title", "field", "on"}]``，依宣告順序；有欄位的開關每個欄位一筆
+        """
+        present = set(tags)
+        return [
+            {"name": toggle.name, "title": toggle.title, "field": field, "on": toggle.tag_for(field) in present}
+            for toggle in self.CARD_TOGGLES
+            for field in (toggle.fields or (None,))
+        ]
+
+    async def set_toggle(self, card_service: CardService, note_id: int, parameters: Mapping[str, object]) -> None:
+        """Turn a declared card-face switch on or off by adding or removing its tag (the ``set_toggle`` action).
+
+        加減標籤，打開或關掉一個宣告過的卡面開關（``set_toggle`` 動作）。
+
+        Only switches in ``CARD_TOGGLES`` can be changed; there is no way to change other tags here. Turning on a
+        switch that is already on (or off one that is off) changes nothing in Anki.
+
+        只能改 ``CARD_TOGGLES`` 裡的開關，這裡改不了其他標籤。已經是開的再開（或關的再關），Anki 不會有變化。
+
+        Args:
+            card_service: the card service
+                卡片服務
+            note_id: the note ID
+                筆記 ID
+            parameters: ``{"action": "set_toggle", "name", "field", "on"}``
+                ``{"action": "set_toggle", "name", "field", "on"}``
+
+        Raises:
+            AnkiConnectError: if adding or removing the tag fails
+                若加減標籤失敗
+            InvalidNoteFieldsError: if the parameters are invalid, the switch is not declared, or the field does not
+                fit it
+                若參數格式不對、開關沒有宣告，或欄位和開關對不上
+        """
+        params = parse_action_params(SetToggleParams, parameters)
+        toggle = next((t for t in self.CARD_TOGGLES if t.name == params.name), None)
+        if toggle is None:
+            raise InvalidNoteFieldsError(f"「{self.title}」沒有這個卡面開關：{params.name}")
+        try:
+            tag = toggle.tag_for(params.field)
+        except ValueError as e:
+            raise InvalidNoteFieldsError(str(e)) from e
+        client = card_service.anki_client
+        if params.on:
+            await client.add_tags([note_id], tag)
+        else:
+            await client.remove_tags([note_id], tag)
 
     @property
     @abstractmethod
@@ -264,16 +477,17 @@ class BaseHandler(ABC):
         note_id: int,
         parameters: dict[str, object],
     ) -> None:
-        """Update a note's fields; only ``action="update_fields"`` is supported, and only changed fields are written.
+        """Update a note's fields with ``action="update_fields"``, writing only changed fields.
 
-        標準修改：只支援 ``action="update_fields"``，只寫有變的欄位。
+        標準修改：``action="update_fields"``，只寫有變的欄位。
 
         When ``RELATION_LABEL_FIELD`` changes, the labels at both ends of this note's relations are updated
-        too (D12). Other actions are implemented by overriding handlers (for example the speaking card's
-        ``add_audio``).
+        too (D12). A handler that declares ``CARD_TOGGLES`` also gets ``set_toggle`` here (see :meth:`set_toggle`).
+        Other actions are implemented by overriding handlers (for example the speaking card's ``add_audio``).
 
-        ``RELATION_LABEL_FIELD`` 有變時，同步更新關聯表裡這張筆記兩端的標籤（D12）。
-        其他動作由覆寫的 handler 實作（例如口說卡的 ``add_audio``）。
+        ``RELATION_LABEL_FIELD`` 有變時，同步更新關聯表裡這張筆記兩端的標籤（D12）。宣告了 ``CARD_TOGGLES`` 的
+        handler 在這裡另有 ``set_toggle``（見 ``set_toggle``）。其他動作由覆寫的 handler 實作（例如口說卡的
+        ``add_audio``）。
 
         Args:
             card_service: the card service
@@ -282,18 +496,24 @@ class BaseHandler(ABC):
                 關聯服務
             note_id: the note ID
                 筆記 ID
-            parameters: ``{"action": "update_fields", "fields": {field name: value}}``
-                ``{"action": "update_fields", "fields": {欄位名: 值}}``
+            parameters: ``{"action": "update_fields", "fields": {field name: value}}``, or (with ``CARD_TOGGLES``)
+                ``{"action": "set_toggle", "name", "field", "on"}``, see :meth:`set_toggle`
+                ``{"action": "update_fields", "fields": {欄位名: 值}}``，或（有 ``CARD_TOGGLES`` 時）
+                ``{"action": "set_toggle", "name", "field", "on"}``，見 ``set_toggle``
 
         Raises:
+            AnkiConnectError: if ``set_toggle`` cannot change the tag
+                若 ``set_toggle`` 改不了標籤
             FieldMismatchError: if a field does not belong to this note type
                 若欄位不屬於這個筆記類型
             FieldNotEditableError: if a JSON field is given
                 若改了 JSON 欄位
-            HandlerOperationUnsupportedError: if the action is not ``update_fields``
-                若動作不是 ``update_fields``
-            InvalidNoteFieldsError: if ``fields`` is not a ``{field name: value}`` mapping
-                若 ``fields`` 不是 ``{欄位名: 值}``
+            HandlerOperationUnsupportedError: if the action is neither ``update_fields`` nor (with ``CARD_TOGGLES``)
+                ``set_toggle``
+                若動作不是 ``update_fields``，也不是（有 ``CARD_TOGGLES`` 時的）``set_toggle``
+            InvalidNoteFieldsError: if ``fields`` is not a ``{field name: value}`` mapping, or the ``set_toggle``
+                parameters do not fit a declared switch
+                若 ``fields`` 不是 ``{欄位名: 值}``，或 ``set_toggle`` 的參數對不上宣告的開關
             MediaFieldInvalidError: if a media field is neither a file name obtained from an upload nor its
                 original value
                 若媒體欄位填的不是上傳取得的檔名，也不是原本的值
@@ -301,6 +521,9 @@ class BaseHandler(ABC):
                 若筆記不存在
         """
         action = parameters.get("action")
+        if action == SET_TOGGLE and self.CARD_TOGGLES:
+            await self.set_toggle(card_service, note_id, parameters)
+            return
         if action != "update_fields":
             raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{action}")
         fields = parameters.get("fields")

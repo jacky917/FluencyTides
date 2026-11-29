@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { deepLinkStart } from './deepLinks'
 import {
   FRAME_BRIDGE_SCRIPT,
   MAX_FRAME_HEIGHT,
@@ -82,7 +84,17 @@ describe('AnkiConnect calls', () => {
 })
 
 describe('bridge script', () => {
-  it('is valid JavaScript after the nonce is filled in', () => {
+  it('runs the injected deepLinkStart on its own, as the frame does', () => {
+    // 注入 iframe 的是函式原始碼：在全域範圍重新建立它，參照到模組裡其他名稱時這裡會丟 ReferenceError
+    expect(FRAME_BRIDGE_SCRIPT).toContain(deepLinkStart.toString())
+    const isolated = new Function(`return (${deepLinkStart.toString()})`)() as typeof deepLinkStart
+    const cases = JSON.parse(
+      readFileSync(new URL('../../../shared/deep_link_cases.json', import.meta.url), 'utf-8'),
+    ) as { links: { href: string; start: string | null }[] }
+    for (const { href, start } of cases.links) expect(isolated(href)).toBe(start)
+  })
+
+  it('compiles after the nonce is filled in', () => {
     // String.raw 模板中誤寫的 ${ 會被插值成別的內容，tsc 與 eslint 都看不到
     expect(() => new Function(FRAME_BRIDGE_SCRIPT.replace('__NONCE__', 'abc123'))).not.toThrow()
   })
@@ -96,6 +108,15 @@ describe('bridge script', () => {
     expect(doc).not.toContain('__NONCE__')
     expect(doc).toContain('<body class="card card2">')
     expect(doc).toContain('<base target="_blank">')
+    // 沒有給名單時不攔任何深連結
+    expect(doc).toContain('const deepLinkActions = new Set([]);')
+  })
+
+  it('injects the deep-link actions the web handles, alphanumeric only', () => {
+    const doc = buildCardDocument('x', 0, 'n0nce', ['padd', 'del', "x');alert(1);//"])
+    expect(doc).toContain('const deepLinkActions = new Set(["padd","del"]);')
+    expect(doc).not.toContain('__DEEP_LINK_ACTIONS__')
+    expect(() => new Function(FRAME_BRIDGE_SCRIPT.replace('__NONCE__', 'abc').replace('__DEEP_LINK_ACTIONS__', '["padd"]'))).not.toThrow()
   })
 })
 
@@ -177,6 +198,19 @@ describe('createFrameMessageHandler', () => {
     send({ type: 'anki-face-click', nonce: 'old' })
 
     expect(deps.onFaceClick).toHaveBeenCalledOnce()
+  })
+
+  it('forwards clicked deep links, and only well-formed ones', () => {
+    const onDeepLink = vi.fn()
+    const { send } = setup({ onDeepLink })
+
+    send({ type: 'anki-deep-link', nonce: 'n1', start: 'del-Recordings-0-SC_1' })
+    send({ type: 'anki-deep-link', nonce: 'n1', start: '' })
+    send({ type: 'anki-deep-link', nonce: 'n1', start: 'x'.repeat(300) })
+    send({ type: 'anki-deep-link', nonce: 'n1', start: 42 })
+    send({ type: 'anki-deep-link', nonce: 'old', start: 'del-Recordings-0-SC_1' })
+
+    expect(onDeepLink.mock.calls).toEqual([['del-Recordings-0-SC_1']])
   })
 
   it('opens the notes of a nid: search and explains other searches', () => {

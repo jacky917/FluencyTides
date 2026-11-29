@@ -27,6 +27,7 @@ from app.bot.utils import texts
 from app.core.config import settings
 from app.core.exceptions import FluencyTidesError, AudioEvaluatorUnavailableError
 from app.infrastructure.anki.client import AnkiConnectError
+from app.services import avatar_service
 from app.services.task_handlers.registry import handler_registry
 
 CHAT_ID = 7
@@ -190,30 +191,116 @@ def test_add_audio_prompt_says_only_voice_messages_work():
     assert manager.get_state(CHAT_ID).action == "add_audio"
 
 
-def _delete_link(items, index="0", field="References"):
+def _delete_link(items, index="0", field="References", model="Speaking_Coach_Dark", raw=None):
+    """點卡面的刪除連結：經真的 NoteService 與對話卡（或三語卡）的 delete_entry；Anki 是假的。"""
     import json
 
-    note = mock.MagicMock(noteId=1, fields={field: {"value": json.dumps(items, ensure_ascii=False)}})
-    anki = _anki(get_notes_info=mock.AsyncMock(return_value=[note]))
+    from tests.test_note_service import SyncingAnki, _model_note, _service
+
+    class CardIdAnki(SyncingAnki):
+        """以 Card_ID 找得到這張卡。"""
+
+        async def find_notes(self, query: str) -> list[int]:
+            return list(self.notes) if "Card_ID" in query else await super().find_notes(query)
+
+    value = json.dumps(items, ensure_ascii=False) if raw is None else raw
+    anki = CardIdAnki([_model_note(1, model, **{field: value})])
     message, _ = _message()
     action = commands.DeepLinkParser.parse(f"del-{field}-{index}-SC_1")
-    with mock.patch.object(commands.AnkiJsonFieldManager, "update_field", mock.AsyncMock()), \
-         mock.patch.object(callbacks, "_sync_with_warning", mock.AsyncMock(return_value="")):
-        _run(commands._handle_delete_entry(message, anki, mock.MagicMock(), action))
-    return _sent(message.answer)
+    _run(commands._handle_delete_entry(message, anki, _service(anki), action))
+    return _sent(message.answer), anki
 
 
 def test_deleted_entry_preview_is_escaped():
     """刪除的條目內容是使用者資料：轉義後才送得出去——送不出去的話使用者再點一次會刪到下一筆。"""
-    [reply] = _delete_link([{"content": NASTY}, {"content": "next"}])
+    [reply], anki = _delete_link([{"content": NASTY}, {"content": "next"}])
     _assert_tg_html(reply)
     assert "已刪除參考範本" in reply and "A&lt;b&gt;&amp;C" in reply and "剩 1 筆" in reply
+    # 經 handler 的 delete_entry 寫回剩下的那一筆，再同步
+    [(note_id, fields)] = anki.updated
+    assert note_id == 1 and "next" in fields["References"] and "A&lt;b" not in fields["References"]
+    assert anki.syncs[-1] == {"raise_errors": True, "force": True}
 
 
 def test_stale_delete_link_explains_the_entry_is_gone():
     """索引超出範圍（卡片畫面還沒更新）：說這筆已不存在，不顯示索引與欄位英文名。"""
-    [reply] = _delete_link([{"content": "only"}], index="5")
+    [reply], anki = _delete_link([{"content": "only"}], index="5")
     assert reply == commands._ENTRY_GONE
+    assert anki.updated == []
+
+
+def test_delete_link_does_not_delete_a_shifted_entry():
+    """讀完到刪除之間別處刪了前面一筆（序號指到別筆）：不刪，說這筆已不存在。"""
+    from tests.test_note_service import SyncingAnki
+
+    items = [{"content": "first"}, {"content": "second"}]
+    original_get = SyncingAnki.get_notes_info
+    calls = []
+
+    async def shifting(self, notes):
+        result = await original_get(self, notes)
+        calls.append(1)
+        if len(calls) > 1:  # 刪除時重讀：前面那一筆已經被別處刪掉
+            import json
+
+            result[0].fields["References"]["value"] = json.dumps(items[1:])
+        return result
+
+    with mock.patch.object(SyncingAnki, "get_notes_info", shifting):
+        [reply], anki = _delete_link(items)
+    assert reply == commands._ENTRY_GONE
+    assert anki.updated == []
+
+
+def test_delete_link_on_a_card_without_entries_is_unsupported():
+    """不是口說卡的刪除連結（以前只要欄位名對得上就刪）：說不支援，什麼都不寫。"""
+    from tests.test_handler_base import V2
+
+    [reply], anki = _delete_link([], field="Expression", model=V2, raw="x")
+    assert reply == "❌ 這個刪除連結不支援，請回 Anki 重新點。"
+    assert anki.updated == []
+
+
+def test_too_long_speaker_name_asks_again():
+    """說話者名稱太長：狀態留著，請使用者再輸入一次，不必重新上傳。"""
+    manager = UserStateManager()
+    manager.set_state(CHAT_ID, UserState(
+        action="wait_speaker_name", card_id="SC_1",
+        extra={"field_name": "References", "index": "0", "audio_filename": "a.mp3", "avatar": ""},
+    ))
+    message, _ = _message("長" * 201)
+    service = _note_service()
+    _run(messages.process_word_handler(message, service, manager, _anki()))
+    assert "太長" in message.reply.await_args.args[0]
+    service.run_action.assert_not_awaited()
+    assert manager.get_state(CHAT_ID).action == "wait_speaker_name"
+
+
+def test_delete_last_entry_of_a_trilingual_recording():
+    """三語卡的錄音（Recordings_JA）也走同一個動作；last 是最後一筆。"""
+    [reply], anki = _delete_link([{"date": "2026-11-01"}, {"date": "2026-11-02"}], index="last",
+                                 field="Recordings_JA", model="Speaking_Trilingual_Dark")
+    assert "已刪除歷史錄音（日）：2026-11-02" in reply and "剩 1 筆" in reply
+    [(_, fields)] = anki.updated
+    assert "2026-11-01" in fields["Recordings_JA"] and "2026-11-02" not in fields["Recordings_JA"]
+
+
+@pytest.mark.parametrize(
+    ("field", "raw", "index", "expected"),
+    [
+        ("References", "", "0", "❌ 參考範本已經沒有資料。"),
+        ("References", "[]", "last", "❌ 參考範本已經沒有資料。"),
+        ("Context", "x", "0", "❌ 這個刪除連結不支援，請回 Anki 重新點。"),
+        ("References", "[]", "first", "❌ 這個刪除連結不支援，請回 Anki 重新點。"),
+        ("References", '[{"content": "x"', "0", "❌ 參考範本的資料無法解析："),
+    ],
+    ids=["blank-field", "last-of-empty", "field-not-deletable", "bad-index", "corrupted"],
+)
+def test_delete_link_refusals_write_nothing(field, raw, index, expected):
+    """沒有資料、不能刪的欄位、序號格式不對、資料壞了：說明原因，什麼都不寫。"""
+    [reply], anki = _delete_link([], index=index, field=field, raw=raw)
+    assert reply.startswith(expected)
+    assert anki.updated == [] and anki.syncs == [{"raise_errors": False, "force": False}]
 
 
 def test_sync_command_reports_scanned_cards_and_escapes_errors():
@@ -395,7 +482,7 @@ def test_system_avatar_buttons_use_indices_within_64_bytes(tmp_path):
     manager = UserStateManager()
     manager.set_state(CHAT_ID, UserState(action="wait_avatar_selection", card_id="SC_1"))
     query = _callback("avatar_sys")
-    with mock.patch.object(callbacks, "AVATARS_DIR", tmp_path):
+    with mock.patch.object(avatar_service, "AVATARS_DIR", tmp_path):
         _run(callbacks.handle_avatar_sys(query, manager))
 
     query.answer.assert_awaited_once_with()
@@ -411,7 +498,7 @@ def test_avatar_choice_survives_directory_changes(tmp_path):
     (tmp_path / "coach.jpg").write_bytes(b"x")
     manager = UserStateManager()
     manager.set_state(CHAT_ID, UserState(action="wait_avatar_selection", card_id="SC_1"))
-    with mock.patch.object(callbacks, "AVATARS_DIR", tmp_path):
+    with mock.patch.object(avatar_service, "AVATARS_DIR", tmp_path):
         _run(callbacks.handle_avatar_sys(_callback("avatar_sys"), manager))
         (tmp_path / "avatar_1_20261018.jpg").write_bytes(b"x")  # 排在 coach.jpg 前面
         query = _callback("avatar_sel_0")
@@ -429,7 +516,7 @@ def test_stale_system_avatar_selection_is_expired(tmp_path, data):
     manager = UserStateManager()
     manager.set_state(CHAT_ID, UserState(action="wait_avatar_selection", card_id="SC_1"))
     query = _callback(data)
-    with mock.patch.object(callbacks, "AVATARS_DIR", tmp_path):
+    with mock.patch.object(avatar_service, "AVATARS_DIR", tmp_path):
         _run(callbacks.handle_avatar_sys_select(query, manager, _anki(), _note_service()))
     query.answer.assert_awaited_once_with(texts.UPLOAD_EXPIRED_ALERT, show_alert=True)
 

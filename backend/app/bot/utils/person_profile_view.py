@@ -43,6 +43,7 @@ from app.infrastructure.anki.search import escape_search_value, note_type_term
 from app.schemas.llm.person_profile import LLMPersonTopicsResult
 from app.schemas.person_profile import (
     CREDENTIAL_LABELS,
+    PERSON_CARD_SECTIONS,
     GOAL_KINDS,
     GOAL_STATUSES,
     EDUCATION_LABELS,
@@ -112,25 +113,11 @@ LIST_CODES = {
 }
 CODE_OF_LIST = {name: code for code, name in LIST_CODES.items()}
 
-#: The fields behind the "+" of each section on the card back (deep link ``psec``): when there are several,
-#: Telegram first asks which one to add (date-added plan §4.4). Keys must match the codes in the template's
-#: ``addLink({ section: ... })``. Besides lists, text fields (``EDITABLE_FIELDS``) may be listed too; their
-#: button opens that field in "edit data". Sections that map to a single field (family, interactions and so
-#: on) use ``padd`` directly.
-#: 卡片背面區塊的「+」（深連結 ``psec``）對應的欄位：多個時 TG 先問新增哪一項（登錄日計畫書 §4.4）。
-#: 鍵要與模板 ``addLink({ section: ... })`` 的代號相同。清單之外也可以放文字欄位（``EDITABLE_FIELDS``），
-#: 按鈕會進「改資料」的那個欄位。
-#: 只對應一個欄位的區塊（家庭、互動等）直接用 ``padd``。
-SECTION_FIELDS: dict[str, tuple[str, ...]] = {
-    "must": ("Followups_JSON", "Dietary"),
-    "interests": ("Interests", "Experiences", "Food_Drink", "Dislikes"),
-    "work": ("Company", "Education"),
-    "personality": ("Personality_Values", "Praise", "Ask_Advice", "Needs"),
-    "contacts": ("Contacts_JSON", "Comm_Prefs"),
-    # 生日是文字欄位：沒填時卡片上沒有那一列可以長按，從這裡新增（走改資料）
-    "dates": ("Birthday", "Key_Dates_JSON"),
-    "context": ("Residence", "Daily_Life", "Languages", "Credentials", "Timezone", "Relationship", "Closeness"),
-}
+#: The fields behind the "+" of each section on the card back (deep link ``psec``); defined with the person card's
+#: schema (``PERSON_CARD_SECTIONS``) so the web reads the same map from ``GET /handlers``.
+#: 卡片背面區塊的「+」（深連結 ``psec``）對應的欄位；定義在人脈卡的 schema（``PERSON_CARD_SECTIONS``），網頁從
+#: ``GET /handlers`` 讀同一份。
+SECTION_FIELDS = PERSON_CARD_SECTIONS
 
 #: Plain fields editable through Telegram's "edit data": history fields go through list operations and
 #: ``Title`` is no longer used. The order follows the create parameters, and callback data refers to a field

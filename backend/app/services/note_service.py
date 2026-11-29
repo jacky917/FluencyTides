@@ -26,7 +26,7 @@ import logging
 from functools import cache
 from typing import TYPE_CHECKING, Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, create_model
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, create_model
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -36,6 +36,7 @@ from app.core.exceptions import (
     HandlerOperationUnsupportedError,
     InvalidNoteFieldsError,
     JsonFieldConflictError,
+    MediaFieldInvalidError,
     NoteNotOwnedByHandlerError,
     NoteTypeNotCreatableError,
     TagInvalidError,
@@ -48,8 +49,10 @@ MAX_PROMPT_TAGS = 50
 from app.infrastructure.anki.client import AnkiConnectError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.infrastructure.anki.search import contains_term, note_types_query, tag_term
+from app.schemas.person_profile import item_fingerprint
+from app.services import avatar_service
 from app.services.media_commit import committed_media, staged_names
-from app.services.media_names import MEDIA_KINDS
+from app.services.media_names import MEDIA_KINDS, uploaded_media_kind
 from app.services.media_staging import media_staging
 from app.services.task_handlers.base import (
     DRAFT_SYSTEM_KEYS,
@@ -184,6 +187,8 @@ class NoteService:
                 "draft_schema": _draft_schema(creator) if creator else None,
                 "json_fields": list(handler.JSON_FIELDS),
                 "json_field_specs": json_field_specs(handler),
+                "action_schemas": web_action_schemas(handler),
+                "card_sections": {code: list(fields) for code, fields in handler.CARD_SECTIONS.items()},
                 "media_fields": dict(handler.MEDIA_FIELDS),
                 "search_fields": [
                     {"key": f.key, "title": f.title} for f in handler.search_fields()
@@ -700,10 +705,12 @@ class NoteService:
                 筆記 ID
 
         Returns:
-            the note detail plus ``handler`` (``None`` if no handler owns the note type), ``permissions``, and
-            ``json_fields``; without a handler every permission is denied with a reason
-            筆記內容加上 ``handler``（沒有 handler 負責時為 ``None``）、``permissions`` 與 ``json_fields``；
-            沒有 handler 時每個權限都不允許並附原因
+            the note detail plus ``handler`` (``None`` if no handler owns the note type), ``permissions``,
+            ``json_fields``, and ``toggles`` (the card-face switches, card_face_deep_links plan D4); without a handler
+            every permission is denied with a reason and there are no switches
+            筆記內容加上 ``handler``（沒有 handler 負責時為 ``None``）、``permissions``、``json_fields`` 與
+            ``toggles``（卡面開關，card_face_deep_links 計畫書 D4）；沒有 handler 時每個權限都不允許並附原因，
+            也沒有開關
 
         Raises:
             NoteNotFoundError: if the note does not exist
@@ -719,6 +726,7 @@ class NoteService:
                 name: {"allowed": False, "reason": reason} for name in ("update_fields", "update_json", "delete")
             }
             json_fields: dict[str, object] = {}
+            toggles: list[dict[str, object]] = []
         else:
             caps = handler.CAPABILITIES
             permissions = {
@@ -727,12 +735,17 @@ class NoteService:
                 "delete": _permission(caps.delete),
             }
             values = note_field_values(note)
-            json_fields = {name: json_field_state(values.get(name, "")) for name in handler.JSON_FIELD_SPECS}
+            # 所有 JSON 欄位都帶解析好的內容（口說卡的錄音、參考回答等，網頁列出來才能刪、加音檔）；
+            # 能不能以表單編輯看 handler 的 JSON_FIELD_SPECS
+            names = dict.fromkeys((*handler.JSON_FIELD_SPECS, *handler.JSON_FIELDS))
+            json_fields = {name: json_field_state(values[name]) for name in names if name in values}
+            toggles = handler.card_toggles(detail["tags"])  # type: ignore[arg-type]
         return {
             **detail,
             "handler": handler.handler_name if handler else None,
             "permissions": permissions,
             "json_fields": json_fields,
+            "toggles": toggles,
         }
 
     async def update_fields(
@@ -940,12 +953,163 @@ class NoteService:
         handler = self.registry.handler_for_note_type(note_type)
         if handler is None:
             raise HandlerOperationUnsupportedError(f"沒有 handler 負責 {note_type}")
-        if action not in handler.CAPABILITIES.actions:
-            raise HandlerOperationUnsupportedError(f"「{handler.title}」不支援動作：{action}")
+        _require_action(handler, action)
         await handler.execute_update(
             self.card_service, self.relation_service, note_id, {**params, "action": action}
         )
         return await self.sync_after_write() if sync else None
+
+    def check_action(self, note_type: str, action: str, params: Mapping[str, object]) -> None:
+        """Check, without writing, that a note type offers an action and the parameters fit its model.
+
+        不寫入，只檢查這種筆記類型開放這個動作、參數也符合它的模型。
+
+        TG uses it to refuse a malformed card link before showing anything (for example a delete link for a field
+        that cannot be deleted from).
+
+        TG 用它在顯示任何東西之前擋下格式不對的卡面連結（例如刪除連結指到不能刪的欄位）。
+
+        Args:
+            note_type: the note type
+                筆記類型
+            action: the action name
+                動作名稱
+            params: the action parameters (without ``action``)
+                動作參數（不含 ``action``）
+
+        Raises:
+            HandlerOperationUnsupportedError: if no handler owns the note type, or the action is not offered
+                若沒有 handler 負責，或動作不開放
+            InvalidNoteFieldsError: if the parameters do not fit the action's model
+                若參數不符動作的模型
+        """
+        handler = self.registry.handler_for_note_type(note_type)
+        if handler is None:
+            raise HandlerOperationUnsupportedError(f"沒有 handler 負責 {note_type}")
+        _require_action(handler, action)
+        handler.parse_action({**params, "action": action})
+
+    async def validate_note_action(
+        self, handler_name: str, note_id: int, action: str, params: Mapping[str, object]
+    ) -> None:
+        """Check a web action before anything is written: offered to the web, the note is its own, parameters fit.
+
+        寫入任何東西之前檢查網頁的動作：開放給網頁、筆記歸這個 handler、參數符合。
+
+        The order matters: a note that does not exist or belongs to another handler is reported as such (404, 400)
+        whatever the body holds; only then are the parameters checked against the action's model and the
+        parameters the web must send (``WEB_REQUIRED_PARAMS``). Kept apart from :meth:`run_note_action` so the REST
+        layer turns exactly the parameter check into a 422 with field locations; a ``ValidationError`` raised later
+        (for example from parsing Anki's reply after writing) must not be reported as "your parameters are wrong".
+
+        順序有意義：筆記不存在或不歸這個 handler 時，不論 body 是什麼都照實回報（404、400）；之後才以動作的模型與
+        網頁必送的參數（``WEB_REQUIRED_PARAMS``）檢查參數。和 ``run_note_action`` 分開，REST 層只把參數檢查轉成帶欄位
+        位置的 422；之後才拋的 ``ValidationError``（例如寫入後解析 Anki 的回應）不能被說成「參數錯了」。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            action: the action name
+                動作名稱
+            params: the action parameters (without ``action``)
+                動作參數（不含 ``action``）
+
+        Raises:
+            HandlerNotFoundError: if the handler does not exist
+                若 handler 不存在
+            HandlerOperationUnsupportedError: if the action is not offered, or only to internal callers such as TG
+                (``INTERNAL_ACTIONS``)
+                若動作不開放，或只給 TG 等內部呼叫端（``INTERNAL_ACTIONS``）
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            pydantic.ValidationError: if the parameters fail the action's model, or a parameter the web must send is
+                missing
+                若參數不符動作的模型，或少了網頁必送的參數
+        """
+        handler = self.registry.get_handler(handler_name)
+        _require_web_action(handler, action)
+        note = await self.card_service.get_note(note_id)
+        _require_owned(handler, str(note["modelName"]))
+        parameters = {**params, "action": action}
+        handler.ACTION_PARAMS[action].model_validate(parameters)
+        missing = [name for name in handler.WEB_REQUIRED_PARAMS.get(action, ()) if parameters.get(name) is None]
+        if missing:
+            raise ValidationError.from_exception_data(
+                handler.ACTION_PARAMS[action].__name__,
+                [{"type": "missing", "loc": (name,), "input": dict(params)} for name in missing],
+            )
+
+    async def run_note_action(
+        self, handler_name: str, note_id: int, action: str, params: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Run a named action from the web (card_face_deep_links plan D3), returning the note after the change.
+
+        網頁執行具名動作（card_face_deep_links 計畫書 D3），回傳修改後的筆記。
+
+        Steps: the handler exists and offers the action to the web → the note is its own → each media parameter
+        (``ACTION_MEDIA``) holds an upload of its kind, a built-in avatar where allowed, or blank → the uploads are
+        stored in Anki and the action runs; if it fails they are taken back out and the staged files stay, so the same
+        request can simply be sent again (a built-in avatar copied by the action stays: it is the same file every
+        time) → sync. The parameters themselves are checked by the action (``BaseHandler.parse_action``); the REST
+        layer checks them first with :meth:`validate_note_action` to answer 422 with field locations. TG runs the
+        same handler action through :meth:`run_action`.
+
+        步驟：handler 存在且對網頁開放這個動作 → 筆記歸它 → 每個媒體參數（``ACTION_MEDIA``）是那個種類的上傳、允許的地方
+        是內建頭像，或空白 → 上傳存進 Anki，執行動作；失敗就撤回，暫存檔留著，可以直接重送（動作複製進去的內建頭像
+        留著：每次都是同一個檔案）→ 同步。參數本身由動作檢查（``BaseHandler.parse_action``）；REST 層先以
+        ``validate_note_action`` 驗證，才能回帶欄位位置的 422。TG 經 ``run_action`` 執行同一個 handler 動作。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            action: the action name; must be in ``CAPABILITIES.actions``
+                動作名稱，必須在 ``CAPABILITIES.actions`` 內
+            params: the action parameters (without ``action``)
+                動作參數（不含 ``action``）
+
+        Returns:
+            the note after the change, as returned by :meth:`get`, plus ``sync_warning``
+            修改後的筆記（同 ``get``），加上 ``sync_warning``
+
+        Raises:
+            AnkiConnectError: if AnkiConnect fails (the uploads are taken back out)
+                若 AnkiConnect 失敗（上傳檔會撤回）
+            FluencyTidesError: whatever the action itself refuses, for example ``InvalidNoteFieldsError`` for bad
+                parameters or ``JsonItemChangedError`` when the entry is gone (the uploads are taken back out)
+                動作本身拒絕的錯誤，例如參數不對的 ``InvalidNoteFieldsError``、那一筆不在了的
+                ``JsonItemChangedError``（上傳檔會撤回）
+            HandlerNotFoundError: if the handler does not exist
+                若 handler 不存在
+            HandlerOperationUnsupportedError: if the action is not offered, or only to internal callers (nothing is
+                written)
+                若動作不開放，或只給內部呼叫端（什麼都沒寫）
+            MediaFieldInvalidError: if a media parameter is not an upload of its kind, an allowed built-in avatar, or
+                blank (nothing is written)
+                若媒體參數不是那個種類的上傳、允許的內建頭像或空白（什麼都沒寫）
+            MediaUploadExpiredError: if an upload used is no longer in the staging area (nothing is written)
+                若用到的上傳檔已不在暫存區（什麼都沒寫）
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+        """
+        handler = self.registry.get_handler(handler_name)
+        _require_web_action(handler, action)
+        note = await self.card_service.get_note(note_id)
+        _require_owned(handler, str(note["modelName"]))
+        parameters = {**params, "action": action}
+        media = handler.ACTION_MEDIA.get(action, {})
+        _check_web_media(parameters, media)
+        async with committed_media(self.anki_client, self.staging, staged_names(parameters, media)):
+            await handler.execute_update(self.card_service, self.relation_service, note_id, parameters)
+        sync_warning = await self.sync_after_write()
+        return {**await self.get(note_id), "sync_warning": sync_warning}
 
     async def delete(self, handler_name: str, note_id: int) -> str | None:
         """Delete a note (§4.5); when deleting is not offered, neither Anki nor relations are touched.
@@ -1160,21 +1324,40 @@ def json_field_state(raw: str) -> dict[str, object]:
 
     回傳讀取時的一個 JSON 欄位：解析好的清單、版本與錯誤。
 
+    Each item also has its fingerprint (``item_fingerprint``, the same as the person card template's), so the web page
+    can find the item a card link points at without a third copy of the algorithm (card_face_deep_links plan D5).
+    Every JSON field gets fingerprints, but the keys hashed are the person card's: on other cards (speaking cards'
+    recordings, references) they do not tell items apart and must not be used to find one; deleting there sends the
+    entry itself (``expected``). Fingerprints can repeat, so they are used together with the index
+    (``resolve_index``).
+
+    每一筆另附指紋（``item_fingerprint``，和人脈卡模板的相同），網頁找卡面連結指的那一筆時不必再寫第三份演算法
+    （card_face_deep_links 計畫書 D5）。所有 JSON 欄位都附指紋，但算的是人脈卡的鍵：其他卡片（口說卡的錄音、
+    參考範本）的指紋分不出哪一筆，不能拿來找同一筆；那邊刪除時送回整筆（``expected``）。指紋可能重複，
+    要和序號一起用（``resolve_index``）。
+
     Args:
         raw: the field's raw string
             欄位的原始字串
 
     Returns:
-        ``{"items", "version", "error"}``; when the field is corrupted, ``items`` is empty and ``error`` holds
-        the message (it cannot be edited); otherwise ``error`` is ``None``
-        ``{"items", "version", "error"}``；壞掉時清單為空、``error`` 為訊息（不能編輯）；否則 ``error`` 為 ``None``
+        ``{"items", "fingerprints", "version", "error"}``; ``fingerprints`` matches ``items`` one to one. When the
+        field is corrupted, both lists are empty and ``error`` holds the message (it cannot be edited); otherwise
+        ``error`` is ``None``
+        ``{"items", "fingerprints", "version", "error"}``；``fingerprints`` 和 ``items`` 一一對應。壞掉時兩個清單
+        都是空的、``error`` 為訊息（不能編輯）；否則 ``error`` 為 ``None``
     """
     try:
         items: list[object] = AnkiJsonFieldManager.parse_field_string(raw)
         error = None
     except AnkiFieldCorruptedError as exc:
         items, error = [], exc.message
-    return {"items": items, "version": json_field_version(raw), "error": error}
+    return {
+        "items": items,
+        "fingerprints": [item_fingerprint(item) for item in items],
+        "version": json_field_version(raw),
+        "error": error,
+    }
 
 
 def json_field_specs(handler: BaseHandler) -> dict[str, object]:
@@ -1194,6 +1377,43 @@ def json_field_specs(handler: BaseHandler) -> dict[str, object]:
         name: {"title": spec.title, "item_schema": spec.item.model_json_schema()}
         for name, spec in handler.JSON_FIELD_SPECS.items()
     }
+
+
+def web_action_schemas(handler: BaseHandler) -> dict[str, object]:
+    """Return the JSON Schema of each named action the web may call, for ``GET /handlers``.
+
+    回傳網頁能呼叫的每個具名動作的 JSON Schema（``GET /handlers`` 用）。
+
+    The ``action`` key is left out (it is in the URL), and so are the actions only internal callers may use
+    (``INTERNAL_ACTIONS``); ``WEB_REQUIRED_PARAMS`` are added to ``required`` (so the web sees ``delete_entry``'s
+    ``expected`` as required). The web reads choices such as which fields ``delete_entry`` accepts from here instead
+    of keeping its own copy.
+
+    不含 ``action`` 鍵（在網址上），也不含只給內部呼叫端的動作（``INTERNAL_ACTIONS``）；``WEB_REQUIRED_PARAMS``
+    會加進 ``required``（網頁因此看到 ``delete_entry`` 的 ``expected`` 是必填）。網頁從這裡讀 ``delete_entry``
+    能刪哪些欄位之類的選項，不必自己再寫一份。
+
+    Args:
+        handler: the handler
+            handler
+
+    Returns:
+        ``{action: JSON Schema}``
+        ``{動作: JSON Schema}``
+    """
+    schemas: dict[str, object] = {}
+    for action, model in handler.ACTION_PARAMS.items():
+        if action in handler.INTERNAL_ACTIONS:
+            continue
+        schema = model.model_json_schema()
+        schema.get("properties", {}).pop("action", None)
+        required = [name for name in schema.get("required", []) if name != "action"]
+        schema["required"] = required
+        for name in handler.WEB_REQUIRED_PARAMS.get(action, ()):
+            if name not in required:
+                required.append(name)
+        schemas[action] = schema
+    return schemas
 
 
 def _suggested_tags(raw: object, existing: list[str]) -> list[dict[str, object]]:
@@ -1262,6 +1482,59 @@ def _require(operation: Operation) -> None:
     """
     if not operation.supported:
         raise HandlerOperationUnsupportedError(operation.reason or "")
+
+
+def _check_web_media(parameters: Mapping[str, object], media: Mapping[str, str]) -> None:
+    """Check the media parameters of a web action: each holds an upload of its kind, an allowed avatar, or blank.
+
+    檢查網頁動作的媒體參數：每個都是那個種類的上傳、允許的頭像，或空白。
+
+    The web always uploads first (``POST /media``), so any other name would make the card point at a file that may
+    not be in Anki, or at audio where an image belongs.
+
+    網頁一律先上傳（``POST /media``）；其他名稱會讓卡片指到 Anki 裡可能沒有的檔案，或在該放圖片的地方放了音檔。
+
+    Args:
+        parameters: the action parameters
+            動作參數
+        media: media parameter → what it takes (``ActionMediaKind``)
+            媒體參數 → 能填什麼（``ActionMediaKind``）
+
+    Raises:
+        MediaFieldInvalidError: if a parameter holds anything else
+            若參數填了其他東西
+    """
+    for name, kind in media.items():
+        value = parameters.get(name)
+        text = value.strip() if isinstance(value, str) else ""
+        if not text:
+            continue
+        uploaded = uploaded_media_kind(text)
+        if uploaded == ("image" if kind == "avatar" else kind):
+            continue
+        if kind == "avatar" and text in avatar_service.web_avatars():
+            continue
+        expected = {"audio": "音檔", "image": "圖片", "avatar": "圖片或內建頭像"}[kind]
+        raise MediaFieldInvalidError(f"{name} 要填上傳的{expected}（POST /media{'、GET /avatars' if kind == 'avatar' else ''}）：{text}")
+
+
+def _require_action(handler: BaseHandler, action: str) -> None:
+    """Raise unless the handler offers this named action.
+
+    handler 沒有開放這個具名動作時拋錯。
+    """
+    if action not in handler.CAPABILITIES.actions:
+        raise HandlerOperationUnsupportedError(f"「{handler.title}」不支援動作：{action}")
+
+
+def _require_web_action(handler: BaseHandler, action: str) -> None:
+    """Raise unless the handler offers this named action to the web (offered and not in ``INTERNAL_ACTIONS``).
+
+    handler 沒有對網頁開放這個具名動作時拋錯（要開放，而且不在 ``INTERNAL_ACTIONS``）。
+    """
+    _require_action(handler, action)
+    if action in handler.INTERNAL_ACTIONS:
+        raise HandlerOperationUnsupportedError(f"「{handler.title}」的 {action} 只給 TG 使用，網頁不能呼叫")
 
 
 def _require_owned(handler: BaseHandler, note_type: str) -> None:

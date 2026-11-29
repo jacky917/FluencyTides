@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, ArrowUp, Sparkles } from 'lucide-react'
+import { ArrowLeft, ArrowUp, MessageCircle, Sparkles } from 'lucide-react'
 import { FluencyTidesAPI } from '../../api/client'
+import { useCardDeepLinks } from '../../hooks/useCardDeepLinks'
 import { useFaceSettings } from '../../hooks/useFaceSettings'
 import { retryTransient } from '../../lib/apiError'
 import type { CardSide } from '../../lib/cardBrowse'
 import { nextShownFace, parseFaceValue, rememberLatest, type FaceValue, type ShownFace } from '../../lib/cardFaces'
 import { relativeDeckPath } from '../../lib/deckTree'
-import { openPersonFill } from '../../lib/personFill'
+import type { NoteFocus } from '../../lib/noteActions'
+import { PERSON_FILL_HANDLER, openPersonFill } from '../../lib/personFill'
 import { facePreference } from '../../lib/faceTransitions'
 import { cn } from '../../lib/utils'
 import type { CardView } from '../../types/api'
 import { CardDetailModal } from '../CardDetailModal'
+import { PersonTopicsDialog } from '../notes/PersonTopicsDialog'
 import { CardFrame, CardFrameMessages, type CardFrameStatus } from '../CardFrame'
 import { ElasticScrollArea, type ElasticScrollHandle } from '../ElasticScrollArea'
 import { FaceTransition, type FaceControls } from '../FaceTransition'
@@ -139,6 +142,23 @@ export function CardViewPanel({
   const fillable = !!card && (handlers ?? []).some(
     (handler) => handler.capabilities.fill?.supported && handler.note_types.includes(card.model_name),
   )
+  // 人脈卡另有「AI 分析與話題」（F7）
+  const isPerson = !!card && (handlers ?? []).some(
+    (handler) => handler.name === PERSON_FILL_HANDLER && handler.note_types.includes(card.model_name),
+  )
+  const [topicsNote, setTopicsNote] = useState<number | null>(null)
+  // 筆記欄位視窗打開時要定位到的地方（卡面連結用；一般入口不帶）
+  const [fieldsFocus, setFieldsFocus] = useState<NoteFocus | null>(null)
+  const openFields = (focus: NoteFocus | null = null) => {
+    setFieldsFocus(focus)
+    onFieldsOpen(true)
+  }
+  // 卡面上的 TG 按鈕（名單內的）改在網頁處理（計畫書 D1）
+  const deepLinks = useCardDeepLinks({
+    noteId: card?.note_id ?? null,
+    openFields,
+    openTopics: setTopicsNote,
+  })
   const noteId = card?.note_id ?? null
   const {
     data: noteDetail,
@@ -187,6 +207,7 @@ export function CardViewPanel({
         }
         onHeight={onReady}
         onScrollGesture={(gesture) => scrollRef.current?.handleGesture(gesture)}
+        onDeepLink={deepLinks.handle}
         onStatus={(status) => recordStatus(face, status)}
       />
     )
@@ -259,13 +280,19 @@ export function CardViewPanel({
               </button>
             ))}
           </div>
-          <Button size="sm" variant="outline" disabled={!card} onClick={() => onFieldsOpen(true)}>
+          <Button size="sm" variant="outline" disabled={!card} onClick={() => openFields()}>
             筆記欄位
           </Button>
           {fillable && card && (
             <Button size="sm" variant="outline" onClick={() => openPersonFill({ noteId: card.note_id })}>
               <Sparkles className="h-4 w-4" />
               AI 整理
+            </Button>
+          )}
+          {isPerson && card && (
+            <Button size="sm" variant="outline" onClick={() => setTopicsNote(card.note_id)}>
+              <MessageCircle className="h-4 w-4" />
+              AI 分析與話題
             </Button>
           )}
           <ShowInStoryButton noteId={card?.note_id} modelName={card?.model_name} />
@@ -317,12 +344,18 @@ export function CardViewPanel({
       </ElasticScrollArea>
       <CardDetailModal
         isOpen={fieldsOpen}
-        onClose={() => onFieldsOpen(false)}
+        onClose={() => {
+          setFieldsFocus(null)
+          onFieldsOpen(false)
+        }}
         note={noteDetail ?? null}
         isLoading={noteLoading && noteError === null}
         error={noteError}
         onDeleted={onDeleted}
+        focus={fieldsFocus}
       />
+      <PersonTopicsDialog noteId={topicsNote} onClose={() => setTopicsNote(null)} />
+      {deepLinks.element}
     </Card>
   )
 }

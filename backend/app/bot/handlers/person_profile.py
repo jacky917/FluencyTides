@@ -85,11 +85,9 @@ from app.schemas.person_profile import (
     ITEM_EDIT_KEYS,
     PERSON_HISTORY_FIELDS,
     PERSON_NOTE_TYPE,
-    TEXT_UNMASKED_TAG,
     PersonCreateParams,
     active_texts,
     append_field_html,
-    hidden_tag,
     hidden_text_fields,
     history_from_text,
     is_active,
@@ -105,6 +103,7 @@ from app.services import person_profile_ingest as ingest_service
 from app.services import person_profile_topics as topics_service
 from app.services.card_service import CardService
 from app.services.note_service import NoteService, sync_warning
+from app.services.task_handlers.base import SET_TOGGLE
 from app.services.task_handlers.person_profile_handler import new_card_id, resolve_index
 
 logger = logging.getLogger(__name__)
@@ -482,7 +481,8 @@ async def handle_person_link(
             if action.index not in ("on", "off"):
                 await message.answer("❌ 這個連結不支援，請回 Anki 重新點。")
                 return
-            await _set_text_mask(message, card_service, note_id, masked=action.index == "on", from_button=False)
+            await _set_text_mask(message, note_service, card_service, note_id, masked=action.index == "on",
+                                 from_button=False)
     except (FluencyTidesError, AnkiConnectError) as e:
         await _reply_error(message, e)
 
@@ -600,12 +600,14 @@ async def on_person_button(
             if mode not in ("h", "s"):
                 raise _StaleButton
             field_name = view.EDITABLE_FIELDS[_index_arg(parts, 3, len(view.EDITABLE_FIELDS))]
-            await _set_field_hidden(message, card_service, _int_arg(parts, 2), field_name, hidden=mode == "h")
+            await _set_field_hidden(
+                message, note_service, card_service, _int_arg(parts, 2), field_name, hidden=mode == "h"
+            )
         elif verb == "hp":
             mode = _arg(parts, 3)
             if mode not in ("h", "s"):
                 raise _StaleButton
-            await _set_field_hidden(message, card_service, _int_arg(parts, 2), "Photo", hidden=mode == "h")
+            await _set_field_hidden(message, note_service, card_service, _int_arg(parts, 2), "Photo", hidden=mode == "h")
         elif verb == "gs":
             status = _GOAL_CODES.get(_arg(parts, 5))
             if status is None:
@@ -682,7 +684,7 @@ async def on_person_button(
             choice = _arg(parts, 3)
             if choice not in ("on", "off"):
                 raise _StaleButton
-            await _set_text_mask(message, card_service, _int_arg(parts, 2), masked=choice == "on")
+            await _set_text_mask(message, note_service, card_service, _int_arg(parts, 2), masked=choice == "on")
     except _StaleButton:
         logger.info("人脈卡按鈕的資料解析不了: %r", callback.data)
         await message.answer("❌ 這個按鈕已失效，請用 /p 重新找人。")
@@ -1263,25 +1265,28 @@ async def _send_photo_menu(message: types.Message, card_service: CardService, no
 
 
 async def _set_field_hidden(
-    message: types.Message, card_service: CardService, note_id: int, field_name: str, *, hidden: bool
+    message: types.Message,
+    note_service: NoteService,
+    card_service: CardService,
+    note_id: int,
+    field_name: str,
+    *,
+    hidden: bool,
 ) -> None:
-    """Hide or show a text field on the card face by adding or removing a tag, then sync.
+    """Hide or show a text field on the card face with the ``hidden`` card switch, then sync.
 
-    在卡面隱藏或顯示文字欄位：加減標籤，並同步。
+    以卡面開關 ``hidden`` 在卡面隱藏或顯示文字欄位，並同步。
 
-    The tag is ``人脈卡隱藏::field name``; the note type is not changed.
+    The switch is the handler's ``set_toggle`` action, shared with the web (card_face_deep_links plan D4); it keeps
+    the tag (``人脈卡隱藏::field name``) to itself and does not change the note type.
 
-    標籤是 ``人脈卡隱藏::欄位名``（不改筆記類型）。
+    開關是 handler 的 ``set_toggle`` 動作，和網頁共用（card_face_deep_links 計畫書 D4）；標籤
+    （``人脈卡隱藏::欄位名``）由它處理，不改筆記類型。
     """
     if await _load(card_service, note_id) is None:
         await message.answer(CARD_NOT_FOUND)
         return
-    client = card_service.anki_client
-    if hidden:
-        await client.add_tags([note_id], hidden_tag(field_name))
-    else:
-        await client.remove_tags([note_id], hidden_tag(field_name))
-    warning = await sync_warning(client)
+    warning = await note_service.run_action(note_id, SET_TOGGLE, {"name": "hidden", "field": field_name, "on": hidden})
     titles = {"Photo": "照片", "Display_Name": "名字"}
     title = escape_tg(titles.get(field_name) or view.field_title(field_name))
     undo = _hide_toggle(note_id, field_name, hidden)
@@ -2376,21 +2381,20 @@ async def _send_topics(message: types.Message, card_service: CardService, note_i
     """
     status = await message.answer("⏳ 分析中…（約需半分鐘）")
     try:
-        loaded = await _load_with_tags(card_service, note_id)
+        # 讀卡片、決定內文遮不遮名字：和網頁 API 共用（topics_service.prepare）
+        request = await topics_service.prepare(card_service, note_id)
     except NoteNotFoundError:
-        loaded = None
+        request = None
     except AnkiConnectError as e:
         await status.delete()
         await _reply_error(message, e)
         return
-    if loaded is None:
+    if request is None:
         await status.edit_text(CARD_NOT_FOUND)
         return
-    fields, lists, tags = loaded
-    # 預設內文也遮名字；有標籤時內文照原文送出（名字和一般詞同音、遮了反而看不懂時用）
-    masked = TEXT_UNMASKED_TAG not in tags
+    fields, masked = request.fields, request.masked
     try:
-        result = await topics_service.suggest(fields, lists, _today(), mask_text=masked)
+        result = await request.suggest(_today())
     except TemplateEngineError:
         logger.exception("人脈卡話題：提示詞模板有誤（note %s）", note_id)
         await status.edit_text("❌ 系統錯誤（提示詞模板），重試也沒有用，請通知管理員查看伺服器日誌。")
@@ -2422,19 +2426,29 @@ def _topics_keyboard(note_id: int, masked: bool) -> InlineKeyboardMarkup:
 
 
 async def _set_text_mask(
-    message: types.Message, card_service: CardService, note_id: int, masked: bool, *, from_button: bool = True
+    message: types.Message,
+    note_service: NoteService,
+    card_service: CardService,
+    note_id: int,
+    masked: bool,
+    *,
+    from_button: bool = True,
 ) -> None:
-    """Toggle name masking in the text by adding or removing the :data:`TEXT_UNMASKED_TAG` tag, then sync.
+    """Toggle name masking in the text with the ``text_unmasked`` card switch, then sync.
 
-    切換內文遮名字：加減標籤 ``TEXT_UNMASKED_TAG``（不改筆記類型），並同步。
+    以卡面開關 ``text_unmasked`` 切換內文遮名字，並同步。
 
-    The note type is not changed.
+    The switch is the handler's ``set_toggle`` action, shared with the web (card_face_deep_links plan D4); it keeps
+    the tag (:data:`TEXT_UNMASKED_TAG`) to itself and does not change the note type.
 
-    不改筆記類型。
+    開關是 handler 的 ``set_toggle`` 動作，和網頁共用（card_face_deep_links 計畫書 D4）；標籤
+    （``TEXT_UNMASKED_TAG``）由它處理，不改筆記類型。
 
     Args:
         message: the message to reply to (and, from a button, whose buttons are updated)
             回覆的訊息（從按鈕切換時也更新它的按鈕）
+        note_service: the note service; the switch and the sync go through it
+            筆記服務；切換與同步經過它
         card_service: the card service
             卡片服務
         note_id: the person's note ID
@@ -2449,12 +2463,8 @@ async def _set_text_mask(
     if loaded is None:
         await message.answer(CARD_NOT_FOUND)
         return
-    client = card_service.anki_client
-    if masked:
-        await client.remove_tags([note_id], TEXT_UNMASKED_TAG)
-    else:
-        await client.add_tags([note_id], TEXT_UNMASKED_TAG)
-    warning = await sync_warning(client)
+    # 開關是「不遮」：遮名字＝關掉它
+    warning = await note_service.run_action(note_id, SET_TOGGLE, {"name": "text_unmasked", "on": not masked})
     # 按鈕已經是切換後的樣子（連點的第二下）：已處理過，不再回覆一次
     if from_button and not await _edit_buttons(message, _topics_keyboard(note_id, masked)):
         return

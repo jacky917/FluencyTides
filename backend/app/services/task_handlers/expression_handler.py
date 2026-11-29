@@ -16,13 +16,15 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from typing import override, TYPE_CHECKING
+from typing import Literal, override, TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.infrastructure.anki.search import deck_term, field_term, note_type_term
 from app.infrastructure.anki.client import AnkiConnectError
-from app.services.task_handlers.base import BaseHandler, DuplicateResolution
+from app.core.exceptions import HandlerOperationUnsupportedError
+from app.services.task_handlers.base import ActionParams, BaseHandler, DuplicateResolution
+from app.services.media_names import MediaFileName
 from app.services.task_handlers.capabilities import (
     CreateCapability,
     CreatorCapabilities,
@@ -233,6 +235,26 @@ class ExpressionCreateParams(BaseModel):
         description="覆蓋舊卡：新卡建好後刪掉這張舊母卡與其子卡（必須是同一句原文的母卡，否則不刪）",
     )
 
+
+class _AddAudio(ActionParams):
+    """``add_audio`` on a correction card: the AI clip of the master's answer or a micro card's phrase.
+
+    外語糾錯卡的 ``add_audio``：母卡答案或子卡片語的 AI 音檔。
+
+    TG's audio-upload flow always also sends ``index``, ``speaker`` and ``avatar``; they are accepted and ignored (the
+    clip is always the AI's, in the first slot), as before.
+
+    TG 的上傳語音流程一定會另外送 ``index``、``speaker``、``avatar``：收下但不使用（一律是 AI 的音檔、放在第一格），
+    和以前一樣。
+    """
+
+    field_name: Literal["Answer_Audios", "Phrase_Audios"] = Field(description="母卡是 Answer_Audios，子卡是 Phrase_Audios")
+    audio: MediaFileName = Field(description="音檔檔名")
+    index: str | None = Field(default=None, description="不使用（TG 的上傳流程會送）")
+    speaker: str | None = Field(default=None, description="不使用（一律是 AI）")
+    avatar: str | None = Field(default=None, description="不使用")
+
+
 @register_handler
 class ExpressionCorrectionHandler(BaseHandler):
     """Handler for foreign-language correction and atomic knowledge points.
@@ -250,6 +272,8 @@ class ExpressionCorrectionHandler(BaseHandler):
         actions=("add_audio",),
         graph=GraphCapability(reason="尚未實作"),
     )
+    ACTION_PARAMS = {"add_audio": _AddAudio}
+    ACTION_MEDIA = {"add_audio": {"audio": "audio"}}
 
     @property
     @override
@@ -306,16 +330,15 @@ class ExpressionCorrectionHandler(BaseHandler):
                 需含 ``action``，add_audio 時另需 ``field_name`` 與 ``audio``
 
         Raises:
-            ValueError: if a parameter is missing or the action is not supported
-                若參數缺漏或 action 不支援
+            InvalidNoteFieldsError: if the parameters do not match the action's model
+                若參數不符動作的模型
+            HandlerOperationUnsupportedError: if the action is not supported
+                若 action 不支援
         """
         action = parameters.get("action")
         if action == "add_audio":
-            field_name = parameters.get("field_name")
-            audio_filename = parameters.get("audio")
-
-            if not field_name or not audio_filename:
-                raise ValueError("add_audio 需要 field_name 和 audio 參數")
+            params = self.parse_action(parameters)
+            field_name, audio_filename = params.field_name, params.audio
 
             items = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, field_name)
 
@@ -329,7 +352,7 @@ class ExpressionCorrectionHandler(BaseHandler):
             logger.info("已新增音檔 %s 到 %s", audio_filename, field_name)
             return
 
-        raise ValueError(f"不支援的更新操作: {action}")
+        raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{action}")
 
 
 @register_creator

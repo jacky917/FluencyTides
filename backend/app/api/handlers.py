@@ -16,6 +16,10 @@ Handlers plan D5, §4.
 - ``PATCH  /handlers/{name}/notes/{note_id}``: update fields
 - ``PUT    /handlers/{name}/notes/{note_id}/json/{field}``: write a whole JSON field (json_field_editor
   plan)
+- ``POST   /handlers/{name}/notes/{note_id}/actions/{action}``: run a named action (card_face_deep_links plan
+  D3)
+- ``POST   /handlers/person_profile/notes/{note_id}/topics``: "AI 分析與話題" for a person card (card_face_deep_links
+  plan D6)
 - ``POST   /handlers/{name}/search-query``: build an Anki query from field searches
 - ``DELETE /handlers/{name}/notes/{note_id}``: delete
 - ``GET    /handlers/{name}/graph``: graph
@@ -46,6 +50,8 @@ handlers 計畫書 D5、§4。
 - ``GET    /handlers/{name}/notes/{note_id}``        handler 讀取
 - ``PATCH  /handlers/{name}/notes/{note_id}``        修改欄位
 - ``PUT    /handlers/{name}/notes/{note_id}/json/{field}``  整欄寫入 JSON 欄位（json_field_editor 計畫）
+- ``POST   /handlers/{name}/notes/{note_id}/actions/{action}``  執行具名動作（card_face_deep_links 計畫書 D3）
+- ``POST   /handlers/person_profile/notes/{note_id}/topics``  人脈卡的「AI 分析與話題」（card_face_deep_links 計畫書 D6）
 - ``POST   /handlers/{name}/search-query``           欄位搜尋組成 Anki 查詢
 - ``DELETE /handlers/{name}/notes/{note_id}``        刪除
 - ``GET    /handlers/{name}/graph``                  圖譜
@@ -65,15 +71,20 @@ TG 與本機腳本不經過這裡（server_drafts 計畫書 D2、D10）。
 
 import asyncio
 import logging
+from typing import Any
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
+from app.core import clock
 from app.core.auth import verify_api_key
 from app.core.dependencies import get_note_service
+from app.core.exceptions import NoteNotOwnedByHandlerError
+from app.core.template_engine import TemplateEngineError
 from app.schemas.card import ErrorResponse
 from app.schemas.drafts import DraftOut, StartDraftRequest
+from app.schemas.llm.person_profile import LLMPersonTopicsResult
 from app.schemas.person_fill import StartFillRequest
 from app.schemas.notes import (
     CreateNoteRequest,
@@ -81,6 +92,7 @@ from app.schemas.notes import (
     DeleteNoteResponse,
     GraphResponse,
     HandlerInfo,
+    NoteActionResponse,
     NoteDetail,
     SearchQueryRequest,
     SearchQueryResponse,
@@ -90,7 +102,7 @@ from app.schemas.notes import (
     UpdateNoteRequest,
     UpdateNoteResponse,
 )
-from app.services import person_profile_fill
+from app.services import person_profile_fill, person_profile_topics
 from app.services.create_session import CreateSession, get_create_session
 from app.services.note_service import NoteService
 
@@ -503,6 +515,144 @@ async def update_json_field(
             for error in exc.errors(include_url=False, include_context=False)
         ]
         raise RequestValidationError(errors) from exc
+
+
+@router.post(
+    "/{handler_name}/notes/{note_id}/actions/{action}",
+    response_model=NoteActionResponse,
+    summary="執行具名動作",
+    description=(
+        "body 是動作參數，不含 action（動作在網址上）。網頁能呼叫的動作與各自參數的 JSON Schema 見 GET /handlers 的"
+        "action_schemas（由各 handler 的 ACTION_PARAMS 產生，已排除只給 TG 的 INTERNAL_ACTIONS，例如錄音評分寫回的"
+        " add_recording；網頁呼叫它們回 400）。WEB_REQUIRED_PARAMS 列為必填，例如 delete_entry 的 expected（看到的那一筆）。"
+        "媒體參數只收 POST /media 上傳的檔名（種類要對；頭像另收 GET /avatars 的內建頭像）或空白；"
+        "上傳檔在動作成功時才存進 Anki，失敗時撤回。回傳修改後的完整筆記與同步提醒。"
+    ),
+    responses={
+        **_REFUSED,
+        **_NOT_FOUND,
+        409: {"model": ErrorResponse, "description": "要動的那一筆已經變了或不在了（JSON_ITEM_CHANGED、JSON_LIST_EMPTY）"},
+        410: {"model": ErrorResponse, "description": "用到的上傳檔已經不在暫存區（MEDIA_UPLOAD_EXPIRED）"},
+        422: {
+            "description": (
+                "參數格式不對（detail，loc 以 body 開頭），或內容不符、媒體參數不是對的上傳（ErrorResponse，"
+                "例如 INVALID_NOTE_FIELDS、MEDIA_FIELD_INVALID）"
+            )
+        },
+        502: {"model": ErrorResponse, "description": "AnkiConnect 連不上或回傳錯誤，或要改的清單欄位解析不了（ANKI_FIELD_CORRUPTED）"},
+    },
+)
+async def run_note_action(
+    handler_name: str,
+    note_id: int,
+    action: str,
+    body: dict[str, Any] = Body(default_factory=dict),
+    note_service: NoteService = Depends(get_note_service),
+) -> dict[str, object]:
+    """Run a named action on a note, then sync.
+
+    對筆記執行具名動作，寫入後同步。
+
+    Args:
+        handler_name: the handler the note belongs to
+            筆記所屬的 handler
+        note_id: the Anki note ID
+            Anki 筆記 ID
+        action: the action name
+            動作名稱
+        body: the action parameters
+            動作參數
+        note_service: the note service
+            筆記服務
+
+    Returns:
+        the full note after the action, with a sync warning
+        動作之後的完整筆記與同步提醒
+
+    Only the parameter check before anything is read or written becomes a 422 here; a ``ValidationError`` raised
+    later (for example while parsing Anki's reply after the write) is a server error, not "your parameters are
+    wrong", so it is left to propagate.
+
+    只有讀寫任何東西之前的參數檢查會在這裡轉成 422；之後才拋的 ``ValidationError``（例如寫入後解析 Anki 的回應）是
+    伺服器的錯，不是「參數錯了」，照樣往上拋。
+
+    Raises:
+        RequestValidationError: if the body carries ``action`` or the parameters fail the action's model; ``loc``
+            is prefixed with ``body``
+            若 body 帶了 ``action``，或參數不符動作的模型；``loc`` 前面接上 ``body``
+    """
+    if "action" in body:
+        raise RequestValidationError([{
+            "type": "extra_forbidden", "loc": ("body", "action"), "msg": "動作名稱在網址上，body 不能帶 action",
+            "input": body["action"],
+        }])
+    try:
+        await note_service.validate_note_action(handler_name, note_id, action, body)
+    except ValidationError as exc:
+        # 模型的 action 由服務層填入，錯誤不會指到它；只接上 body 前綴
+        errors = [
+            {**error, "loc": ("body", *error["loc"])}
+            for error in exc.errors(include_url=False, include_context=False)
+        ]
+        raise RequestValidationError(errors) from exc
+    return await note_service.run_note_action(handler_name, note_id, action, body)
+
+
+@router.post(
+    "/person_profile/notes/{note_id}/topics",
+    response_model=LLMPersonTopicsResult,
+    summary="人脈卡的「AI 分析與話題」",
+    description=(
+        "同步呼叫 LLM（約半分鐘），回傳分析與 3–5 個話題，名字已換回。只讀不寫，不佔建卡槽位。"
+        "內文遮不遮名字依卡面開關 text_unmasked。"
+    ),
+    responses={
+        400: {"model": ErrorResponse, "description": "筆記不是人脈卡"},
+        404: {"model": ErrorResponse, "description": "筆記不存在"},
+        422: {"model": ErrorResponse, "description": "LLM 回傳的格式不符（LLM_GENERATION_FAILED）"},
+        500: {"model": ErrorResponse, "description": "提示詞模板有誤（重試也沒有用）"},
+        502: {"model": ErrorResponse, "description": "AnkiConnect 或 LLM 服務失敗（例如額度用完）"},
+    },
+)
+async def suggest_person_topics(
+    note_id: int,
+    note_service: NoteService = Depends(get_note_service),
+) -> LLMPersonTopicsResult:
+    """Ask the LLM to analyze a person and suggest topics, without writing anything.
+
+    請 LLM 分析一個人並推薦話題，什麼都不寫入。
+
+    Args:
+        note_id: the Anki note ID
+            Anki 筆記 ID
+        note_service: the note service
+            筆記服務
+
+    Returns:
+        the analysis and topics, with names restored
+        分析與話題，名字已換回
+
+    Raises:
+        LLMGenerationError: if the LLM reply does not match the format (422)
+            若 LLM 回傳的格式不符（422）
+        LLMServiceError: if the LLM call fails (502)
+            若 LLM 呼叫失敗（502）
+        NoteNotFoundError: if the note does not exist
+            若筆記不存在
+        NoteNotOwnedByHandlerError: if the note is not a person card
+            若筆記不是人脈卡
+        TemplateEngineError: if the prompt template is broken (500; logged with the traceback)
+            若提示詞模板有誤（500；記下完整堆疊）
+    """
+    request = await person_profile_topics.prepare(note_service.card_service, note_id)
+    if request is None:
+        raise NoteNotOwnedByHandlerError("這張筆記不是人脈卡")
+    try:
+        return await request.suggest(clock.today())
+    except TemplateEngineError:
+        # 全域 handler 只記一行 warning；模板壞了重試也沒用，要留堆疊才查得到是哪個模板
+        logger.exception("人脈卡話題（網頁）：提示詞模板有誤（note %s）", note_id)
+        raise
 
 
 @router.post(

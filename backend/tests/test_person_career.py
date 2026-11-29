@@ -31,7 +31,7 @@ from app.services import person_profile_topics
 from app.services.tag_rules import is_system_tag
 from app.services.task_handlers.person_profile_handler import set_history_status
 from tests.test_bot_replies import _assert_tg_html, _callback, _fsm, _message, _run, _sent
-from tests.test_person_profile_bot import _anki, _card_service, _note, _note_service
+from tests.test_person_profile_bot import _anki, _card_service, _note, _note_service, _real_note_service
 from tests.test_person_profile_handler import PersonAnki, _act, _list, person
 
 QBC = {"company": "QBC", "title": "QA", "start": "2025", "added": "2026-11-08", "ended": ""}
@@ -397,7 +397,8 @@ class TestLongPressMenus:
         assert "不支援" in _sent(message.answer)[0]
 
     def test_field_hide_button_adds_the_tag(self):
-        state, note_service, card_service = _fsm(), _note_service(), _card_service()
+        state, card_service = _fsm(), _card_service()
+        note_service = _real_note_service(card_service)
         client = card_service.anki_client
         client.add_tags = mock.AsyncMock()
         client.remove_tags = mock.AsyncMock()

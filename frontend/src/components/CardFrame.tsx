@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, isBackendError } from '../lib/apiError'
 import { buildCardDocument, createFrameMessageHandler, type ScrollGesture } from '../lib/ankiFrame'
+import { WEB_DEEP_LINK_ACTIONS } from '../lib/deepLinks'
 import { cn } from '../lib/utils'
 
 /** iframe 的最小高度（內容回報高度前先用這個）。Minimum frame height. */
@@ -35,6 +36,8 @@ const newNonce = () => Math.random().toString(36).slice(2) + Date.now().toString
  * @param props.onFaceClick - 點了卡面上不是按鈕的地方；不給時不理會。A click outside any control.
  * @param props.onHeight - 卡面回報內容高度時。Called with each reported content height.
  * @param props.onScrollGesture - 卡面內的捲動手勢。Scroll gestures inside the face.
+ * @param props.onDeepLink - 使用者點了網頁處理的 TG 深連結（`start` 參數）；不給時卡面上的 TG 連結照舊開 TG。
+ *   The user clicked a Telegram deep link the web handles; without it every link opens Telegram as before.
  * @param props.onStatus - 狀態訊息（掛載時與每次變化時）。CardFrame 自己不顯示訊息，不給時訊息
  *   不會出現；呼叫端用 {@link CardFrameMessages} 畫在卡面外，切換動畫中才會跟著外框下緣移動。
  *   Called on mount and on every change; CardFrame shows no messages itself.
@@ -48,6 +51,7 @@ export function CardFrame({
   onFaceClick,
   onHeight,
   onScrollGesture,
+  onDeepLink,
   onStatus,
 }: {
   html: string
@@ -57,6 +61,7 @@ export function CardFrame({
   onFaceClick?: () => void
   onHeight?: (height: number) => void
   onScrollGesture?: (gesture: ScrollGesture) => void
+  onDeepLink?: (start: string) => void
   onStatus?: (status: CardFrameStatus) => void
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null)
@@ -69,22 +74,26 @@ export function CardFrame({
   const onFaceClickRef = useRef(onFaceClick)
   const onHeightRef = useRef(onHeight)
   const onScrollGestureRef = useRef(onScrollGesture)
+  const onDeepLinkRef = useRef(onDeepLink)
   const onStatusRef = useRef(onStatus)
   useEffect(() => {
     onBrowseRef.current = onBrowse
     onFaceClickRef.current = onFaceClick
     onHeightRef.current = onHeight
     onScrollGestureRef.current = onScrollGesture
+    onDeepLinkRef.current = onDeepLink
     onStatusRef.current = onStatus
-  }, [onBrowse, onFaceClick, onHeight, onScrollGesture, onStatus])
+  }, [onBrowse, onFaceClick, onHeight, onScrollGesture, onDeepLink, onStatus])
   useEffect(() => {
     onStatusRef.current?.({ failedMedia, notices, frameErrors })
   }, [failedMedia, notices, frameErrors])
-  // 內容一變就換 nonce：舊文件還在進行中的下載不會被新文件誤收
+  // 內容一變就換 nonce：舊文件還在進行中的下載不會被新文件誤收。有處理深連結時才把名單交給卡面
+  const handlesDeepLinks = onDeepLink !== undefined
   const { srcDoc, nonce } = useMemo(() => {
     const documentNonce = newNonce()
-    return { srcDoc: buildCardDocument(html, ord, documentNonce), nonce: documentNonce }
-  }, [html, ord])
+    const actions = handlesDeepLinks ? WEB_DEEP_LINK_ACTIONS : []
+    return { srcDoc: buildCardDocument(html, ord, documentNonce, actions), nonce: documentNonce }
+  }, [html, ord, handlesDeepLinks])
 
   useEffect(() => {
     let active = true
@@ -112,6 +121,7 @@ export function CardFrame({
       onBrowse: (noteIds) => onBrowseRef.current(noteIds),
       onFaceClick: () => onFaceClickRef.current?.(),
       onScrollGesture: (gesture) => onScrollGestureRef.current?.(gesture),
+      onDeepLink: (start) => onDeepLinkRef.current?.(start),
       onNotice: (message) => setNotices((prev) => (prev.includes(message) ? prev : [...prev, message])),
     })
     window.addEventListener('message', onMessage)

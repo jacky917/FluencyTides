@@ -30,7 +30,9 @@ from __future__ import annotations
 import re
 import secrets
 from datetime import UTC, datetime
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
+
+from pydantic import StringConstraints
 
 from app.core.exceptions import MediaFieldInvalidError
 
@@ -41,6 +43,19 @@ MediaKind = Literal["audio", "image"]
 #: Every kind (used by declaration checks).
 #: 所有種類（宣告檢查用）。
 MEDIA_KINDS: tuple[str, ...] = get_args(MediaKind)
+
+#: The rule for a media file name a named action may write into a card (an audio clip, an avatar, a photo): it starts
+#: with a letter (any language) or digit, then letters, digits, ``.``, ``_`` and ``-`` only, so it has no path
+#: separator or markup and is never ``.`` or ``..``. TG recordings (``rec_…``), TG photos (``avatar_…``), web uploads
+#: (``web_audio_…``, ``web_image_…``) and the built-in avatars all fit; ``avatar_service`` lists only avatars that do.
+#: 具名動作能寫進卡片的媒體檔名（音檔、頭像、照片）的規則：以文字（任何語言）或數字開頭，之後只有文字、數字、
+#: ``.``、``_``、``-``，沒有路徑分隔符或標記，也不會是 ``.`` 或 ``..``。TG 的錄音（``rec_…``）、TG 的照片
+#: （``avatar_…``）、網頁上傳（``web_audio_…``、``web_image_…``）與內建頭像都符合；``avatar_service`` 只列出符合的頭像。
+MEDIA_FILE_NAME_PATTERN = r"[^\W_][\w.\-]{0,119}"
+
+#: A media file name that follows ``MEDIA_FILE_NAME_PATTERN``.
+#: 符合 ``MEDIA_FILE_NAME_PATTERN`` 的媒體檔名。
+MediaFileName = Annotated[str, StringConstraints(strip_whitespace=True, pattern=f"^{MEDIA_FILE_NAME_PATTERN}$")]
 
 #: The extensions stored in Anki per kind: ``media_service.ACCEPTED_FORMATS`` minus the ones that get converted
 #: (webm, m4a), plus mp3. The two must agree (a test checks this), or an upload succeeds but is rejected when put

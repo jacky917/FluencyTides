@@ -18,6 +18,7 @@ from aiogram.types import Message
 from app.infrastructure.anki.search import field_term
 from app.core.exceptions import FluencyTidesError
 from app.services.note_service import NoteService
+from app.services.task_handlers.shared.speaking_actions import SPEAKER_MAX_LENGTH
 
 from app.bot.state import UserStateManager
 from app.bot.utils.texts import CARD_NOT_FOUND, UPLOAD_RETRY, error_detail, sync_suffix, upload_done_text
@@ -67,6 +68,10 @@ async def process_word_handler(
     # ── 攔截：互動式頭像設定完成 ──
     if state and state.action == "wait_speaker_name":
         speaker_name = word
+        if len(speaker_name) > SPEAKER_MAX_LENGTH:
+            # 狀態留著：重打一次就好，不必重新上傳
+            await message.reply(f"❌ 說話者名稱太長（最多 {SPEAKER_MAX_LENGTH} 字），請再輸入一次。")
+            return
         status_msg = await message.reply("⏳ 寫入 Anki 中…")
 
         try:
@@ -107,8 +112,13 @@ async def process_word_handler(
 
             await status_msg.edit_text(upload_done_text(field_name, speaker_name, sync_warning))
         except (AnkiConnectError, FluencyTidesError) as e:
-            logger.error("寫回 Anki 失敗: %s", e)
+            logger.error("寫回 Anki 失敗（card %s, 欄位 %s）: %s", state.card_id, state.extra.get("field_name"), e)
             await status_msg.edit_text(f"❌ 寫回 Anki 失敗：{error_detail(e)}\n{UPLOAD_RETRY}")
+            user_state_manager.clear_state(chat_id)
+        except OSError as e:
+            # 內建頭像讀不到（add_audio 先把頭像存進 Anki）
+            logger.exception("讀取頭像檔失敗（card %s, 頭像 %s）", state.card_id, state.extra.get("avatar"))
+            await status_msg.edit_text(f"❌ 頭像檔讀取失敗：{error_detail(e)}\n{UPLOAD_RETRY}")
             user_state_manager.clear_state(chat_id)
 
         return

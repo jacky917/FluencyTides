@@ -39,6 +39,9 @@ import type {
   RelationSyncResponse,
   DashboardResponse,
   DashboardSyncStatus,
+  AvatarInfo,
+  NoteActionResponse,
+  PersonTopicsResult,
 } from '../types/api';
 import { readErrorBody } from '../lib/apiError';
 import { encodeRouteKey } from '../lib/capabilityRoutes';
@@ -282,6 +285,53 @@ export const FluencyTidesAPI = {
       `/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/json/${encodeURIComponent(field)}`,
       { items, version },
     ),
+
+  /**
+   * 執行具名動作（`docs/wip/card_face_deep_links_web_FEAT_2026-11-29.md` D3）：`params` 不含 `action`。
+   * 參數格式不對回 422（`detail` 的 `loc` 以 `body` 開頭）、要動的那一筆已經變了回 409（`JSON_ITEM_CHANGED`）、
+   * 媒體參數不是對的上傳回 422（`MEDIA_FIELD_INVALID`）。回應是動作之後的完整筆記。
+   * Runs a named action; the response is the note after the change.
+   * @param handlerName - handler 名稱。Handler name.
+   * @param noteId - 筆記 ID。Note ID.
+   * @param action - 動作名稱（見 `action_schemas`）。The action.
+   * @param params - 動作參數。The parameters.
+   * @returns 動作之後的筆記與同步提醒。The note after the action.
+   */
+  runNoteAction: (
+    handlerName: string,
+    noteId: number,
+    action: string,
+    params: Record<string, unknown>,
+  ): Promise<NoteActionResponse> =>
+    apiClient.post(
+      `/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/actions/${encodeURIComponent(action)}`,
+      params,
+    ),
+
+  /**
+   * 人脈卡的「AI 分析與話題」：同步呼叫 LLM（約半分鐘），只讀不寫。內文遮不遮名字看卡面開關 `text_unmasked`。
+   * Asks the LLM to analyze a person and suggest topics (about half a minute).
+   * @param noteId - 人脈卡的筆記 ID。The person's note ID.
+   * @returns 分析與話題。The insight and topics.
+   */
+  suggestPersonTopics: (noteId: number): Promise<PersonTopicsResult> =>
+    apiClient.post(`/handlers/person_profile/notes/${noteId}/topics`, undefined, { timeout: 100_000 }),
+
+  /**
+   * 口說卡的內建頭像（加音檔時選）。
+   * Lists the built-in speaker avatars.
+   * @returns 頭像清單。The avatars.
+   */
+  listAvatars: (): Promise<AvatarInfo[]> => apiClient.get('/avatars'),
+
+  /**
+   * 讀一個內建頭像的圖檔。
+   * Reads one built-in avatar image.
+   * @param filename - 頭像檔名。The avatar file name.
+   * @returns 圖檔。The image.
+   */
+  getAvatar: (filename: string): Promise<Blob> =>
+    apiClient.get(`/avatars/${encodeURIComponent(filename)}`, { responseType: 'blob' }),
 
   /**
    * 欄位搜尋：把「欄位按鈕＋關鍵字」的條件（條件之間是「且」）組成 Anki 查詢，交給卡片清單搜尋。

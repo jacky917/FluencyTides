@@ -305,12 +305,14 @@ class TestRunAction:
     @pytest.mark.parametrize(
         ("model", "action", "params", "field"),
         [
-            ("Speaking_Coach_Dark", "add_recording", {"recording": {"score": 90}}, "Recordings"),
-            ("Speaking_Coach_Dark", "delete_recording", {"index": 0}, "Recordings"),
+            ("Speaking_Coach_Dark", "add_recording", {"recording": {"date": "2026-11-01", "score": 90}}, "Recordings"),
+            ("Speaking_Coach_Dark", "delete_entry", {"field_name": "Recordings", "index": 0}, "Recordings"),
             ("Speaking_Coach_Dark", "add_audio",
              {"field_name": "Prompt_Audios", "index": "last", "audio": "a.mp3"}, "Prompt_Audios"),
-            ("Speaking_Trilingual_Dark", "add_recording", {"lang": "JA", "recording": {"score": 1}}, "Recordings_JA"),
-            ("Speaking_Trilingual_Dark", "delete_recording", {"lang": "JA", "index": 0}, "Recordings_JA"),
+            ("Speaking_Trilingual_Dark", "add_recording", {"lang": "JA", "recording": {"date": "2026-11-01", "score": 1}},
+             "Recordings_JA"),
+            ("Speaking_Trilingual_Dark", "delete_entry", {"field_name": "Recordings_JA", "index": "last"},
+             "Recordings_JA"),
             ("Speaking_Trilingual_Dark", "add_audio",
              {"field_name": "Prompt_Audios", "index": "JA", "audio": "a.mp3"}, "Prompt_Audios"),
             ("Expression_Master_Dark", "add_audio", {"field_name": "Answer_Audios", "audio": "a.mp3"}, "Answer_Audios"),
@@ -331,9 +333,9 @@ class TestRunAction:
 
         declared = {(h.handler_name, a) for h in handler_registry.all_handlers() for a in h.CAPABILITIES.actions}
         assert declared == {
-            ("speaking_coach", "add_audio"), ("speaking_coach", "add_recording"), ("speaking_coach", "delete_recording"),
+            ("speaking_coach", "add_audio"), ("speaking_coach", "add_recording"), ("speaking_coach", "delete_entry"),
             ("speaking_trilingual", "add_audio"), ("speaking_trilingual", "add_recording"),
-            ("speaking_trilingual", "delete_recording"),
+            ("speaking_trilingual", "delete_entry"),
             ("expression_correction", "add_audio"),
             # 人脈卡的動作在 tests/test_person_profile_handler.py::TestActions、TestHistory 逐一測試
             ("person_profile", "add_interaction"), ("person_profile", "add_followup"),
@@ -341,6 +343,7 @@ class TestRunAction:
             ("person_profile", "set_goal_status"),
             ("person_profile", "add_history"), ("person_profile", "set_history_status"),
             ("person_profile", "edit_position"), ("person_profile", "edit_history_period"), ("person_profile", "edit_item"), ("person_profile", "set_hidden"), ("person_profile", "remove_item"), ("person_profile", "set_photo"),
+            ("person_profile", "set_toggle"),
         }
 
 
@@ -359,7 +362,9 @@ class TestGet:
             "update_json": {"allowed": False, "reason": "尚未開放"},
             "delete": {"allowed": True, "reason": None},
         }
-        assert result["json_fields"] == {}
+        # JSON 欄位唯讀地帶出解析好的內容（單字卡沒有可編輯的 JSON 欄位）
+        assert set(result["json_fields"]) <= {"Word_Family_JSON", "Synonyms_JSON", "Collocations_JSON"}
+        assert all(state["items"] == [] for state in result["json_fields"].values())
         assert result["fields"][0] == {"name": "Expression", "value": "anyway"}
 
     def test_closed_permissions_carry_reasons(self):

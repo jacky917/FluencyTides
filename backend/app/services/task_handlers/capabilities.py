@@ -293,6 +293,96 @@ class JsonFieldSpec:
     title: str
 
 
+@dataclass(frozen=True)
+class CardToggle:
+    """A card-face switch stored as a tag (card_face_deep_links plan D4).
+
+    存在標籤裡的卡面開關（card_face_deep_links 計畫書 D4）。
+
+    The handler declares its switches, so the web page never needs to know the tag names: it reads each switch's
+    state from the note detail (``toggles``) and flips one with the ``set_toggle`` action. A switch is on exactly
+    when its tag is on the note. A switch without fields is one tag for the whole note; a switch with fields has
+    one tag per field (``tag`` + field name).
+
+    handler 宣告自己的開關，網頁不必知道標籤名稱：從筆記詳情（``toggles``）讀每個開關的狀態，用 ``set_toggle``
+    動作切換。標籤在筆記上就是開。沒有欄位的開關是整張筆記一個標籤；有欄位的開關每個欄位一個標籤
+    （``tag`` 接上欄位名）。
+
+    Attributes:
+        name: the key used by the API, for example ``text_unmasked``
+            API 用的鍵，例如 ``text_unmasked``
+        title: the label shown on the web page
+            網頁顯示的名稱
+        tag: the tag (without fields), or the tag prefix (with fields)
+            標籤（沒有欄位時），或標籤前綴（有欄位時）
+        fields: the fields that each have their own switch; empty means one switch for the whole note
+            各自有開關的欄位；空的表示整張筆記一個開關
+    """
+
+    name: str
+    title: str
+    tag: str
+    fields: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Check that the switch can only ever produce single, well-formed tags.
+
+        檢查這個開關只會產生單一、格式正確的標籤。
+
+        AnkiConnect splits tags on whitespace, so a space in the tag or a field would let ``set_toggle`` touch tags
+        nobody declared.
+
+        AnkiConnect 以空白切開標籤：標籤或欄位含空白時，``set_toggle`` 就會動到沒有宣告的標籤。
+
+        Raises:
+            ValueError: if the name or tag is empty, the name, tag or a field contains whitespace, or a field repeats
+                若名稱或標籤是空的、名稱、標籤或欄位含空白，或欄位重複
+        """
+        if not self.name or not self.tag:
+            raise ValueError("卡面開關的 name 與 tag 不能是空的")
+        if any(not part or any(ch.isspace() for ch in part) for part in (self.name, self.tag, *self.fields)):
+            raise ValueError(f"卡面開關 {self.name!r} 的名稱、標籤與欄位不能含空白：{self.tag!r} {self.fields}")
+        if len(set(self.fields)) != len(self.fields):
+            raise ValueError(f"卡面開關 {self.name!r} 的欄位重複：{self.fields}")
+
+    def tags(self) -> tuple[str, ...]:
+        """Return every tag behind this switch (one per field, or the single tag).
+
+        回傳這個開關背後的所有標籤（每個欄位一個，或唯一的那個）。
+
+        Returns:
+            the tags
+            標籤
+        """
+        return tuple(self.tag_for(field) for field in (self.fields or (None,)))
+
+    def tag_for(self, field: str | None) -> str:
+        """Return the tag behind this switch for one field (or the whole note).
+
+        回傳這個開關在某個欄位（或整張筆記）的標籤。
+
+        Args:
+            field: the field; ``None`` for a switch without fields
+                欄位；沒有欄位的開關為 ``None``
+
+        Returns:
+            the tag
+            標籤
+
+        Raises:
+            ValueError: if a field is given to a switch without fields, none is given to a switch with fields, or
+                the field has no switch
+                若沒有欄位的開關給了欄位、有欄位的開關沒給，或那個欄位沒有開關
+        """
+        if not self.fields:
+            if field is not None:
+                raise ValueError(f"「{self.title}」不分欄位，不能指定欄位 {field}")
+            return self.tag
+        if field not in self.fields:
+            raise ValueError(f"「{self.title}」沒有這個欄位：{field}")
+        return self.tag + field
+
+
 #: Reserved field-search keys: ``*`` matches any field and ``#`` matches tags; ``SEARCH_FIELDS`` may not use them.
 #: 欄位搜尋的保留鍵：``*`` 比對任何欄位，``#`` 比對標籤；``SEARCH_FIELDS`` 不能用。
 ANY_FIELD_KEY = "*"

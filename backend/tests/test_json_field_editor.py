@@ -17,6 +17,7 @@ from app.core.clock import today_iso
 from app.core.config import settings
 from app.core.dependencies import get_anki_client, get_relation_service
 from app.core.exceptions import FieldNotEditableError, HandlerOperationUnsupportedError, JsonFieldConflictError
+from app.schemas.person_profile import item_fingerprint
 from app.services.note_service import json_field_version
 from app.services.task_handlers.capabilities import HandlerCapabilities, JsonFieldSpec, Operation
 from app.services.task_handlers.registry import HandlerRegistry
@@ -83,7 +84,12 @@ class TestRead:
         result = _run(_service(anki).get(1))
         assert result["permissions"]["update_json"] == {"allowed": True, "reason": None}
         state = result["json_fields"]["Followups_JSON"]
-        assert state == {"items": FOLLOWUPS, "version": json_field_version(raw), "error": None}
+        assert state == {
+            "items": FOLLOWUPS,
+            "fingerprints": [item_fingerprint(item) for item in FOLLOWUPS],
+            "version": json_field_version(raw),
+            "error": None,
+        }
         assert result["json_fields"]["Gifts_JSON"]["items"] == []
 
     def test_corrupted_field_reports_error(self):

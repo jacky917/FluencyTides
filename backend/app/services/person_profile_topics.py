@@ -19,8 +19,13 @@ are sent as usual, and struck-out ones are also sent, marked 「以前：」 (pa
 
 - The LLM uses the capability routing route key ``person_profile.topics`` (falling back to ``person_profile`` when
   not set separately).
+- TG (``_send_topics``) and the web API (``POST /handlers/person_profile/notes/{id}/topics``) both go through
+  :func:`prepare` and :meth:`TopicsRequest.suggest`: reading the card and choosing whether the body text masks names
+  happen in one place (card_face_deep_links plan D6). Nothing is written to the card.
 
 - LLM 走能力路由的用途鍵 ``person_profile.topics``（沒有另外設定時沿用 ``person_profile``）。
+- TG（``_send_topics``）與網頁 API（``POST /handlers/person_profile/notes/{id}/topics``）都經過 ``prepare`` 與
+  ``TopicsRequest.suggest``：讀卡片、決定內文遮不遮名字只在一個地方（card_face_deep_links 計畫書 D6）。不寫入卡片。
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -37,8 +42,18 @@ from app.core.dependencies import get_template_engine
 from app.core.exceptions import LLMGenerationError
 from app.infrastructure.llm.routing import route
 from app.schemas.llm.person_profile import LLMPersonTopicsResult
-from app.schemas.person_profile import PERSON_HISTORY_FIELDS, RETIRED_FIELDS, PersonCreateParams, entry_detail, is_active
-from app.services.person_profile_ingest import WEEKDAYS, plain_text
+from app.schemas.person_profile import (
+    PERSON_HISTORY_FIELDS,
+    RETIRED_FIELDS,
+    TEXT_UNMASKED_TAG,
+    PersonCreateParams,
+    entry_detail,
+    is_active,
+)
+from app.services.person_profile_ingest import WEEKDAYS, load_person, plain_text
+
+if TYPE_CHECKING:
+    from app.services.card_service import CardService
 
 logger = logging.getLogger(__name__)
 
@@ -419,6 +434,78 @@ async def suggest(
         )
         raise LLMGenerationError(f"模型 {result.model_name} 回傳的格式不對，請再試一次。") from e
     return _unmask_model(parsed, mask)
+
+
+@dataclass(frozen=True)
+class TopicsRequest:
+    """One person's card, read and ready to be analyzed.
+
+    讀好、準備分析的一張人脈卡。
+
+    Attributes:
+        fields: the card fields
+            欄位
+        lists: the parsed lists
+            解析好的清單
+        masked: whether names in the body text are masked: yes unless the card has the ``TEXT_UNMASKED_TAG`` tag
+            (for a name that sounds like an ordinary word, where masking makes the text unreadable)
+            內文是否遮名字：除非卡片有 ``TEXT_UNMASKED_TAG`` 標籤（名字和一般詞同音、遮了反而看不懂時用）
+    """
+
+    fields: dict[str, str]
+    lists: dict[str, list[object]]
+    masked: bool
+
+    async def suggest(self, today: date) -> LLMPersonTopicsResult:
+        """Ask the LLM to analyze this person and suggest topics (see :func:`suggest`).
+
+        請 LLM 分析這個人並推薦話題（見 ``suggest``）。
+
+        Args:
+            today: today's date
+                今天
+
+        Returns:
+            the analysis and topics, with names restored
+            分析與話題，名字已換回
+
+        Raises:
+            LLMGenerationError: see :func:`suggest`
+                見 ``suggest``
+            LLMServiceError: see :func:`suggest`
+                見 ``suggest``
+            TemplateEngineError: see :func:`suggest`
+                見 ``suggest``
+        """
+        return await suggest(self.fields, self.lists, today, mask_text=self.masked)
+
+
+async def prepare(card_service: CardService, note_id: int) -> TopicsRequest | None:
+    """Read a person's card for "AI 分析與話題" and decide whether the body text masks names.
+
+    為「AI 分析與話題」讀出一張人脈卡，並決定內文遮不遮名字。
+
+    Args:
+        card_service: the card service
+            卡片服務
+        note_id: the note ID
+            筆記 ID
+
+    Returns:
+        the request, or ``None`` when the note is not a person card
+        請求；不是人脈卡時為 ``None``
+
+    Raises:
+        AnkiConnectError: if AnkiConnect is unreachable
+            若 AnkiConnect 連不上
+        NoteNotFoundError: if the note does not exist
+            若筆記不存在
+    """
+    loaded = await load_person(card_service, note_id)
+    if loaded is None:
+        return None
+    fields, lists, tags = loaded
+    return TopicsRequest(fields, lists, masked=TEXT_UNMASKED_TAG not in tags)
 
 
 _Model = TypeVar("_Model", bound=BaseModel)

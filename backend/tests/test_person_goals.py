@@ -20,7 +20,7 @@ from app.services import person_profile_ingest as ingest
 from app.services import person_profile_topics as topics
 from tests.test_bot_replies import _assert_tg_html, _callback, _fsm, _message, _run, _sent
 from tests.test_person_career import _start
-from tests.test_person_profile_bot import _card_service, _note, _note_service
+from tests.test_person_profile_bot import _card_service, _note, _note_service, _real_note_service
 from tests.test_person_profile_handler import PersonAnki, _act, _list, person
 
 TODAY = date(2026, 11, 15)
@@ -215,7 +215,7 @@ class TestNameAndPhotoHiding:
 
     def test_photo_hide_button_adds_the_tag(self):
         card_service, client = self._anki_card_service(_note())
-        query = _tap("pp:hp:5:h", _fsm(), _note_service(), card_service)
+        query = _tap("pp:hp:5:h", _fsm(), _real_note_service(card_service), card_service)
         client.add_tags.assert_awaited_once_with([5], "人脈卡隱藏::Photo")
         assert "已在卡面隱藏「照片」" in _sent(query.message.answer)[0]
         undo = query.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]

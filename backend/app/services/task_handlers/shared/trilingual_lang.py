@@ -13,9 +13,12 @@ handler（欄位讀寫）與 TG bot（STT/TTS/評分提示詞選檔）共用本�
 
 from __future__ import annotations
 
+from typing import Literal, get_args
+
 #: The supported language codes (their order is the display order on the card and in reports).
 #: 支援的語言碼（順序即卡面/報告的顯示順序）
-LANG_CODES: tuple[str, ...] = ("ZH", "JA", "EN")
+LangCode = Literal["ZH", "JA", "EN"]
+LANG_CODES: tuple[str, ...] = get_args(LangCode)
 
 #: Language code to the BCP-47 language tag used by STT and TTS.
 #: 語言碼 → STT / TTS 用的 BCP-47 語言標籤
