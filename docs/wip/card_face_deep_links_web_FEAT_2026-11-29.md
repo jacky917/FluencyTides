@@ -1,0 +1,263 @@
+# FEAT — 網頁卡面的 TG 按鈕改在網頁處理
+
+| 欄位 | 內容 |
+|---|---|
+| **創建日期** | 2026-11-29 |
+| **性質** | 後端：把 TG 流程裡的卡片操作抽成共用能力並開放網頁 API；前端：可重用的操作元件；最後在卡面 iframe 攔下 TG 深連結，改由網頁處理 |
+| **狀態** | 📝 設計定案（2026-11-29，§11 全部照建議，使用者確認），待實作 P1 |
+| **範圍** | 後端：具名動作 API、口說卡的刪除與加音檔、人脈卡的標籤開關與 AI 話題、筆記詳情的指紋與開關狀態；TG 對應的流程改呼叫同一份能力。前端：API、編輯視窗定位、人脈卡項目／欄位選單、加音檔、AI 話題對話框；卡面橋接腳本與深連結路由 |
+| **不做** | `rec`（錄音評分）：明確不做網頁版，照舊開 TG。`ttsaudio`（AI 語音）：未來和 TG 一起做，這次照舊開 TG。Anki 卡面模板不改 |
+| **實作順序** | 先補齊所有能力（P1 後端、P2 前端），能力都能從一般入口使用、驗過之後，才做攔截（P3） |
+| **關聯** | 卡面橋接：`frontend/src/lib/ankiFrame.ts`、`frontend/src/components/CardFrame.tsx`；TG 深連結：`backend/app/bot/utils/deep_link_parser.py`、`backend/app/bot/handlers/commands.py`、`backend/app/bot/handlers/person_profile.py`；具名動作：`NoteService.run_action`；人脈卡計畫書（`docs/archive/person_profile_card_FEAT_2026-10-23.md`）、工作經歷計畫書 §5.4、§16、json_field_editor 計畫、media_upload 計畫 |
+
+---
+
+## 1. 問題與動機
+
+- 網頁卡片頁用 Anki 渲染好的卡面（`cardsInfo` 的 `question`／`answer`），放在 sandbox iframe 裡顯示。卡面模板上的「＋」、刪除、劃掉、長按選單、AI 分析等按鈕，都是指向 bot 的 TG 深連結：
+
+  ```text
+  https://t.me/<bot>?start=<動作>-<欄位>-<序號>-<Card_ID>
+  tg://resolve?domain=<bot>&start=<動作>-<欄位>-<序號>-<Card_ID>   （手機）
+  ```
+
+- 在網頁上點這些按鈕，會開新分頁跳到 TG，再由 bot 的 `/start` 處理。人已經在網頁上了，卻要切到 TG 完成操作，再回網頁重新整理才看得到結果。
+- 很多操作網頁其實已經有基礎（人脈卡的 JSON 欄位編輯器、照片上傳、`NoteService.run_action` 的具名動作），只是沒有接起來；另一些（口說卡的刪除、加音檔、人脈卡的標籤開關、AI 話題）只存在 TG 的流程裡，網頁 API 沒開放。
+
+## 2. 目標與非目標
+
+**目標**
+
+1. 卡面上除了 `rec`、`ttsaudio` 以外的 TG 按鈕，在網頁上點了都在網頁處理，不跳 TG。
+2. 能力只有一份：TG 與網頁呼叫同一個 handler 動作或服務函式，規則（欄位白名單、序號與指紋的比對、寫入後同步）不寫兩次。
+3. 能力和攔截分開：每個能力都先有一般的網頁入口（編輯視窗、卡片頁的按鈕），攔截只是多一個入口。
+4. 網頁沒有做的動作，點了照舊開 TG，**不提示**，行為和現在完全一樣。
+
+**非目標**
+
+- 錄音評分（`rec`）的網頁版。
+- AI 語音（`ttsaudio`）：TG 也還沒開放，之後兩邊一起做。
+- 改 Anki 卡面模板。模板同時給 Anki 桌面版與手機版用；攔截完全在網頁的橋接腳本裡做。
+- 開放任意改標籤的 API（只開放 handler 宣告的開關，見 D4）。
+
+## 3. 現況
+
+### 3.1 卡面怎麼顯示
+
+- 後端 `card_browse_service.py` 用 `cardsInfo` 取卡面 HTML（含模板腳本）。
+- 前端 `CardFrame.tsx` 把卡面放進 iframe：`sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"`，不給 `allow-same-origin`；卡面文件的 CSP 是 `connect-src 'none'; form-action 'none'`。
+- `ankiFrame.ts` 的橋接腳本注入卡面，目前攔兩類東西，用 postMessage 交給網頁：
+  - 媒體檔（`img`／`audio` 的 `src`、`new Audio()`）：由網頁代為下載。
+  - 模板對 AnkiConnect 的呼叫：`guiBrowse`（「查看母卡片」）改成網頁內切換卡片；其他動作回覆不支援並顯示提示。
+- 深連結是一般的 `<a href>`，iframe 允許開新分頁，所以點了就開 TG。
+
+### 3.2 卡面上的深連結
+
+| 動作 | 卡片 | TG 做什麼 | 目前網頁有的基礎 |
+|---|---|---|---|
+| `rec` | 口說教練、三語口說 | 等語音、評分 | — |
+| `ttsaudio` | 口說教練、三語口說、表達 | 回「尚未開放」 | — |
+| `del` | 口說教練、三語口說（`Recordings`、`Recordings_XX`） | 確認後刪一筆（`commands.py` 的 `_handle_delete_entry`，自己讀寫 JSON） | handler 有 `delete_recording` 動作，但只刪錄音；沒有網頁路由 |
+| `addaudio` | 口說教練、三語口說（`Prompt_Audios`、`References`、`References_XX`） | 等音檔 → 選頭像（系統頭像或上傳照片）→ 輸入說話者 → `run_action("add_audio")` | `/media` 暫存上傳；handler 有 `add_audio`；沒有網頁路由，也沒有頭像清單 API |
+| `padd`、`psec` | 人脈卡 | 新增一筆；`psec` 先問加哪一欄 | ✅ JSON 欄位編輯器可新增一列 |
+| `pitm`（長按一筆） | 人脈卡 | 選單：隱藏／顯示、劃掉（職位叫離職）、刪除、修改 | ✅ 編輯器能改內容、勾隱藏、填失效日、刪除；沒有一鍵操作 |
+| `pdone` | 人脈卡（待追蹤） | 確認後標成完成 | ✅ 編輯器的狀態欄；`set_followup_status` 動作沒有網頁路由 |
+| `pend` | 人脈卡（會變的欄位） | 劃掉，失效日填今天 | ✅ 編輯器可手填；`set_history_status` 沒有網頁路由 |
+| `pdel`、`pedit` | 人脈卡（舊卡面） | 刪除、修改 | ✅ 編輯器 |
+| `pfld`（長按文字欄位或照片） | 人脈卡 | 選單：修改、卡面隱藏 | ⚠️ 修改有；隱藏存在標籤 `人脈卡隱藏::<欄位>`，網頁不能改既有卡片的標籤 |
+| `pview`（改資料） | 人脈卡 | TG 摘要與按鈕 | ✅ 編輯視窗本身 |
+| `pphoto` | 人脈卡 | 等照片 | ✅ 照片上傳元件（`MediaField`） |
+| `ptopic` | 人脈卡 | LLM 分析與話題，結果只回在 TG 對話裡，不寫入卡片 | 服務 `person_profile_topics.suggest` 不依賴 TG；沒有網頁 API 與畫面 |
+| `pmask` | 人脈卡 | 切換標籤 `AI內文不遮名字` | ⚠️ 同 `pfld` 的隱藏，網頁不能改標籤 |
+
+## 4. 架構總覽
+
+三層，下層不知道上層：
+
+```text
+┌─ 攔截（P3）────────────────────────────────────────────────┐
+│ 卡面 iframe 的橋接腳本：名單內的深連結 → postMessage           │
+│ 深連結路由表：動作 → 網頁的處理方式（呼叫下面的元件）             │
+└────────────────────────────────────────────────────────────┘
+┌─ 前端能力（P2）：一般入口也用 ─────────────────────────────────┐
+│ API 方法 │ 編輯視窗定位 │ 項目選單 │ 欄位選單 │ 加音檔 │ AI 話題 │
+└────────────────────────────────────────────────────────────┘
+┌─ 後端能力（P1）：TG 與網頁共用 ────────────────────────────────┐
+│ 具名動作 API │ 口說卡 delete_entry／add_audio │ 頭像 │ 卡面開關 │
+│ AI 話題服務與 API │ 筆記詳情帶指紋與開關狀態                      │
+└────────────────────────────────────────────────────────────┘
+```
+
+- **後端能力**是 handler 的具名動作或服務函式。TG 原本自己寫的流程（`_handle_delete_entry`、`_set_text_mask`、隱藏開關、`_send_topics` 的讀取與呼叫）改成呼叫這些能力，TG 只剩對話與按鈕。
+- **前端能力**是可以單獨使用的元件與 API 方法，先從一般入口接上（編輯視窗、卡片頁按鈕）。
+- **攔截**只做「認出深連結 → 交給路由表 → 呼叫前端能力」，不含任何業務規則。
+
+## 5. 設計決策
+
+### D1 攔截在 iframe 裡依名單決定，名單由網頁提供
+
+不採用「全部攔下，再由網頁決定要不要開 TG」。原因：
+
+- 攔下之後再開 TG，就要由網頁呼叫 `window.open`。這發生在 postMessage 的非同步處理裡，離開了使用者點擊的那一刻，可能被瀏覽器當成彈出視窗擋掉（Safari 特別嚴格）；手機上的 `tg://` 連結也要另外處理。
+- 一旦漏掉某種情況，就會變成「點了沒反應」，比現在更糟。
+
+做法：
+
+1. 網頁的深連結路由表（§7.2）是唯一的決策來源，列出網頁處理的動作。
+2. 建立卡面時，網頁把這份動作名單和 nonce 一起注入橋接腳本。
+3. 橋接腳本在 capture 階段攔點擊：連結是 `t.me`／`tg://` 而且動作在名單內，才 `preventDefault`，並把 `start` 參數 postMessage 給網頁；不在名單內的完全不碰，瀏覽器照原本的方式開 TG。
+
+所以「網頁沒做就開 TG、不提示」是預設行為，不需要任何程式。之後多做一個動作，只要在路由表加一筆。
+
+### D2 能力只有一份：TG 改呼叫同一個能力
+
+- 口說卡的刪除、加音檔，人脈卡的開關、話題，規則都放在 handler 動作或服務函式，TG 的 handler 只處理對話。
+- 這次會改到 TG 的程式，但 TG 的行為不變；用 TG 既有的測試確認。
+
+### D3 具名動作 API 是通用的，不為每個動作開端點
+
+```text
+POST /api/v1/handlers/{handler}/notes/{note_id}/actions/{action}
+```
+
+- body 是動作參數；經 `NoteService.run_action`（能力檢查、寫入後同步），並和其他端點一樣檢查筆記歸這個 handler。
+- 回應是修改後的完整筆記（`GenericNoteDetail`）加同步提醒，網頁直接拿來更新畫面，不必再讀一次。
+- 參數驗證用各動作的 Pydantic 模型。人脈卡已經有（`_ActionParams`）；口說卡目前是手寫的 dict 檢查，補上模型。驗證失敗回 422，和建卡一致。
+- 動作參數裡的媒體檔：handler 宣告哪些動作的哪些參數是媒體（例如 `add_audio` 的 `audio`、`avatar`），API 沿用 `media_commit`：動作成功才把暫存檔存進 Anki，失敗時 Anki 不變。
+- 哪些動作開放給網頁：`GET /handlers` 的 `capabilities.actions` 已經列出，網頁照它決定按鈕是否可用。
+
+### D4 卡面開關由 handler 宣告，網頁不知道標籤名稱
+
+- 人脈卡的「AI 內文不遮名字」和「卡面隱藏某欄位」都存在標籤裡。網頁如果自己判斷標籤名稱，就會和後端的 `TEXT_UNMASKED_TAG`、`HIDDEN_TAG_PREFIX` 各寫一份。
+- 做法：handler 宣告「卡面開關」（名稱、是否針對某個欄位、標籤怎麼對應），由 handler 讀寫標籤：
+  - 筆記詳情多一個 `toggles`：每個開關目前是開是關（例如 `{"name": "text_unmasked", "field": null, "on": false}`、`{"name": "hidden", "field": "Nickname", "on": true}`）。
+  - 一個具名動作 `set_toggle`（參數 `name`、`field`、`on`）。
+- TG 的 `_set_text_mask` 與欄位隱藏開關改呼叫 `set_toggle`。
+- 不開放任意改標籤：只能切換 handler 宣告的開關。
+
+### D5 筆記詳情帶 JSON 項目的指紋
+
+- 卡面上的序號可能過時，所以深連結帶「序號＋指紋」，後端用 `resolve_index` 找到同一筆。
+- 網頁要「打開編輯視窗並定位到那一筆」時，也要用指紋比對。指紋演算法目前有兩份（後端 `item_fingerprint`、模板的 `itemFingerprint`），不在前端再寫第三份。
+- 做法：`JsonFieldState` 多一個 `fingerprints`（和 `items` 一一對應），由後端計算。前端定位與呼叫動作時直接用它。
+
+### D6 AI 話題：同步請求，不佔建卡槽位
+
+- 話題只讀不寫，不是草稿，不經過全站的建卡槽位（`CreateSession`），也不需要背景工作與輪詢。
+- `POST /api/v1/handlers/person_profile/notes/{note_id}/topics`：同步呼叫，約半分鐘，回傳 `LLMPersonTopicsResult`（分析與 3–5 個話題，名字已換回）。
+- 讀卡片、依開關決定遮不遮名字、呼叫 `suggest` 抽成一個服務函式，TG 的 `_send_topics` 與 API 共用。
+- LLM 失敗的錯誤訊息沿用 TG 的分類（提示詞模板錯誤、LLM 服務失敗、格式不符）。
+
+### D7 深連結的格式只解析一次，兩邊用同一份測試案例
+
+- 前端需要把 `start` 參數拆成動作、欄位、序號、Card_ID（格式見 `DeepLinkParser`）。這是很薄的一層，前端寫一個對應的解析函式。
+- 為了不讓兩邊漸行漸遠，把測試案例放在一份共用的 JSON（例如 `shared/deep_link_cases.json`，含各種動作、壞格式、舊版 `gen_`），後端的 pytest 與前端的 vitest 都讀它。CI 的路徑過濾要把這個檔案同時算進前端與後端。
+
+## 6. 能力清單
+
+### 6.1 後端（P1）
+
+| # | 能力 | 內容 | 重用／改動 |
+|---|---|---|---|
+| B1 | 具名動作 API | D3 的端點；動作參數模型；動作的媒體參數經 `media_commit` | 重用 `NoteService.run_action`、`_owning_handler`、`media_commit` |
+| B2 | 口說卡 `delete_entry` | 刪一筆：`Recordings`、`References`、`Prompt_Audios` 與三語卡的 `_XX` 欄位；序號是數字或 `last`，越界回明確的錯誤 | 規則從 `_handle_delete_entry` 搬進口說 handler；TG 改呼叫它；`delete_recording` 的呼叫端一併換掉 |
+| B3 | 口說卡加音檔 | `add_audio` 的參數模型（`field_name`、`index`、`audio`、`speaker`、`avatar`）；系統頭像清單 `GET /api/v1/avatars` 與頭像圖檔；自訂頭像走暫存上傳 | 重用 `add_audio`；TG 把「存頭像進 Anki 媒體」抽成共用函式 |
+| B4 | 卡面開關 | D4：handler 宣告開關、筆記詳情的 `toggles`、`set_toggle` 動作；人脈卡宣告 `text_unmasked`、`hidden`（可隱藏的文字欄位與照片） | TG 的 `_set_text_mask` 與隱藏開關改呼叫它 |
+| B5 | AI 話題 | D6：服務函式＋同步 API | 重用 `person_profile_topics.suggest`；TG 的 `_send_topics` 改呼叫服務函式 |
+| B6 | 項目指紋 | D5：`JsonFieldState.fingerprints` | 重用 `item_fingerprint` |
+
+人脈卡的一鍵動作（`set_followup_status`、`set_history_status`、`set_hidden`、`remove_item`）已經是具名動作，有了 B1 就能從網頁呼叫，不需要另外做。
+
+### 6.2 前端（P2）
+
+| # | 能力 | 內容 | 一般入口 |
+|---|---|---|---|
+| F1 | API 方法 | `runNoteAction(handler, noteId, action, params)`、`suggestPersonTopics(noteId)`、`listAvatars()`；型別跟著後端的 schema | — |
+| F2 | 編輯視窗定位 | `CardDetailModal` 接受「要定位的欄位與那一筆的指紋」：打開後捲到那一欄、標出那一列；`JsonFieldEditor` 支援標出指定的一列 | 編輯視窗 |
+| F3 | 人脈卡項目選單 | 一筆的操作：隱藏／顯示、劃掉／取消劃掉（職位是離職／恢復現職）、標成完成、刪除（`ConfirmDialog`）、修改（交給 F2）。依清單種類只顯示適用的項目，和 TG 的長按選單相同 | 編輯器每一列的「⋯」 |
+| F4 | 人脈卡欄位選單 | 修改（交給 F2）、卡面隱藏開關（B4）；照片另有「換照片」 | 編輯器的文字欄位與照片 |
+| F5 | 加音檔對話框 | 上傳音檔（沿用 `MediaField` 的上傳）、選頭像（系統頭像或上傳圖片）、輸入說話者；送出呼叫 `add_audio` | 口說卡的編輯視窗 |
+| F6 | 刪除一筆 | 確認後呼叫 `delete_entry` | 口說卡的錄音清單 |
+| F7 | AI 話題對話框 | 等待中的狀態（約半分鐘）、分析與話題、「再想一次」、遮名字開關（B4） | 卡片頁人脈卡的「AI 分析與話題」按鈕（和「AI 整理」並排） |
+
+各元件只依賴 F1 的 API 方法與筆記資料，不知道自己是從卡面還是一般入口打開的。
+
+## 7. 攔截（P3）
+
+### 7.1 橋接腳本
+
+- 建立卡面時把網頁處理的動作名單注入橋接腳本（和 nonce 一起）。
+- 在 `window` 的 capture 階段攔 `click`：
+  1. 往上找到 `<a href>`；網址是 `t.me/...?start=` 或 `tg://resolve?...&start=` 才處理。
+  2. 取出 `start` 參數的動作前綴；不在名單內就什麼都不做。
+  3. 在名單內：`preventDefault`、`stopImmediatePropagation`，postMessage `{ type: 'anki-deep-link', payload }`。
+- 模板的三種跳法都會經過這裡：一般連結、人脈卡長按時的 `a.click()`（程式觸發的點擊一樣有 capture 階段）、口說卡「先存檔再改網址」的 body 監聽器（它在 bubble 階段，會被擋在前面）。
+- 和 `guiBrowse` 一樣檢查使用者真的點過（`navigator.userActivation`），不接受模板自己發出的跳轉。
+
+### 7.2 深連結路由表
+
+- 一個模組（例如 `lib/deepLinks.ts`）：D7 的解析函式，加上「動作 → 處理方式」的表。名單就是這張表的鍵。
+- 處理方式只呼叫 P2 的元件，例如：
+
+| 動作 | 網頁的處理 |
+|---|---|
+| `padd` | F2：打開編輯視窗，定位到那一欄並新增一列 |
+| `psec` | 區塊只有一欄時同 `padd`；多欄時先選要加哪一欄 |
+| `pitm` | F3：打開那一筆的項目選單 |
+| `pdone`、`pend` | F3 的對應操作，確認方式和 TG 相同 |
+| `pdel`、`pedit` | F3 的刪除、修改 |
+| `pfld` | F4：打開欄位選單 |
+| `pview` | F2：打開編輯視窗 |
+| `pphoto` | F2：定位到照片欄 |
+| `ptopic` | F7 |
+| `pmask` | B4 的 `set_toggle`，完成後顯示目前狀態 |
+| `del` | F6 |
+| `addaudio` | F5 |
+
+- `rec`、`ttsaudio` 不在表裡，所以不攔。
+
+### 7.3 網頁收到之後
+
+- `CardFrame` 收到 `anki-deep-link` → `CardViewPanel` 的 `onDeepLink` → 路由表。
+- 網頁本來就知道目前顯示的是哪張筆記，不用 Card_ID 去查；只比對 Card_ID 和目前筆記的一致，不一致時顯示錯誤（這時已經攔下來了，不能再改開 TG）。
+- 操作完成後重新讀這張卡片，卡面跟著更新。
+
+## 8. 實作順序
+
+| 階段 | 內容 | 完成的樣子 |
+|---|---|---|
+| P1 | 後端能力 B1–B6；TG 對應流程改呼叫它們 | 新 API 有測試；TG 的既有測試全過，行為不變 |
+| P2 | 前端能力 F1–F7，接上一般入口 | 不經過卡面也能完成每一種操作；元件有測試 |
+| P3 | 橋接腳本與路由表（§7） | 卡面上的按鈕在網頁處理；`rec`、`ttsaudio` 照舊開 TG |
+| P4 | 驗收（§10） | 逐一點過每種按鈕 |
+
+P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
+
+## 9. 風險與未知
+
+- **TG 行為回歸**：P1 會改 TG 的刪除、開關、話題流程。靠既有測試與 P4 在 TG 上實際點過確認。
+- **改 Anki 的資料**：驗收要在真的 Anki 上新增、刪除、切換開關，動手前先問使用者用哪張卡（或先建測試卡）。
+- **話題請求的時間**：同步請求約半分鐘；Cloudflare 的回應上限是 100 秒。LLM 異常慢時可能被切斷，到時再考慮改成背景執行。
+- **卡面序號過時**：卡面和資料不同步時（別處剛改過），後端的 `resolve_index` 會回「這一筆已經變了」，網頁顯示錯誤並重新讀卡片。
+- **模板之後新增的深連結**：不在路由表就照舊開 TG，不會壞；要搬到網頁時再加一筆。
+
+## 10. 驗收
+
+- [ ] P1：新 API 的測試（成功、參數錯誤 422、筆記不歸這個 handler、動作不開放、媒體檔在失敗時不寫入）
+- [ ] P1：TG 的刪除錄音、加音檔、遮名字開關、欄位隱藏、AI 話題，行為和改之前一樣
+- [ ] P2：每個前端能力從一般入口完成一次
+- [ ] P3：卡面上每種網頁處理的動作各點一次，結果正確，沒有開 TG
+- [ ] P3：`rec`、`ttsaudio` 點了照舊開 TG，沒有提示
+- [ ] P3：手機寬度（`tg://` 連結）同樣正確
+- [ ] 前後端測試、型別檢查、建置全過
+
+## 11. 已決定（2026-11-29，全部照建議）
+
+| # | 問題 | 決定 |
+|---|---|---|
+| Q1 | 攔截方式：iframe 依名單決定（D1），還是全部攔下再由網頁決定開不開 TG | D1 |
+| Q2 | 能力是否都要有一般入口（§6.2 最右欄），還是只從卡面用 | 都要：P2 才能單獨驗收，也才是真的重用 |
+| Q3 | `pend`、`pdone`、項目選單的刪除，網頁要不要和 TG 一樣先確認 | 和 TG 一致：刪除、標成完成先確認（TG 的 `_confirm_delete`、`_confirm_done`）；劃掉直接做（TG 的 `_set_history_status` 不確認，可以取消劃掉） |
+| Q4 | 加音檔對話框只收上傳檔案，還是也能直接用麥克風錄（TG 可以傳語音訊息） | 只收上傳檔案；網頁的麥克風留給發音評分 |
+| Q5 | 深連結的共用測試案例放哪裡（D7） | 根目錄 `shared/deep_link_cases.json`，前後端的 CI 都看它 |
+| Q6 | 口說卡的 `delete_recording` 要不要由 `delete_entry` 完全取代 | 取代，呼叫端一併改掉，不留兩個做同一件事的動作 |
