@@ -370,6 +370,29 @@ def test_thumbs(setup):
     assert client.get(f"{BASE}/thumbs/not-a-hash").status_code == 404
 
 
+def test_art(setup, tmp_path):
+    client, _, service = setup
+    art = tmp_path / "assets" / f"story/{GAME}/art/cover-640x360.webp"
+    art.parent.mkdir(parents=True)
+    art.write_bytes(b"RIFF....WEBP")
+    for name in ("cover-640x360", "cover-640x360.webp"):
+        r = client.get(f"{BASE}/art/{name}")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
+        assert r.content == b"RIFF....WEBP"
+        assert r.headers["cache-control"] == "private, max-age=86400"
+    # 換圖後不用重啟就讀到新的（不進記憶體快取）
+    art.write_bytes(b"RIFF....NEW!")
+    assert client.get(f"{BASE}/art/cover-640x360").content == b"RIFF....NEW!"
+    r = client.get(f"{BASE}/art/cover-1280x720")
+    assert r.status_code == 404 and r.json()["error_code"] == "STORY_ASSET_NOT_FOUND"
+    # 不合格式的圖名（大寫、底線、數字開頭、路徑跳脫）一律 404，不會拿去組物件鍵
+    (tmp_path / "assets" / f"story/{GAME}/secret.webp").write_bytes(b"SECRET")
+    for name in ("Cover", "cover_640", "1cover", "..%5Csecret", "a" * 41):
+        r = client.get(f"{BASE}/art/{name}")
+        assert r.status_code == 404 and b"SECRET" not in r.content
+    assert asyncio.run(service.art(GAME, "cover-640x360")) == b"RIFF....NEW!"
+
+
 def test_thumb_game_id_traversal_is_rejected(setup, tmp_path):
     """``%5C`` 解碼成反斜線，路由仍會配到 ``{game_id}``；Windows 上 ``..\\`` 會跳出素材資料夾。"""
     client, _, service = setup

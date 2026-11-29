@@ -76,6 +76,11 @@ _VOICE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 #: characters.
 #: ``game_id`` 白名單：它會進物件鍵（``story/{game_id}/...``），不能帶路徑字元。
 _GAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+#: Game art names (for example ``cover-640x360``, ``original``): lowercase letters, digits, and hyphens, starting with
+#: a letter; the name goes into the object key, so no path characters or extension.
+#: 遊戲宣傳圖的圖名（例 ``cover-640x360``、``original``）：小寫英文、數字與連字號，英文開頭；
+#: 圖名會進物件鍵，不能帶路徑字元或副檔名。
+_ART_NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 #: BGM codes (``game_bgm_tracks.code``, for example ``BGM02``, ``BGM20I``): like voices, letters, digits, and
 #: underscores only, up to the column length (32). Codes that do not match (for example another game's ``#15``) get
 #: no audio file, and the upload script does not upload them either.
@@ -588,6 +593,62 @@ class StoryService:
         data = await self.assets.get(self.thumb_key(game_id, thumb))
         if data is None:
             raise StoryAssetNotFoundError(f"縮圖 {thumb} 不存在")
+        return data
+
+    @staticmethod
+    def art_key(game_id: str, name: str) -> str:
+        """Return the object key of a piece of game art.
+
+        回傳遊戲宣傳圖的物件鍵。
+
+        Args:
+            game_id: the game id
+                遊戲代號
+            name: the art name without extension, for example ``cover-640x360``
+                不帶副檔名的圖名，例 ``cover-640x360``
+
+        Returns:
+            ``story/<game_id>/art/<name>.webp``
+            ``story/<game_id>/art/<name>.webp``
+        """
+        return f"story/{game_id}/art/{name}.webp"
+
+    async def art(self, game_id: str, name: str) -> bytes:
+        """Return a piece of game art (WebP) for the game list.
+
+        回傳遊戲清單用的遊戲宣傳圖（WebP）。
+
+        Art is not part of a build: ``backend/scripts/story/make_game_art.py`` writes it, so it does not need an
+        active build and may be replaced at any time. It is therefore read with ``cache=False``, so a replaced image
+        shows without restarting the backend.
+
+        宣傳圖不屬於建置版本，由 ``backend/scripts/story/make_game_art.py`` 產生，所以不需要上線中的版本，
+        也隨時可能被換掉。因此以 ``cache=False`` 讀取，換圖後不用重啟後端就看得到。
+
+        Args:
+            game_id: the game id
+                遊戲代號
+            name: the art name without extension (lowercase letters, digits, and hyphens)
+                不帶副檔名的圖名（小寫英文、數字與連字號）
+
+        Returns:
+            the WebP content
+            WebP 內容
+
+        Raises:
+            StoryAssetNotFoundError: if the name is malformed or the image does not exist
+                若圖名格式不對或圖不存在
+            StoryAssetUnavailableError: if the asset source fails
+                若素材來源出錯
+            StoryGameNotFoundError: if ``game_id`` is not whitelisted
+                若 ``game_id`` 不合白名單
+        """
+        self._check_game_id(game_id)
+        if not _ART_NAME.match(name):
+            raise StoryAssetNotFoundError("宣傳圖名稱格式不對")
+        data = await self.assets.get(self.art_key(game_id, name), cache=False)
+        if data is None:
+            raise StoryAssetNotFoundError(f"宣傳圖 {name} 不存在")
         return data
 
     @staticmethod

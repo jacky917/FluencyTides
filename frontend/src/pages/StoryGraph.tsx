@@ -4,11 +4,11 @@
  * The story page: data, URL state, card filter and verb search, the line
  * drawer and theme selection; the flowchart module stays site-agnostic.
  *
- * `/story` 列出遊戲（只有一款時直接導向）。`/story` lists games (redirects when only one).
+ * `/story` 以宣傳圖卡片列出遊戲（只有一款時直接導向）。`/story` lists games as art cards (redirects when only one).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
+import { Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Search, X } from 'lucide-react'
 import {
@@ -17,6 +17,7 @@ import {
   type NodeState,
   type StoryNode,
 } from '@/features/graph-views/engines/story-flowchart'
+import { StoryGameCard } from '../components/story/StoryGameCard'
 import { StoryLineDrawer } from '../components/story/StoryLineDrawer'
 import { ErrorNote } from '../components/shared/ErrorNote'
 import { useStoryAnnotations, useStoryGames, useStoryManifest, useStoryTheme, useStoryThemeList } from '../hooks/useStoryGame'
@@ -52,12 +53,10 @@ export function StoryIndex() {
     <div className="space-y-4">
       <h2 className="text-3xl font-bold tracking-tight">劇情流程圖</h2>
       {list.length === 0 && <p className="text-muted-foreground">還沒有匯入任何遊戲的流程圖。</p>}
-      <ul className="space-y-2">
+      <ul className="grid max-w-4xl gap-4 sm:grid-cols-2">
         {list.map((g) => (
           <li key={g.game_id}>
-            <Link className="text-primary underline-offset-4 hover:underline" to={`/story/${encodeURIComponent(g.game_id)}`}>
-              {g.title}
-            </Link>
+            <StoryGameCard game={g} />
           </li>
         ))}
       </ul>
