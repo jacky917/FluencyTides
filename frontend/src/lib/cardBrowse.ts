@@ -139,7 +139,7 @@ export function pickNoteCard(cards: { card_id: number; note_id: number; ord: num
 }
 
 /**
- * 從儀表板點進來的標記（`docs/wip/dashboard_stats_FEAT_2026-11-28.md` D8）：帶著它進卡片頁時，這一次不套
+ * 從儀表板點進來的標記（`docs/archive/dashboard_stats_FEAT_2026-11-28.md` D8）：帶著它進卡片頁時，這一次不套
  * 存在瀏覽器裡的卡片類型、筆記類型與層數，清單才會和儀表板上的數字一致；卡片頁讀到後就從網址拿掉。
  * Marks a visit from the dashboard: the stored filters are skipped so the list matches the number.
  */
