@@ -7,21 +7,18 @@ Handles media files sent by the user, such as photos.
 負責處理使用者發送的照片等媒體檔案。
 """
 
-import base64
 import logging
-from datetime import datetime, timezone
 from io import BytesIO
-from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.types import Message
 
-from app.bot.handlers.callbacks import AVATARS_DIR
 from app.bot.state import UserStateManager
 from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from aiogram.exceptions import TelegramAPIError
 
 from app.bot.utils.texts import error_detail
+from app.services import avatar_service
 
 logger = logging.getLogger(__name__)
 
@@ -78,23 +75,9 @@ async def process_photo_handler(
 
         photo_buffer = BytesIO()
         await bot.download_file(file.file_path, photo_buffer)
-        photo_data = photo_buffer.getvalue()
 
-        # 產生唯一檔名
-        filename = f"avatar_{chat_id}_{datetime.now(tz=timezone.utc).strftime('%Y%m%d_%H%M%S')}.jpg"
-
-        # 儲存到本地 assets/avatars，供未來作為系統頭像重複使用
-        if not AVATARS_DIR.exists():
-            AVATARS_DIR.mkdir(parents=True, exist_ok=True)
-
-        local_path = AVATARS_DIR / filename
-        with open(local_path, "wb") as f:
-            f.write(photo_data)
-
-        # 儲存到 Anki Media，讓卡片可以顯示
-        photo_base64 = base64.b64encode(photo_data).decode("utf-8")
-        from app.schemas.anki import AnkiStoreMediaParams
-        await anki_client.store_media_file(params=AnkiStoreMediaParams(filename=filename, data=photo_base64))
+        # 存到本地頭像目錄（之後可以當系統頭像再選）與 Anki 媒體（卡片才顯示得出來）
+        filename = await avatar_service.save_custom_avatar(anki_client, photo_buffer.getvalue(), chat_id)
 
         # 推進狀態
         state.extra["avatar"] = filename

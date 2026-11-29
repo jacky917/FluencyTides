@@ -62,6 +62,13 @@ def _note_service():
     return service
 
 
+def _real_note_service(card_service):
+    """真的 NoteService：動作經過 handler（例如卡面開關加減標籤）；Anki 與關聯是假的。"""
+    from app.services.note_service import NoteService
+
+    return NoteService(card_service, mock.MagicMock())
+
+
 def _anki(note_ids=(5,)):
     client = mock.MagicMock()
     client.sync = mock.AsyncMock()

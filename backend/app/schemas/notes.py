@@ -196,8 +196,28 @@ class JsonFieldState(BaseModel):
     """
 
     items: list[Any] = Field(description="解析好的清單；欄位壞掉時為空")
+    fingerprints: list[str] = Field(
+        default_factory=list,
+        description="每一筆的指紋（和 items 一一對應，與卡面模板的算法相同）：找卡面連結指的那一筆、呼叫動作時用",
+    )
     version: str = Field(description="欄位原始字串的雜湊；寫入時送回，用來偵測別處的修改")
     error: str | None = Field(description="欄位壞掉時的原因（這時不能編輯）")
+
+
+class CardToggleState(BaseModel):
+    """One card-face switch and whether it is on (card_face_deep_links plan D4).
+
+    一個卡面開關與它目前是開是關（card_face_deep_links 計畫書 D4）。
+
+    Switch it with the ``set_toggle`` action (``name``, ``field``, ``on``); the tags behind it stay with the backend.
+
+    以 ``set_toggle`` 動作（``name``、``field``、``on``）切換；背後的標籤只有後端知道。
+    """
+
+    name: str = Field(description="開關的鍵，例如 text_unmasked、hidden")
+    title: str = Field(description="開關的名稱")
+    field: str | None = Field(description="針對哪個欄位；整張筆記一個開關時為 null")
+    on: bool
 
 
 class GenericNoteDetail(NoteDetail):
@@ -211,6 +231,28 @@ class GenericNoteDetail(NoteDetail):
     json_fields: dict[str, JsonFieldState] = Field(
         default_factory=dict, description="能以表單編輯的 JSON 欄位（handler 的 JSON_FIELD_SPECS）目前的內容"
     )
+    toggles: list[CardToggleState] = Field(
+        default_factory=list, description="卡面開關（handler 宣告的；有欄位的開關每個欄位一筆）"
+    )
+
+
+class NoteActionResponse(GenericNoteDetail):
+    """The note after a named action, with the sync warning (card_face_deep_links plan D3).
+
+    具名動作之後的筆記與同步提醒（card_face_deep_links 計畫書 D3）。
+    """
+
+    sync_warning: str | None = Field(description="同步 AnkiWeb 失敗時的提醒；資料仍已寫入")
+
+
+class AvatarOut(BaseModel):
+    """One built-in speaker avatar of speaking cards.
+
+    口說卡的一個內建說話者頭像。
+    """
+
+    filename: str = Field(description="頭像檔名：加音檔時填進 avatar；圖檔用 GET /avatars/{filename} 讀")
+    speaker: str = Field(description="預設的說話者名稱（檔名去掉副檔名）")
 
 
 class DraftRef(BaseModel):

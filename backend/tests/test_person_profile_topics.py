@@ -17,7 +17,7 @@ from app.schemas.person_profile import TEXT_UNMASKED_TAG
 from app.schemas.tg.deep_link import PersonLinkAction
 from app.services import person_profile_topics as topics
 from tests.test_bot_replies import NASTY, _assert_tg_html, _callback, _fsm, _message, _run, _sent
-from tests.test_person_profile_bot import _anki, _card_service, _note, _note_service
+from tests.test_person_profile_bot import _anki, _card_service, _note, _note_service, _real_note_service
 
 TODAY = date(2026, 10, 24)
 
@@ -184,13 +184,13 @@ class TestSuggest:
 # =============================================================================
 
 
-def _press(data: str, card_service):
+def _press(data: str, card_service, note_service=None):
     query = _callback(data)
     status = mock.MagicMock()
     status.edit_text = mock.AsyncMock()
     status.delete = mock.AsyncMock()
     query.message.answer = mock.AsyncMock(return_value=status)
-    _run(person_profile.on_person_button(query, _fsm(), _note_service(), card_service))
+    _run(person_profile.on_person_button(query, _fsm(), note_service or _note_service(), card_service))
     return query, status
 
 
@@ -229,7 +229,7 @@ class TestTopicsFlow:
         card_service.anki_client.add_tags = mock.AsyncMock()
         card_service.anki_client.remove_tags = mock.AsyncMock()
         card_service.anki_client.sync = mock.AsyncMock()
-        query, _ = _press(f"pp:mask:5:{choice}", card_service)
+        query, _ = _press(f"pp:mask:5:{choice}", card_service, _real_note_service(card_service))
         getattr(card_service.anki_client, method).assert_awaited_once_with([5], TEXT_UNMASKED_TAG)
         card_service.anki_client.sync.assert_awaited_once()
         assert "下次分析時生效" in _sent(query.message.answer)[0]
@@ -246,7 +246,7 @@ class TestTopicsFlow:
             setattr(card_service.anki_client, name, mock.AsyncMock())
         message, _ = _message(f"/start pmask-Display_Name-{state}-PP_1")
         _run(commands.command_start_handler(
-            message, _anki(), mock.MagicMock(), card_service, state=_fsm(), note_service=_note_service()
+            message, _anki(), mock.MagicMock(), card_service, state=_fsm(), note_service=_real_note_service(card_service)
         ))
         getattr(card_service.anki_client, method).assert_awaited_once_with([5], TEXT_UNMASKED_TAG)
         message.edit_reply_markup.assert_not_awaited()  # 使用者自己的 /start 訊息不能改

@@ -302,16 +302,22 @@ class TestNotModified:
         _run(newcard_menu.handle_newcard_page(query))
         query.answer.assert_awaited_once_with()
 
-    @pytest.mark.parametrize("data", ["pp:gc:5:0:abc:d:0", "pp:mask:5:off"])
-    def test_double_tap_on_menu_buttons_ends_quietly(self, data):
-        """目標達成日、內文遮名字切換連點：第二下按鈕已是處理後的樣子，不再寫入、不再回覆。"""
+    def test_double_tap_on_goal_date_ends_quietly(self):
+        """目標達成日連點：第二下按鈕已是處理後的樣子，不再寫入、不再回覆。"""
         state, note_service, card_service = _fsm(), _note_service(), _card_service()
-        for name in ("add_tags", "remove_tags", "sync"):
-            setattr(card_service.anki_client, name, mock.AsyncMock())
-        query = _callback(data)
+        query = _callback("pp:gc:5:0:abc:d:0")
         query.message.edit_reply_markup.side_effect = _bad_request(NOT_MODIFIED)
         _run(person_profile.on_person_button(query, state, note_service, card_service))
         note_service.run_action.assert_not_awaited()
+        query.message.answer.assert_not_awaited()
+
+    def test_double_tap_on_mask_toggle_ends_quietly(self):
+        """內文遮名字切換連點：第二下照樣設成同一個狀態（加同一個標籤，沒有變化），但不再回覆。"""
+        state, note_service, card_service = _fsm(), _note_service(), _card_service()
+        query = _callback("pp:mask:5:off")
+        query.message.edit_reply_markup.side_effect = _bad_request(NOT_MODIFIED)
+        _run(person_profile.on_person_button(query, state, note_service, card_service))
+        note_service.run_action.assert_awaited_once_with(5, "set_toggle", {"name": "text_unmasked", "on": True})
         query.message.answer.assert_not_awaited()
 
     def test_stale_button_that_cannot_be_edited_still_answers(self):

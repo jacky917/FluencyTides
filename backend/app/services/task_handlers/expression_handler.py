@@ -16,13 +16,14 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from typing import override, TYPE_CHECKING
+from typing import Literal, override, TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.infrastructure.anki.search import deck_term, field_term, note_type_term
 from app.infrastructure.anki.client import AnkiConnectError
-from app.services.task_handlers.base import BaseHandler, DuplicateResolution
+from app.services.task_handlers.base import ActionParams, BaseHandler, DuplicateResolution, parse_action_params
+from app.services.media_names import MediaFileName
 from app.services.task_handlers.capabilities import (
     CreateCapability,
     CreatorCapabilities,
@@ -233,6 +234,17 @@ class ExpressionCreateParams(BaseModel):
         description="覆蓋舊卡：新卡建好後刪掉這張舊母卡與其子卡（必須是同一句原文的母卡，否則不刪）",
     )
 
+
+class _AddAudio(ActionParams):
+    """``add_audio`` on a correction card: the AI clip of the master's answer or a micro card's phrase.
+
+    外語糾錯卡的 ``add_audio``：母卡答案或子卡片語的 AI 音檔。
+    """
+
+    field_name: Literal["Answer_Audios", "Phrase_Audios"] = Field(description="母卡是 Answer_Audios，子卡是 Phrase_Audios")
+    audio: MediaFileName = Field(description="音檔檔名")
+
+
 @register_handler
 class ExpressionCorrectionHandler(BaseHandler):
     """Handler for foreign-language correction and atomic knowledge points.
@@ -250,6 +262,8 @@ class ExpressionCorrectionHandler(BaseHandler):
         actions=("add_audio",),
         graph=GraphCapability(reason="尚未實作"),
     )
+    ACTION_PARAMS = {"add_audio": _AddAudio}
+    ACTION_MEDIA = {"add_audio": ("audio",)}
 
     @property
     @override
@@ -306,16 +320,15 @@ class ExpressionCorrectionHandler(BaseHandler):
                 需含 ``action``，add_audio 時另需 ``field_name`` 與 ``audio``
 
         Raises:
-            ValueError: if a parameter is missing or the action is not supported
-                若參數缺漏或 action 不支援
+            InvalidNoteFieldsError: if the parameters do not match the action's model
+                若參數不符動作的模型
+            ValueError: if the action is not supported
+                若 action 不支援
         """
         action = parameters.get("action")
         if action == "add_audio":
-            field_name = parameters.get("field_name")
-            audio_filename = parameters.get("audio")
-
-            if not field_name or not audio_filename:
-                raise ValueError("add_audio 需要 field_name 和 audio 參數")
+            params = parse_action_params(_AddAudio, parameters)
+            field_name, audio_filename = params.field_name, params.audio
 
             items = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, field_name)
 

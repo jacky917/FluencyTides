@@ -30,7 +30,9 @@ from __future__ import annotations
 import re
 import secrets
 from datetime import UTC, datetime
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
+
+from pydantic import StringConstraints
 
 from app.core.exceptions import MediaFieldInvalidError
 
@@ -41,6 +43,13 @@ MediaKind = Literal["audio", "image"]
 #: Every kind (used by declaration checks).
 #: 所有種類（宣告檢查用）。
 MEDIA_KINDS: tuple[str, ...] = get_args(MediaKind)
+
+#: A media file name a named action may write into a card (an audio clip or an avatar): letters (any language),
+#: digits, ``.``, ``_`` and ``-`` only, so it cannot carry a path or markup. TG recordings (``rec_…``), web uploads
+#: (``web_audio_…``) and the built-in avatars all fit.
+#: 具名動作能寫進卡片的媒體檔名（音檔或頭像）：只有文字（任何語言）、數字、``.``、``_``、``-``，不能帶路徑或標記。
+#: TG 的錄音（``rec_…``）、網頁上傳（``web_audio_…``）與內建頭像都符合。
+MediaFileName = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[\w.\-]{1,120}$")]
 
 #: The extensions stored in Anki per kind: ``media_service.ACCEPTED_FORMATS`` minus the ones that get converted
 #: (webm, m4a), plus mp3. The two must agree (a test checks this), or an upload succeeds but is rejected when put

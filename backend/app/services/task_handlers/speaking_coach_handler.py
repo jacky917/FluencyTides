@@ -14,14 +14,15 @@ import logging
 import uuid
 from collections.abc import Mapping
 from datetime import date
-from typing import TYPE_CHECKING, Annotated, Any, override
+from typing import TYPE_CHECKING, Annotated, Any, Literal, override
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.core.config import settings
+from app.core.exceptions import HandlerOperationUnsupportedError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.schemas.language import LANG_CODE_PATTERN, TargetLanguage, normalize_language_code
-from app.services.task_handlers.base import BaseHandler
+from app.services.task_handlers.base import BaseHandler, parse_action_params
 from app.services.task_handlers.capabilities import (
     CreateCapability,
     CreatorCapabilities,
@@ -32,7 +33,9 @@ from app.services.task_handlers.capabilities import (
 from app.services.recording_eval import RECORDING_EVAL_COACH
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
+from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
+from app.services.task_handlers.shared.speaking_actions import AddAudioParams, AddRecordingParams, DeleteEntryParams
 
 if TYPE_CHECKING:
     from app.services.card_service import CardService
@@ -40,10 +43,32 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The named actions shared by speaking cards (speaking cards and trilingual speaking cards), used by TG
-#: recordings and audio uploads.
-#: 口說卡（對話卡、三語對話卡）共用的具名動作，TG 的錄音與上傳音檔在用。
-SPEAKING_ACTIONS = ("add_audio", "add_recording", "delete_recording")
+#: The named actions shared by speaking cards (speaking cards and trilingual speaking cards): TG's recordings,
+#: audio uploads and delete links, and the web (card_face_deep_links plan B2, B3).
+#: 口說卡（對話卡、三語對話卡）共用的具名動作：TG 的錄音、上傳音檔與刪除連結，以及網頁（card_face_deep_links
+#: 計畫書 B2、B3）。
+SPEAKING_ACTIONS = ("add_audio", "add_recording", "delete_entry")
+
+
+class _DeleteEntry(DeleteEntryParams):
+    """``delete_entry`` on a speaking card: ``Recordings``, ``References`` or ``Prompt_Audios``.
+
+    對話卡的 ``delete_entry``：``Recordings``、``References`` 或 ``Prompt_Audios``。
+    """
+
+    field_name: Literal["Recordings", "References", "Prompt_Audios"] = Field(description="要刪哪一欄的一筆")
+
+
+class _AddAudio(AddAudioParams):
+    """``add_audio`` on a speaking card: ``Prompt_Audios`` or ``References``, at a number, ``last`` or ``none``.
+
+    對話卡的 ``add_audio``：``Prompt_Audios`` 或 ``References``，位置是數字、``last`` 或 ``none``。
+    """
+
+    field_name: Literal["Prompt_Audios", "References"] = Field(description="要加到哪一欄")
+    index: Annotated[str, StringConstraints(pattern=r"^(\d+|last|none)$")] = Field(
+        default="last", description="位置：從 0 起算的數字，或 last、none（最後）"
+    )
 
 # 參考回答的上限：只防前端 bug 或手動呼叫 API 寫進超大內容，與三語對話卡相同
 MAX_REFERENCES = 100
@@ -159,6 +184,8 @@ class SpeakingCoachHandler(BaseHandler):
         actions=SPEAKING_ACTIONS,
         graph=GraphCapability(reason="口說卡沒有知識圖譜"),
     )
+    ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": AddRecordingParams, "delete_entry": _DeleteEntry}
+    ACTION_MEDIA = {"add_audio": ("audio", "avatar")}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_COACH, _recording_target)
 
     @property
@@ -196,25 +223,27 @@ class SpeakingCoachHandler(BaseHandler):
         note_id: int,
         parameters: dict
     ) -> None:
-        """Apply a task-specific update, for example adding or deleting a recording.
+        """Run a named action: add a recording or an audio clip, or delete one entry.
 
-        客製化更新，例如新增或刪除錄音紀錄。
+        執行具名動作：新增錄音或音檔，或刪掉一筆。
 
-        Supported ``parameters``:
-
-        - ``{"action": "add_recording", "recording": {"date": "...", "score": 90, ...}}``
-        - ``{"action": "delete_recording", "index": 1}`` (an out-of-range index is ignored)
-        - ``{"action": "add_audio", "field_name": "Prompt_Audios" | "References", "index": ..., "audio": ...}``
-          (optionally ``speaker`` and ``avatar``; ``index`` ``"last"`` or ``"none"`` means the end)
-        - ``{"action": "update_fields", "fields": {"Context": "new context"}}``
-
-        parameters 支援：
+        Supported ``parameters`` (models in ``ACTION_PARAMS``):
 
         - ``{"action": "add_recording", "recording": {"date": "...", "score": 90, ...}}``
-        - ``{"action": "delete_recording", "index": 1}``（超出範圍的 index 忽略）
         - ``{"action": "add_audio", "field_name": "Prompt_Audios" | "References", "index": ..., "audio": ...}``
-          （可另帶 ``speaker``、``avatar``；``index`` 為 ``"last"`` 或 ``"none"`` 表示最後）
-        - ``{"action": "update_fields", "fields": {"Context": "new context"}}``
+          (optionally ``speaker`` and ``avatar``; ``index`` ``"last"`` or ``"none"`` means the end; for
+          ``Prompt_Audios`` a number inserts there, for ``References`` it picks the answer)
+        - ``{"action": "delete_entry", "field_name": "Recordings" | "References" | "Prompt_Audios", "index": ...}``
+          (``index`` a number from 0 or ``"last"``)
+
+        parameters 支援（模型見 ``ACTION_PARAMS``）：
+
+        - ``{"action": "add_recording", "recording": {"date": "...", "score": 90, ...}}``
+        - ``{"action": "add_audio", "field_name": "Prompt_Audios" | "References", "index": ..., "audio": ...}``
+          （可另帶 ``speaker``、``avatar``；``index`` 為 ``"last"`` 或 ``"none"`` 表示最後；``Prompt_Audios`` 的數字
+          表示插在那裡，``References`` 的數字表示哪一筆回答）
+        - ``{"action": "delete_entry", "field_name": "Recordings" | "References" | "Prompt_Audios", "index": ...}``
+          （``index`` 為從 0 起算的數字或 ``"last"``）
 
         Args:
             card_service: the card service
@@ -227,83 +256,41 @@ class SpeakingCoachHandler(BaseHandler):
                 更新參數（需含 ``action``）
 
         Raises:
-            ValueError: if ``add_audio`` lacks ``field_name``, ``index`` or ``audio``, or the action is not
-                supported
-                若 ``add_audio`` 缺少 ``field_name``、``index`` 或 ``audio``，或 action 不支援
+            AnkiFieldCorruptedError: if the list to change cannot be parsed (it is not overwritten)
+                若要改的清單解析不了（不覆寫）
+            HandlerOperationUnsupportedError: if the action is not supported
+                若 action 不支援
+            InvalidNoteFieldsError: if the parameters do not match the action's model
+                若參數不符動作的模型
+            JsonItemChangedError: if the entry to change or delete is not there (the card is probably stale)
+                若要改或刪的那一筆不在了（多半是卡片畫面還沒更新）
         """
         action = parameters.get("action")
-        
-        if action == "update_fields":
-            # 直接更新欄位
-            update_fields = parameters.get("fields", {})
-            await card_service.update_note_fields(note_id, update_fields)
-            return
-            
-        # 讀取現有筆記
-        note = await card_service.get_note(note_id)
-        fields = note["fields"]
-        
-        if action in ("add_recording", "delete_recording"):
+        if action == "add_recording":
+            recording = parse_action_params(AddRecordingParams, parameters)
             recordings = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, "Recordings")
-                
-            if action == "add_recording":
-                new_rec = parameters.get("recording")
-                if new_rec:
-                    recordings.append(new_rec)
-            elif action == "delete_recording":
-                index = parameters.get("index")
-                if index is not None and 0 <= index < len(recordings):
-                    recordings.pop(index)
-                    
+            recordings.append(recording.recording)
             await AnkiJsonFieldManager.update_field(card_service, note_id, "Recordings", recordings)
             logger.info("已更新口說卡片 %d 的 Recordings 欄位 (目前 %d 筆)", note_id, len(recordings))
-            return
-            
-        if action == "add_audio":
-            field_name = parameters.get("field_name")
-            index_str = parameters.get("index")
-            audio_filename = parameters.get("audio")
-
-            if not field_name or not index_str or not audio_filename:
-                raise ValueError("add_audio 需要 field_name, index, audio 參數")
-
-            items = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, field_name)
-
-            if field_name == "Prompt_Audios":
-                avatar_filename = parameters.get("avatar", "")
-                speaker_name = parameters.get("speaker", "User")
-                new_audio_obj = {"audio": audio_filename, "speaker": speaker_name, "avatar": avatar_filename}
-                if index_str == "last" or index_str == "none":
-                    items.append(new_audio_obj)
-                else:
-                    try:
-                        idx = int(index_str)
-                        items.insert(idx, new_audio_obj)
-                    except ValueError:
-                        items.append(new_audio_obj)
-            elif field_name == "References":
-                try:
-                    idx = -1 if (index_str == "last" or index_str == "none") else int(index_str)
-                    if items:
-                        ref_item = items[idx]
-                        if isinstance(ref_item, dict):
-                            if "audios" not in ref_item or not isinstance(ref_item["audios"], list):
-                                ref_item["audios"] = []
-                            avatar_filename = parameters.get("avatar", "")
-                            speaker_name = parameters.get("speaker", "User")
-                            ref_item["audios"].append({"audio": audio_filename, "speaker": speaker_name, "avatar": avatar_filename})
-                    else:
-                        logger.warning(f"References 是空的，無法插入音檔: {audio_filename}")
-                except (ValueError, IndexError):
-                    logger.warning(f"References 找不到對應的 index: {index_str}")
+        elif action == "delete_entry":
+            entry = parse_action_params(_DeleteEntry, parameters)
+            await speaking_actions.delete_entry(card_service, note_id, entry)
+            logger.info("已刪除口說卡片 %d 的 %s 第 %s 筆", note_id, entry.field_name, entry.index)
+        elif action == "add_audio":
+            audio = parse_action_params(_AddAudio, parameters)
+            if audio.field_name == "References":
+                await speaking_actions.append_reference_audio(card_service, note_id, "References", audio)
             else:
-                logger.warning(f"未知的音檔新增目標欄位: {field_name}")
-
-            await AnkiJsonFieldManager.update_field(card_service, note_id, field_name, items)
-            logger.info("已新增音檔 %s 到 %s (索引 %s)", audio_filename, field_name, index_str)
-            return
-
-        raise ValueError(f"不支援的更新操作: {action}")
+                items = await AnkiJsonFieldManager.safe_read_list(card_service, note_id, "Prompt_Audios")
+                if speaking_actions.end_slot(audio.index):
+                    items.append(audio.entry())
+                else:
+                    items.insert(int(audio.index), audio.entry())
+                await speaking_actions.store_avatar(card_service, audio)
+                await AnkiJsonFieldManager.update_field(card_service, note_id, "Prompt_Audios", items)
+            logger.info("已新增音檔 %s 到 %s (索引 %s)", audio.audio, audio.field_name, audio.index)
+        else:
+            raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{action}")
 
 
 @register_creator

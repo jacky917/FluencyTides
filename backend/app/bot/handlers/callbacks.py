@@ -9,7 +9,6 @@ writes the uploaded audio back to Anki once the avatar and speaker are chosen.
 """
 
 import logging
-from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
@@ -28,13 +27,12 @@ from app.bot.utils.texts import (
 )
 from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from app.core.exceptions import FluencyTidesError
+from app.services import avatar_service
 from app.services.note_service import NoteService, sync_warning
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="callbacks_router")
-
-AVATARS_DIR = Path("app/assets/avatars")
 
 
 async def _sync_with_warning(anki_client: AnkiClient) -> str:
@@ -42,12 +40,12 @@ async def _sync_with_warning(anki_client: AnkiClient) -> str:
 
     寫入後強制同步，回傳接在 TG 回覆後面的提醒。
 
-    For write paths that do not go through the service layer yet (deletion in ``commands.py``, creating a speaking
-    card in ``speaking_fsm.py``, and overwriting an old card in ``expression_fsm.py``); the warning text is the same
-    as the service layer's (``note_service.sync_warning``).
+    For write paths that do not go through the service layer yet (creating a speaking card in ``speaking_fsm.py``
+    and overwriting an old card in ``expression_fsm.py``); the warning text is the same as the service layer's
+    (``note_service.sync_warning``).
 
-    給還沒經過服務層的寫入點用（``commands.py`` 的刪除、``speaking_fsm.py`` 建對話卡、
-    ``expression_fsm.py`` 覆蓋舊卡後）；提醒文字與服務層是同一份（``note_service.sync_warning``）。
+    給還沒經過服務層的寫入點用（``speaking_fsm.py`` 建對話卡、``expression_fsm.py`` 覆蓋舊卡後）；提醒文字與
+    服務層是同一份（``note_service.sync_warning``）。
 
     Args:
         anki_client: the AnkiConnect client
@@ -75,11 +73,11 @@ async def _execute_final_update(
 
     共用邏輯：完成頭像與名稱設定後，寫回 Anki 並觸發同步。
 
-    A non-empty avatar is first copied from the local avatar directory to Anki Media. The user state is cleared on
-    success, when the card is missing, and on an Anki or business error.
+    The ``add_audio`` action copies a built-in avatar into Anki's media itself (``avatar_service.store_avatar``, shared
+    with the web). The user state is cleared on success, when the card is missing, and on an Anki or business error.
 
-    頭像檔名非空時，先把本地頭像目錄的檔案存進 Anki Media。成功、找不到卡片、或發生 Anki 或業務錯誤時
-    都會清除使用者狀態。
+    ``add_audio`` 動作會自己把內建頭像存進 Anki 的媒體（``avatar_service.store_avatar``，和網頁共用）。成功、
+    找不到卡片、或發生 Anki 或業務錯誤時都會清除使用者狀態。
 
     Args:
         chat_id: the Telegram chat ID
@@ -125,19 +123,7 @@ async def _execute_final_update(
         index_str = state.extra.get("index")
         audio_filename = state.extra.get("audio_filename")
 
-        import base64
-        from app.schemas.anki import AnkiStoreMediaParams
-
-        if avatar_filename:
-            local_avatar_path = AVATARS_DIR / avatar_filename
-            if local_avatar_path.exists():
-                with open(local_avatar_path, "rb") as f:
-                    avatar_b64 = base64.b64encode(f.read()).decode("utf-8")
-                await anki_client.store_media_file(
-                    params=AnkiStoreMediaParams(filename=avatar_filename, data=avatar_b64)
-                )
-
-        # 服務層依筆記類型找 handler（對話卡或三語卡），寫入後同步並回傳提醒
+        # 服務層依筆記類型找 handler（對話卡或三語卡），寫入後同步並回傳提醒；內建頭像由動作存進 Anki
         warning = await note_service.run_action(
             note_id,
             "add_audio",
@@ -154,7 +140,7 @@ async def _execute_final_update(
         user_state_manager.clear_state(chat_id)
 
         await callback.message.edit_text(upload_done_text(field_name, speaker_name, sync_warning))
-    except (AnkiConnectError, FluencyTidesError) as e:
+    except (AnkiConnectError, FluencyTidesError, OSError) as e:
         logger.error("寫回 Anki 失敗: %s", e)
         # 狀態已清：要說重新進入的入口（音檔已上傳到 Anki Media，重新上傳即可）
         await callback.message.edit_text(f"❌ 寫回 Anki 失敗：{error_detail(e)}\n{UPLOAD_RETRY}")
@@ -184,7 +170,7 @@ async def handle_avatar_sys(callback: CallbackQuery, user_state_manager: UserSta
         await answer_callback(callback, UPLOAD_EXPIRED_ALERT, show_alert=True)
         return
 
-    avatar_files = _system_avatars()
+    avatar_files = avatar_service.system_avatars()
     if not avatar_files:
         await answer_callback(callback, "系統目前沒有內建頭像，請選擇上傳自訂圖片。", show_alert=True)
         return
@@ -196,32 +182,13 @@ async def handle_avatar_sys(callback: CallbackQuery, user_state_manager: UserSta
 
     await answer_callback(callback)
     buttons = [
-        [InlineKeyboardButton(text=f"👤 {Path(filename).stem}"[:60], callback_data=f"avatar_sel_{index}")]
+        [InlineKeyboardButton(text=f"👤 {avatar_service.speaker_of(filename)}"[:60], callback_data=f"avatar_sel_{index}")]
         for index, filename in enumerate(avatar_files)
     ]
     buttons.append([InlineKeyboardButton(text="⬅️ 返回", callback_data="avatar_back")])
     keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
 
     await callback.message.edit_text("請選擇一個系統頭像：", reply_markup=keyboard)
-
-
-def _system_avatars() -> list[str]:
-    """Return the built-in avatar file names, sorted by name.
-
-    回傳系統內建頭像的檔名，依名稱排序。
-
-    Buttons refer to avatars by index, so a fixed order prevents picking the wrong one. Only .jpg, .jpeg, and .png
-    files count; a missing directory gives an empty list.
-
-    按鈕以序號對應，排序固定才不會選錯。只算 .jpg、.jpeg、.png 檔；目錄不存在時回傳空串列。
-    """
-    if not AVATARS_DIR.exists():
-        return []
-    return sorted(
-        file.name
-        for file in AVATARS_DIR.iterdir()
-        if file.is_file() and file.suffix.lower() in (".jpg", ".png", ".jpeg")
-    )
 
 
 @router.callback_query(F.data.startswith("avatar_sel_"))
@@ -265,7 +232,7 @@ async def handle_avatar_sys_select(
         await answer_callback(callback, UPLOAD_EXPIRED_ALERT, show_alert=True)
         return
     filename = avatar_files[int(raw_index)]
-    speaker_name = Path(filename).stem
+    speaker_name = avatar_service.speaker_of(filename)
 
     await answer_callback(callback, "⏳ 寫入中…")
     await _execute_final_update(

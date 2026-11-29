@@ -25,7 +25,7 @@ from typing import Type
 
 from app.core.exceptions import FluencyTidesError
 from app.services.media_names import MEDIA_KINDS
-from app.services.task_handlers.base import BaseHandler
+from app.services.task_handlers.base import SET_TOGGLE, ActionParams, BaseHandler
 from app.services.task_handlers.capabilities import ANY_FIELD_KEY, TAG_SEARCH_KEY
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.model_fields import model_field_names
@@ -435,9 +435,11 @@ def validate_handler(handler: BaseHandler) -> None:
         if any(not f.fields for f in search_fields):
             problems.append("SEARCH_FIELDS 有欄位按鈕沒有對應的 Anki 欄位")
 
-    # 基底的 execute_update 只做 update_fields；具名動作一定要覆寫
-    if caps.actions and cls.execute_update is BaseHandler.execute_update:
-        problems.append(f"宣告了動作 {list(caps.actions)}，但沒有覆寫 execute_update")
+    # 基底的 execute_update 只做 update_fields 與 set_toggle；其他具名動作一定要覆寫
+    own_actions = [action for action in caps.actions if action != SET_TOGGLE]
+    if own_actions and cls.execute_update is BaseHandler.execute_update:
+        problems.append(f"宣告了動作 {own_actions}，但沒有覆寫 execute_update")
+    problems.extend(_action_problems(handler))
 
     if caps.graph.layout == "tree" and cls.execute_read_graph is BaseHandler.execute_read_graph:
         problems.append("樹狀圖譜（graph.layout='tree'）必須覆寫 execute_read_graph")
@@ -500,6 +502,56 @@ def validate_creator(creator: BaseCreator) -> None:
         raise RuntimeError(f"Creator '{creator.creator_name}' 的宣告與實作不一致: {'; '.join(problems)}")
 
 
+def _action_problems(handler: BaseHandler) -> list[str]:
+    """Check the named actions' parameter models, media parameters, and card-face switches.
+
+    檢查具名動作的參數模型、媒體參數與卡面開關。
+
+    Every declared action needs an ``ActionParams`` model (the web API validates with it) and nothing else may have
+    one; media parameters must be fields of that model; ``set_toggle`` is declared exactly when there are switches,
+    and switch names are unique.
+
+    每個宣告的動作都要有 ``ActionParams`` 模型（網頁 API 用它驗證），沒宣告的動作不能有；媒體參數要是那個模型的
+    欄位；有開關才宣告 ``set_toggle``，開關名稱不重複。
+
+    Args:
+        handler: the handler to check
+            要檢查的 handler
+
+    Returns:
+        the problems found; empty when everything is consistent
+        找到的問題；都一致時為空
+    """
+    actions = handler.CAPABILITIES.actions
+    problems: list[str] = []
+    missing = [action for action in actions if action not in handler.ACTION_PARAMS]
+    if missing:
+        problems.append(f"動作 {missing} 沒有在 ACTION_PARAMS 宣告參數模型")
+    extra = [action for action in handler.ACTION_PARAMS if action not in actions]
+    if extra:
+        problems.append(f"ACTION_PARAMS 的 {extra} 不在 CAPABILITIES.actions 內")
+    not_models = [
+        action for action, model in handler.ACTION_PARAMS.items()
+        if not (isinstance(model, type) and issubclass(model, ActionParams))
+    ]
+    if not_models:
+        problems.append(f"ACTION_PARAMS 的 {not_models} 不是 ActionParams 的子類別")
+    for action, names in handler.ACTION_MEDIA.items():
+        model = handler.ACTION_PARAMS.get(action)
+        if model is None:
+            problems.append(f"ACTION_MEDIA 的 {action} 沒有參數模型")
+            continue
+        unknown = [name for name in names if name not in model.model_fields]
+        if unknown:
+            problems.append(f"ACTION_MEDIA 的 {action} 有參數模型沒有的參數 {unknown}")
+    if bool(handler.CARD_TOGGLES) != (SET_TOGGLE in actions):
+        problems.append("CARD_TOGGLES 與 set_toggle 動作要一起宣告")
+    names = [toggle.name for toggle in handler.CARD_TOGGLES]
+    if len(set(names)) != len(names):
+        problems.append(f"CARD_TOGGLES 的名稱重複：{names}")
+    return problems
+
+
 def _unknown_declared_fields(handler: BaseHandler) -> list[str]:
     """Check that declared field names exist in at least one of the handler's note types.
 
@@ -523,6 +575,7 @@ def _unknown_declared_fields(handler: BaseHandler) -> list[str]:
         "JSON_FIELDS": handler.JSON_FIELDS,
         "MEDIA_FIELDS": tuple(handler.MEDIA_FIELDS),
         "GRAPH": handler.GRAPH.field_names(),
+        "CARD_TOGGLES": tuple(field for toggle in handler.CARD_TOGGLES for field in toggle.fields),
     }
     if not any(declared.values()):
         return []

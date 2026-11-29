@@ -32,9 +32,10 @@ from app.infrastructure.database.corpus_tables import corpus_metadata, rel_links
 from app.schemas.anki import AnkiNoteInfo
 from app.services.card_service import CardService, FieldMismatchError
 from app.services.relation_service import RelationService
-from app.services.task_handlers.base import BaseHandler, note_detail
+from app.services.task_handlers.base import ActionParams, BaseHandler, SetToggleParams, note_detail
 from app.services.task_handlers.capabilities import (
     NOT_OFFERED,
+    CardToggle,
     CreateCapability,
     CreatorCapabilities,
     GraphCapability,
@@ -130,6 +131,12 @@ def _relations() -> mock.Mock:
     relations.delete_relations_for_note = mock.AsyncMock(return_value=0)
     relations.get_relations_by_note_ids = mock.AsyncMock(return_value=[])
     return relations
+
+
+class _AudioParams(ActionParams):
+    """測試用的動作參數模型。"""
+
+    audio: str
 
 
 def make_handler(name: str = "demo", models=(V2,), base: type = BaseHandler, **attrs) -> BaseHandler:
@@ -285,7 +292,66 @@ class TestRegistryChecks:
 
         registry = HandlerRegistry()
         registry.register(make_handler(
-            CAPABILITIES=HandlerCapabilities(actions=("add_audio",)), execute_update=execute_update
+            CAPABILITIES=HandlerCapabilities(actions=("add_audio",)),
+            ACTION_PARAMS={"add_audio": _AudioParams},
+            ACTION_MEDIA={"add_audio": ("audio",)},
+            execute_update=execute_update,
+        ))
+
+    @pytest.mark.parametrize(
+        ("attrs", "problem"),
+        [
+            ({"CAPABILITIES": HandlerCapabilities(actions=("add_audio",))}, "ACTION_PARAMS 宣告參數模型"),
+            ({"ACTION_PARAMS": {"add_audio": _AudioParams}}, "不在 CAPABILITIES.actions 內"),
+            (
+                {"CAPABILITIES": HandlerCapabilities(actions=("add_audio",)), "ACTION_PARAMS": {"add_audio": dict}},
+                "不是 ActionParams 的子類別",
+            ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("add_audio",)),
+                    "ACTION_PARAMS": {"add_audio": _AudioParams},
+                    "ACTION_MEDIA": {"add_audio": ("avatar",)},
+                },
+                "參數模型沒有的參數",
+            ),
+            ({"CARD_TOGGLES": (CardToggle("x", "X", "tag"),)}, "CARD_TOGGLES 與 set_toggle"),
+            ({"CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
+              "ACTION_PARAMS": {"set_toggle": SetToggleParams}}, "CARD_TOGGLES 與 set_toggle"),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
+                    "ACTION_PARAMS": {"set_toggle": SetToggleParams},
+                    "CARD_TOGGLES": (CardToggle("x", "X", "a"), CardToggle("x", "Y", "b")),
+                },
+                "名稱重複",
+            ),
+            (
+                {
+                    "CAPABILITIES": HandlerCapabilities(actions=("set_toggle",)),
+                    "ACTION_PARAMS": {"set_toggle": SetToggleParams},
+                    "CARD_TOGGLES": (CardToggle("hidden", "隱藏", "隱藏::", ("Nope_Field",)),),
+                },
+                "Nope_Field",
+            ),
+        ],
+        ids=["missing-model", "model-without-action", "not-a-model", "unknown-media", "toggles-without-action",
+             "action-without-toggles", "duplicate-toggle", "unknown-toggle-field"],
+    )
+    def test_action_declarations_are_checked(self, attrs, problem):
+        """每個動作都要有參數模型、媒體參數要在模型裡、卡面開關與 set_toggle 一起宣告（card_face_deep_links D3、D4）。"""
+        async def execute_update(self, card_service, relation_service, note_id, parameters):
+            return None
+
+        with pytest.raises(RuntimeError, match=problem):
+            HandlerRegistry().register(make_handler(execute_update=execute_update, **attrs))
+
+    def test_toggles_alone_need_no_overridden_update(self):
+        """只有卡面開關：set_toggle 由基底實作，不必覆寫 execute_update。"""
+        HandlerRegistry().register(make_handler(
+            CAPABILITIES=HandlerCapabilities(actions=("set_toggle",)),
+            ACTION_PARAMS={"set_toggle": SetToggleParams},
+            CARD_TOGGLES=(CardToggle("x", "X", "tag"),),
         ))
 
     def test_relation_graph_needs_label_field_and_links(self):

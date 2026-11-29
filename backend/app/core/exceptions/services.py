@@ -422,6 +422,20 @@ class JsonItemChangedError(ServiceBaseError):
     status_code = 409
 
 
+class JsonListEmptyError(JsonItemChangedError):
+    """The JSON list to delete from has no items left.
+
+    要刪除的 JSON 清單已經沒有資料。
+
+    A kind of ``JsonItemChangedError`` (the card view is probably stale), kept apart so callers can say "nothing
+    left" instead of "this item is gone".
+
+    屬於 ``JsonItemChangedError``（多半是卡片畫面還沒更新），另外分出來，讓呼叫端說「已經沒有資料」而不是
+    「這一筆不在了」。
+    """
+    error_code = "JSON_LIST_EMPTY"
+
+
 class JsonFieldConflictError(ServiceBaseError):
     """The JSON field changed elsewhere while it was being edited on the web page; nothing is written.
 

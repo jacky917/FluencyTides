@@ -58,7 +58,7 @@ def _creator(name: str) -> BaseCreator:
     return handler_registry.get_creator(name)
 
 
-SPEAKING_ACTIONS = ["add_audio", "add_recording", "delete_recording"]
+SPEAKING_ACTIONS = ["add_audio", "add_recording", "delete_entry"]
 
 
 # =============================================================================

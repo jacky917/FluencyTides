@@ -21,7 +21,7 @@ import secrets
 from datetime import date
 from typing import Literal, TypeVar, override
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from app.core import clock
 from app.core.exceptions import (
@@ -33,6 +33,8 @@ from app.core.exceptions import (
 )
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.schemas.person_profile import (
+    HIDDEN_TAG_PREFIX,
+    HIDEABLE_TEXT_FIELDS,
     HISTORY_PERIOD_KEYS,
     ITEM_EDIT_KEYS,
     PERSON_HISTORY_FIELDS,
@@ -40,6 +42,7 @@ from app.schemas.person_profile import (
     PERSON_NOTE_TYPE,
     RETIRED_FIELDS,
     NOTE_FIELDS,
+    TEXT_UNMASKED_TAG,
     PersonCreateParams,
     entry_detail,
     entry_key,
@@ -52,8 +55,18 @@ from app.schemas.person_profile import (
 )
 from app.services.card_service import CardService
 from app.services.relation_service import RelationService
-from app.services.task_handlers.base import BaseHandler, field_text, note_field_values
+from app.services.task_handlers.base import (
+    SET_TOGGLE,
+    ActionParams,
+    BaseHandler,
+    SetToggleParams,
+    field_text,
+    first_error,
+    note_field_values,
+    parse_action_params,
+)
 from app.services.task_handlers.capabilities import (
+    CardToggle,
     CreateCapability,
     CreatorCapabilities,
     HandlerCapabilities,
@@ -97,6 +110,16 @@ ACTIONS = (
     "set_hidden",
     "remove_item",
     "set_photo",
+    SET_TOGGLE,
+)
+
+#: The card-face switches (card_face_deep_links plan D4): names in the AI text unmasked (``AI內文不遮名字``), and
+#: hiding a text field or the photo on the card (``人脈卡隱藏::<field>``, only the fields the template can cover).
+#: 卡面開關（card_face_deep_links 計畫書 D4）：送給 AI 的內文不遮名字（``AI內文不遮名字``），以及在卡面隱藏文字欄位
+#: 或照片（``人脈卡隱藏::<欄位>``，只有模板能遮的欄位）。
+PERSON_CARD_TOGGLES = (
+    CardToggle("text_unmasked", "AI 內文不遮名字", TEXT_UNMASKED_TAG),
+    CardToggle("hidden", "在卡面隱藏", HIDDEN_TAG_PREFIX, HIDEABLE_TEXT_FIELDS),
 )
 
 
@@ -168,14 +191,9 @@ def resolve_index(items: list[object], index: int, fingerprint: str | None) -> i
     raise JsonItemChangedError("這一筆已經變了或不在了（卡片畫面可能還沒更新），請同步後再試。")
 
 
-class _ActionParams(BaseModel):
-    """The parameters of a named action; unknown keys are rejected.
-
-    具名動作的參數：多餘的鍵擋掉。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-    action: str
+#: The parameters of a named action; unknown keys are rejected (the shared ``ActionParams``).
+#: 具名動作的參數：多餘的鍵擋掉（共用的 ``ActionParams``）。
+_ActionParams = ActionParams
 
 
 class _AddInteraction(_ActionParams):
@@ -386,6 +404,26 @@ class PersonProfileHandler(BaseHandler):
         actions=ACTIONS,
         search=Operation(supported=True),
     )
+    ACTION_PARAMS = {
+        "add_interaction": _AddInteraction,
+        "add_followup": _AddFollowup,
+        "set_followup_status": _SetFollowupStatus,
+        "add_item": _AddItem,
+        "set_goal_status": _SetGoalStatus,
+        "add_history": _AddHistory,
+        "set_history_status": _SetHistoryStatus,
+        "edit_position": _EditPosition,
+        "edit_history_period": _EditHistoryPeriod,
+        "edit_item": _EditItem,
+        "set_hidden": _SetHidden,
+        "remove_item": _RemoveItem,
+        "set_photo": _SetPhoto,
+        SET_TOGGLE: SetToggleParams,
+    }
+    #: ``set_photo`` may take a web upload; it is stored in Anki only when the action succeeds.
+    #: ``set_photo`` 可以填網頁上傳的檔名，動作成功時才存進 Anki。
+    ACTION_MEDIA = {"set_photo": ("filename",)}
+    CARD_TOGGLES = PERSON_CARD_TOGGLES
     JSON_FIELDS = (*PERSON_JSON_ITEMS, *HISTORY_FIELDS)
     JSON_FIELD_SPECS = {
         **{name: JsonFieldSpec(item=model, title=title) for name, (model, title) in PERSON_JSON_ITEMS.items()},
@@ -1447,10 +1485,7 @@ def _parse(model: type[_Params], parameters: dict[str, object]) -> _Params:
         InvalidNoteFieldsError: if the parameters are invalid
             若格式不對
     """
-    try:
-        return model.model_validate(parameters)
-    except ValidationError as e:
-        raise InvalidNoteFieldsError(f"{parameters.get('action')} 的參數不正確：{_first_error(e)}") from e
+    return parse_action_params(model, parameters)
 
 
 def _validate_item(field: str, item: dict[str, object]) -> dict[str, object]:
@@ -1477,7 +1512,7 @@ def _validate_item(field: str, item: dict[str, object]) -> dict[str, object]:
     try:
         validated = model.model_validate(item)
     except ValidationError as e:
-        raise InvalidNoteFieldsError(f"{title}的內容不正確：{_first_error(e)}") from e
+        raise InvalidNoteFieldsError(f"{title}的內容不正確：{first_error(e)}") from e
     data = validated.model_dump()
     if field in PERSON_HISTORY_FIELDS:
         return data
@@ -1487,11 +1522,3 @@ def _validate_item(field: str, item: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in data.items() if key in keep or not (value in ("", None) or value is False)}
 
 
-def _first_error(error: ValidationError) -> str:
-    """Return the first validation error as 「field：reason」 text.
-
-    第一個驗證錯誤的「欄位：原因」。
-    """
-    first = error.errors()[0]
-    location = ".".join(str(part) for part in first.get("loc", ()))
-    return f"{location}：{first.get('msg', '')}" if location else str(first.get("msg", ""))
