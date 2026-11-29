@@ -689,3 +689,140 @@ export interface CardRelationCreate {
   source_label: string;
   target_label: string;
 }
+
+// ============================================================================
+// 儀表板 (Dashboard)
+// ============================================================================
+
+/** 儀表板某個區塊讀不到的原因。Why a dashboard section could not be read. */
+export interface DashboardSectionError {
+  /** 沒有回應、Anki 拒絕了請求、逾時、程式錯誤（詳見後端 log）。No answer, rejected, timeout, or a bug. */
+  code: 'ANKI_UNREACHABLE' | 'ANKI_ERROR' | 'TIMEOUT' | 'INTERNAL';
+  message: string;
+}
+
+/** 儀表板的一個區塊：讀到時有 `data`，讀不到時有 `error`，兩者只會有一個。One dashboard section. */
+export type DashboardSection<T> =
+  | { ok: true; data: T; error: null }
+  | { ok: false; data: null; error: DashboardSectionError };
+
+/** 一個數字與列出這些卡片的 Anki 搜尋語句（卡片頁的 `q`）。A number and its search. */
+export interface DashboardCount {
+  count: number;
+  query: string;
+}
+
+/**
+ * 今天到期（數量已套用每日上限；搜尋語句不套，卡片頁可能列出更多）與今天已複習。
+ * Today's due counts (after the daily limits; the searches are not limited) and reviews done.
+ */
+export interface DashboardToday {
+  new: DashboardCount;
+  learn: DashboardCount;
+  review: DashboardCount;
+  /** 今天的複習次數；搜尋語句列出今天答過的卡。Reviews today; the search lists cards answered today. */
+  reviewed: DashboardCount;
+}
+
+/** 依排程狀態分的卡片數，六項互斥。Cards by scheduling state. */
+export interface DashboardCardStates {
+  new: DashboardCount;
+  learn: DashboardCount;
+  young: DashboardCount;
+  mature: DashboardCount;
+  suspended: DashboardCount;
+  /** 不屬於以上任何一類的卡；正常為 0。Cards in none of the above. */
+  other: number;
+}
+
+/** 一種卡片類型的筆記數；`handler` 為 null 是「其他」。Notes of one card type. */
+export interface DashboardTypeRow {
+  handler: string | null;
+  title: string;
+  notes: DashboardCount;
+}
+
+/** 一個頂層牌組（含子牌組）。One top-level deck. */
+export interface DashboardDeckRow {
+  name: string;
+  cards: number;
+  /** 今天還剩的新卡、學習中與複習卡（已套用每日上限）。Due today, after the limits. */
+  due: number;
+}
+
+/** 筆記與卡片數量。Note and card counts. */
+export interface DashboardCounts {
+  notes: number;
+  cards: number;
+  states: DashboardCardStates;
+  added_7: DashboardCount;
+  added_30: DashboardCount;
+  by_type: DashboardTypeRow[];
+  by_deck: DashboardDeckRow[];
+}
+
+/** 某一天的複習次數。Reviews on one day. */
+export interface DashboardReviewDay {
+  /** `YYYY-MM-DD`。 */
+  date: string;
+  count: number;
+}
+
+/** 最近 30 天的複習趨勢，舊的在前、今天在最後。The review trend, today last. */
+export interface DashboardReviews {
+  days: DashboardReviewDay[];
+  total: number;
+  average: number;
+  /** 連續有複習的天數（今天還沒複習時算到昨天）。The current streak. */
+  streak: number;
+}
+
+/** 全域用途鍵某個能力目前生效的模型。The model in effect for one capability of a global. */
+export interface DashboardModel {
+  route_key: string;
+  capability: string;
+  label: string;
+  problem: string | null;
+}
+
+/** 後端與它依賴的服務的狀態。The backend and its services. */
+export interface DashboardSystem {
+  /** 本機執行時為 `unknown`。`unknown` for local runs. */
+  git_sha: string;
+  anki:
+    | { reachable: true; version: number; latency_ms: number; error: null }
+    | { reachable: false; version: null; latency_ms: null; error: string };
+  /** 後端啟動後還沒同步過時為 null。null if no sync since the backend started. */
+  last_sync: { at: string; ok: boolean; error: string | null } | null;
+  database: { reachable: boolean; error: string | null };
+  /** 列不出來時為空，原因在 `models_error`。Empty when they could not be listed. */
+  models: DashboardModel[];
+  /**
+   * 是否讀到存的設定；false 而 `models` 不是空的時，顯示的是 `.env` 預設。
+   * Whether the stored settings were read; false with models means the `.env` defaults.
+   */
+  models_db_ok: boolean;
+  /** 模型列不出來的原因；列得出來時為 null。Why the models could not be listed. */
+  models_error: string | null;
+}
+
+/** 等著使用者處理的事。Things waiting for the user. */
+export interface DashboardPending {
+  /** 沒有或讀不到時為 null。null when there is none or it could not be read. */
+  draft: { handler: string; title: string; status: DraftStatus } | null;
+  /** 草稿讀不到的原因；正常為 null。Why the draft could not be read. */
+  draft_error: string | null;
+  /** 頑固卡要讀 Anki，所以自己是一個區塊。Leech cards, a section of its own. */
+  leeches: DashboardSection<DashboardCount>;
+}
+
+/** `GET /dashboard` 的回應。The dashboard response. */
+export interface DashboardResponse {
+  /** 算出的時間（可能來自 60 秒快取；草稿每次重新讀）。When it was computed; the draft is always fresh. */
+  generated_at: string;
+  today: DashboardSection<DashboardToday>;
+  counts: DashboardSection<DashboardCounts>;
+  reviews: DashboardSection<DashboardReviews>;
+  system: DashboardSystem;
+  pending: DashboardPending;
+}

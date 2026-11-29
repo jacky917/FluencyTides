@@ -1,0 +1,201 @@
+/**
+ * 儀表板的純函式：跳到卡片頁的網址、時間與版本的顯示、卡片狀態分段、長條圖的幾何
+ * （`docs/wip/dashboard_stats_FEAT_2026-11-28.md`）。
+ * Pure helpers for the dashboard: card page links, time and version display,
+ * the state breakdown, and the bar chart geometry.
+ */
+
+import type { DashboardCardStates, DashboardCount, DashboardReviewDay, DraftStatus } from '../types/api'
+import { DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE } from './cardBrowse'
+
+/**
+ * 卡片頁的網址：帶 Anki 搜尋語句（卡片頁會再加上 `deck:*`）或牌組，加上儀表板的標記。
+ * 有標記時卡片頁不套記住的篩選，也不跳回上次的位置（都沒有時就是整個收藏）。
+ * The card page URL with a search or a deck, plus the dashboard marker, so the
+ * card page skips its stored filters and does not restore the last position.
+ * @param link - 搜尋語句與牌組；都沒有時列出整個收藏。The search and deck; neither lists everything.
+ * @returns 路徑與參數。The path with its query.
+ */
+export function cardsLink(link: { query?: string; deck?: string }): string {
+  const params = new URLSearchParams()
+  if (link.deck) params.set('deck', link.deck)
+  if (link.query) params.set('q', link.query)
+  params.set(DASHBOARD_ENTRY_PARAM, DASHBOARD_ENTRY_VALUE)
+  return `/cards?${params.toString()}`
+}
+
+/**
+ * 部署版本的短 sha；本機執行（`unknown` 或空的）時為 null。
+ * The short commit sha, or null for local runs.
+ * @param sha - 後端回報的 sha。The reported sha.
+ * @returns 7 碼 sha 或 null。Seven characters, or null.
+ */
+export function shortSha(sha: string): string | null {
+  if (!sha || sha === 'unknown') return null
+  return sha.slice(0, 7)
+}
+
+/**
+ * 「3 分鐘前」之類的相對時間；未來的時間（時鐘不準）當作剛剛。
+ * A relative time such as "3 minutes ago"; future times count as just now.
+ * @param iso - ISO 8601 時間。The time.
+ * @param now - 現在。Now.
+ * @returns 中文的相對時間。The relative time in Chinese.
+ */
+export function relativeTime(iso: string, now: Date): string {
+  const seconds = Math.floor((now.getTime() - new Date(iso).getTime()) / 1000)
+  if (Number.isNaN(seconds)) return iso
+  if (seconds < 60) return '剛剛'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分鐘前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小時前`
+  return `${Math.floor(hours / 24)} 天前`
+}
+
+/**
+ * 時間的「時:分」（瀏覽器的時區，24 小時制）。
+ * Hours and minutes in the browser's time zone.
+ * @param iso - ISO 8601 時間。The time.
+ * @returns 例如 `09:12`。For example `09:12`.
+ */
+export function clockTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * `YYYY-MM-DD` 轉成「11/27」。
+ * Formats a day as month/day.
+ * @param day - `YYYY-MM-DD`。The day.
+ * @returns 月/日（不補零）。Month/day without padding.
+ */
+export function monthDay(day: string): string {
+  const [, month, date] = day.split('-')
+  if (!month || !date) return day
+  return `${Number(month)}/${Number(date)}`
+}
+
+/** 建卡草稿的狀態名稱。Display names of the draft statuses. */
+export const DRAFT_STATUS_LABELS: Record<DraftStatus, string> = {
+  generating: '生成中',
+  ready: '等你確認',
+  failed: '生成失敗',
+  creating: '建立中',
+  form_creating: '填表建卡中',
+}
+
+/** 卡片狀態的一段（狀態分布條與圖例共用）。One segment of the state breakdown. */
+export interface StateSegment extends DashboardCount {
+  key: Exclude<keyof DashboardCardStates, 'other'>
+  label: string
+  /** 補充說明（滑過時顯示）。A longer description. */
+  hint: string
+  /** 色塊的 class（用 token）。The swatch class, a token. */
+  swatch: string
+  /**
+   * 佔總卡片數的比例，0 到 1；總數為 0 時都是 0。有「其他」時五段加起來小於 1。
+   * The share of the card total; the five add up to less than 1 when there are "other" cards.
+   */
+  share: number
+}
+
+/** 狀態的固定順序與名稱；顏色依 dataviz 類別色盤的順序，不可依數量重排。The fixed order. */
+const STATE_ORDER: readonly Omit<StateSegment, 'count' | 'query' | 'share'>[] = [
+  { key: 'new', label: '新卡', hint: '還沒學過', swatch: 'bg-state-new' },
+  { key: 'learn', label: '學習中', hint: '學習中與重新學習中', swatch: 'bg-state-learn' },
+  { key: 'young', label: '年輕', hint: '複習間隔少於 21 天', swatch: 'bg-state-young' },
+  { key: 'mature', label: '成熟', hint: '複習間隔 21 天以上', swatch: 'bg-state-mature' },
+  { key: 'suspended', label: '暫停', hint: '已暫停，不會出現在複習中', swatch: 'bg-state-suspended' },
+]
+
+/**
+ * 卡片狀態的分段，依固定順序；比例以總卡片數計算。
+ * The state segments in their fixed order, with shares of the card total.
+ * @param states - 後端的狀態數量。The state counts.
+ * @param total - 總卡片數。The card total.
+ * @returns 五段。The five segments.
+ */
+export function stateSegments(states: DashboardCardStates, total: number): StateSegment[] {
+  return STATE_ORDER.map((meta) => {
+    const { count, query } = states[meta.key]
+    return { ...meta, count, query, share: total > 0 ? count / total : 0 }
+  })
+}
+
+/** 長條圖的一根。One bar of the review chart. */
+export interface BarGeometry {
+  day: DashboardReviewDay
+  /** 這一欄（含間隔）的左緣。The column's left edge. */
+  columnX: number
+  columnWidth: number
+  x: number
+  width: number
+  /** 長條頂端；數量為 0 時等於基線，高度 0。The bar's top. */
+  y: number
+  height: number
+  isToday: boolean
+}
+
+/** 長條之間的間隔（px）。The gap between bars. */
+export const BAR_GAP = 2
+/** 有數量時最矮的高度，避免 1 次複習看不見。The minimum height of a non-zero bar. */
+export const MIN_BAR_HEIGHT = 2
+
+/**
+ * 算出每一根長條的位置；最後一天是今天。長條從基線往上長，最高的一根頂到 `height`。
+ * Lays out the bars; the last day is today and the tallest bar reaches the top.
+ * @param days - 每天的複習數，舊的在前。Reviews per day, oldest first.
+ * @param width - 繪圖區寬度。The plot width.
+ * @param height - 繪圖區高度（基線在最下面）。The plot height; the baseline is at the bottom.
+ * @returns 每一根的幾何，與刻度用的最大值。The bars and the maximum value.
+ */
+export function barLayout(
+  days: DashboardReviewDay[],
+  width: number,
+  height: number,
+): { bars: BarGeometry[]; max: number } {
+  const max = Math.max(0, ...days.map((day) => day.count))
+  if (days.length === 0 || width <= 0) return { bars: [], max }
+  const columnWidth = width / days.length
+  const barWidth = Math.max(1, columnWidth - BAR_GAP)
+  const bars = days.map((day, index) => {
+    const barHeight = max > 0 && day.count > 0 ? Math.max(MIN_BAR_HEIGHT, (day.count / max) * height) : 0
+    return {
+      day,
+      columnX: index * columnWidth,
+      columnWidth,
+      x: index * columnWidth + (columnWidth - barWidth) / 2,
+      width: barWidth,
+      y: height - barHeight,
+      height: barHeight,
+      isToday: index === days.length - 1,
+    }
+  })
+  return { bars, max }
+}
+
+/**
+ * 只有上方兩角是圓角的長條路徑（底部貼著基線）；圓角不超過寬度的一半，也不超過高度
+ * （只有上方兩角，高度不必減半）。
+ * An SVG path for a bar rounded only at its top; the radius is capped at half the width and the full height.
+ * @param bar - 長條的位置與大小。The bar.
+ * @param radius - 圓角半徑。The corner radius.
+ * @returns SVG path 的 `d`；高度為 0 時是空字串。The path, or '' for a zero-height bar.
+ */
+export function topRoundedBarPath(bar: Pick<BarGeometry, 'x' | 'y' | 'width' | 'height'>, radius = 4): string {
+  if (bar.height <= 0 || bar.width <= 0) return ''
+  const r = Math.min(radius, bar.width / 2, bar.height)
+  const { x, y, width, height } = bar
+  const bottom = y + height
+  return [
+    `M${x},${bottom}`,
+    `V${y + r}`,
+    `Q${x},${y} ${x + r},${y}`,
+    `H${x + width - r}`,
+    `Q${x + width},${y} ${x + width},${y + r}`,
+    `V${bottom}`,
+    'Z',
+  ].join(' ')
+}

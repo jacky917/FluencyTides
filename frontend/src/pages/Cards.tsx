@@ -22,6 +22,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { CardCreatePanel } from '../components/cards/CardCreatePanel'
 import { CardListPanel } from '../components/cards/CardListPanel'
 import { CardViewPanel } from '../components/cards/CardViewPanel'
@@ -34,7 +35,7 @@ import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { CARD_LAYOUT } from '../lib/pageLayouts'
 import { EMPTY_FIELD_SEARCH, restoreFieldSearch, type FieldSearchState } from '../lib/fieldSearch'
-import { restoreCardDepth } from '../lib/cardBrowse'
+import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth } from '../lib/cardBrowse'
 
 /**
  * 卡片頁面。Card page.
@@ -50,12 +51,30 @@ export default function Cards() {
   const [searchDraft, setSearchDraft] = useState(nav.search)
   // 欄位搜尋的類型與條件也記在 localStorage，回到頁面時還在
   const [storedFieldSearch, setFieldSearch] = useLocalStorage<FieldSearchState>('cards_field_search', EMPTY_FIELD_SEARCH)
-  const fieldSearch = restoreFieldSearch(storedFieldSearch)
+  // 從儀表板點進來時，這一次不套記住的篩選，清單才會和儀表板的數字一致；第一次渲染就不套，不會先查一次舊條件
+  // From a dashboard link the stored filters are skipped from the first render, then cleared below
+  const [params, setParams] = useSearchParams()
+  const fromDashboard = isDashboardEntry(params)
+  const fieldSearch = restoreFieldSearch(fromDashboard ? EMPTY_FIELD_SEARCH : storedFieldSearch)
   // 條件列的筆記類型與層數（卡片類型就是欄位搜尋的 handler）
   const [storedNoteType, setNoteType] = useLocalStorage<string | null>('cards_note_type', null)
-  const noteType = typeof storedNoteType === 'string' ? storedNoteType : null
+  const noteType = !fromDashboard && typeof storedNoteType === 'string' ? storedNoteType : null
   const [storedDepth, setDepth] = useLocalStorage<number>('cards_depth', 0)
-  const depth = restoreCardDepth(storedDepth)
+  const depth = fromDashboard ? 0 : restoreCardDepth(storedDepth)
+  useEffect(() => {
+    if (!fromDashboard) return
+    setFieldSearch(EMPTY_FIELD_SEARCH)
+    setNoteType(null)
+    setDepth(0)
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete(DASHBOARD_ENTRY_PARAM)
+        return next
+      },
+      { replace: true },
+    )
+  }, [fromDashboard, setFieldSearch, setNoteType, setDepth, setParams])
   const [fieldsOpen, setFieldsOpen] = useState(false)
   // 疊成一欄（手機）時牌組樹收成一列，點開才展開
   const [deckPickerOpen, setDeckPickerOpen] = useState(false)

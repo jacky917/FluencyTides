@@ -8,7 +8,7 @@ This module provides async Python wrappers for every major AnkiConnect feature, 
 - Card management: search, suspend/unsuspend, ease factors
 - Media management: store, read, delete media files
 - Model queries and edits: model names, fields, templates
-- Miscellaneous: version query, sync, permission request, batch actions
+- Miscellaneous: version query, sync (and the last sync's outcome), permission request, batch actions
 
 本模組提供對 AnkiConnect 所有主要功能的非同步 Python 封裝，包括：
 - 牌組（Deck）管理：建立、刪除、查詢、移動卡片
@@ -16,7 +16,7 @@ This module provides async Python wrappers for every major AnkiConnect feature, 
 - 卡片（Card）管理：搜尋、暫停/取消暫停、簡易度因子
 - 媒體（Media）管理：儲存、讀取、刪除媒體檔案
 - 模型（Model）查詢與修改：取得模型名稱、欄位、模板
-- 雜項操作：版本查詢、同步、權限請求、批次操作
+- 雜項操作：版本查詢、同步（與最後一次同步的結果）、權限請求、批次操作
 
 Refactored from old/Anki/utils/anki_connect.py to use httpx.AsyncClient for
 fully async I/O suited to FastAPI's high concurrency. All connection parameters are managed by
@@ -34,6 +34,7 @@ Dependencies:
 """
 
 import logging
+from dataclasses import dataclass
 
 import httpx
 
@@ -96,6 +97,26 @@ class AnkiActionError(AnkiConnectError):
 
     用來區分呼叫端的錯誤與傳輸失敗（連線被拒、逾時）；後者仍是一般的 ``AnkiConnectError``。
     """
+
+
+@dataclass(frozen=True)
+class SyncRecord:
+    """The outcome of one AnkiWeb sync attempt.
+
+    一次 AnkiWeb 同步的結果。
+
+    Attributes:
+        at: when the attempt finished, as a Unix timestamp in seconds
+            這次同步結束的時間，Unix 時間戳（秒）
+        ok: whether the sync succeeded
+            同步是否成功
+        error: the error message when it failed; ``None`` when it succeeded
+            失敗時的錯誤訊息；成功時為 ``None``
+    """
+
+    at: float
+    ok: bool
+    error: str | None = None
 
 
 class AnkiClient:
@@ -186,6 +207,7 @@ class AnkiClient:
             timeout=self._timeout
         )
         self._last_sync_time = 0.0
+        self._last_sync: SyncRecord | None = None
 
         logger.info("AnkiConnect 非同步客戶端已初始化，目標地址: %s", self._url)
 
@@ -257,12 +279,12 @@ class AnkiClient:
             key=self._api_key,
         )
 
-        # 記錄 API 呼叫日誌（不記錄 key 以避免洩露敏感資訊）
-        logger.debug(
-            "發送 AnkiConnect 請求 -> action: %s, params: %s",
-            action,
-            params if params else "無",
-        )
+        # 記錄 API 呼叫日誌（不記錄 key 以避免洩露敏感資訊）。multi 的每個子動作都帶著 key，只記動作名稱。
+        # Never log the key; multi's sub-actions each carry it, so only their action names are logged.
+        logged_params: object = params if params else "無"
+        if action == "multi":
+            logged_params = [item.get("action") for item in params.get("actions", [])]  # type: ignore[union-attr]
+        logger.debug("發送 AnkiConnect 請求 -> action: %s, params: %s", action, logged_params)
 
         import asyncio
         max_retries = 3
@@ -1478,6 +1500,10 @@ class AnkiClient:
         為了避免重複觸發，實作了 10 秒的 Debounce（防抖）機制：距離上次成功同步不到 10 秒的呼叫不做任何事，
         除非 ``force`` 為 ``True``。同步失敗不會重設防抖計時。
 
+        Every attempt that is not skipped, successful or not, is recorded in ``last_sync``.
+
+        每次沒被略過的同步，不論成功與否，都會記在 ``last_sync``。
+
         Args:
             raise_errors: whether to raise when the sync fails; defaults to ``False`` (errors are suppressed so
                 local operations are not blocked)
@@ -1504,11 +1530,31 @@ class AnkiClient:
         try:
             await self._invoke("sync", _timeout=self.SYNC_TIMEOUT)
             self._last_sync_time = time.time()
+            self._last_sync = SyncRecord(at=self._last_sync_time, ok=True)
             logger.info("✅ Anki 同步完成。")
         except AnkiConnectError as e:
+            self._last_sync = SyncRecord(at=time.time(), ok=False, error=str(e))
             logger.warning("⚠️ Anki 同步失敗，這不影響本地操作，請確認 AnkiWeb 狀態或稍後手動同步: %s", e)
             if raise_errors:
                 raise
+        except Exception as e:
+            # 回應無法解讀之類的意外錯誤：照樣往外拋（和原本相同），但最後一次同步要記成失敗，
+            # 儀表板才不會繼續顯示上一次的成功。
+            # Unexpected errors still propagate as before, but the last sync is recorded as failed.
+            self._last_sync = SyncRecord(at=time.time(), ok=False, error=f"{type(e).__name__}: {e}")
+            raise
+
+    @property
+    def last_sync(self) -> SyncRecord | None:
+        """The outcome of the most recent AnkiWeb sync attempt; ``None`` if none since this client was created.
+
+        最近一次 AnkiWeb 同步的結果；這個客戶端建立後還沒同步過時為 ``None``。
+
+        Calls skipped by the debounce do not count. Kept in memory only, so a backend restart clears it.
+
+        被防抖略過的呼叫不算。只存在記憶體，後端重啟就清掉。
+        """
+        return self._last_sync
 
     async def request_permission(self) -> dict[str, object]:
         """Request permission to use the AnkiConnect API.
@@ -1553,6 +1599,12 @@ class AnkiClient:
 
         在單一請求中執行多個 API 動作。
 
+        Each sub-action is sent with ``version`` 6 and this client's API key, so AnkiConnect answers every one of
+        them as ``{"result": ..., "error": ...}`` and checks the key the same way as for a single request.
+
+        每個子動作都帶上 ``version`` 6 與這個客戶端的 API 金鑰，AnkiConnect 才會把每一個都回成
+        ``{"result": ..., "error": ...}``，並和單一請求一樣檢查金鑰。
+
         Args:
             actions: the API actions; each element is a dict with ``action`` and optional ``params``
                 API 動作串列，每個元素為包含 ``action`` 和可選 ``params`` 的字典
@@ -1562,6 +1614,11 @@ class AnkiClient:
             結果串列，每個元素對應一個動作的回傳值
 
         Raises:
+            AnkiActionError: if any sub-action reports an error, a reply is not ``{"result", "error"}``, or the
+                number of replies differs from the number of actions; the message names the sub-action's position,
+                action, and parameters
+                若任何一個子動作回報錯誤、某個回覆不是 ``{"result", "error"}``，或回覆數量和動作數量不同；
+                訊息會寫出子動作的位置、動作名稱與參數
             AnkiConnectError: if the API request fails
                 若 API 請求失敗
 
@@ -1571,8 +1628,49 @@ class AnkiClient:
             ...     {'action': 'version'},
             ... ])
         """
-        result = await self._invoke("multi", actions=actions)
-        return list(result)  # type: ignore[arg-type]
+        envelopes = [
+            AnkiActionRequest(
+                action=str(item["action"]),
+                params=item.get("params") or None,  # type: ignore[arg-type]
+                key=self._api_key,
+            ).model_dump(exclude_none=True)
+            for item in actions
+        ]
+        raw = await self._invoke("multi", actions=envelopes)
+        if not isinstance(raw, list) or len(raw) != len(actions):
+            got = f"{len(raw)} 個" if isinstance(raw, list) else type(raw).__name__
+            raise self._multi_error(f"multi 回傳的結果數量不符（送出 {len(actions)} 個，收到 {got}）")
+        results: list[object] = []
+        for index, (item, reply) in enumerate(zip(actions, raw)):
+            label = f"multi[{index}] {item['action']} params={item.get('params')!r:.200}"
+            if not isinstance(reply, dict) or "result" not in reply:
+                raise self._multi_error(f"{label} 回傳格式不對：{reply!r:.200}（AnkiConnect 是否支援 v6 子動作？）")
+            if reply.get("error") is not None:
+                raise self._multi_error(f"{label}: {reply['error']}")
+            results.append(reply["result"])
+        return results
+
+    @staticmethod
+    def _multi_error(message: str) -> AnkiActionError:
+        """Log a failed sub-action of ``multi`` and return the error to raise.
+
+        記錄 ``multi`` 失敗的子動作，並回傳要拋出的錯誤。
+
+        A single request's errors are logged in ``_invoke``; a sub-action's error only surfaces here, so it is
+        logged here at the same level.
+
+        單一請求的錯誤在 ``_invoke`` 記錄；子動作的錯誤只會在這裡出現，所以在這裡以相同的等級記錄。
+
+        Args:
+            message: the error message
+                錯誤訊息
+
+        Returns:
+            the error
+            錯誤
+        """
+        logger.error("AnkiConnect API 錯誤: %s", message)
+        return AnkiActionError(message)
 
     async def gui_browse(self, query: str) -> list[int]:
         """Open search results in Anki's card browser.
