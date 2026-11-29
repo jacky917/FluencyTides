@@ -35,6 +35,7 @@ Dependencies:
 
 import logging
 from dataclasses import dataclass
+from typing import Literal
 
 import httpx
 
@@ -72,19 +73,42 @@ class AnkiConnectError(AnkiServiceError):
         初始化 AnkiConnectError。
 
         Messages about sync status or ``ChangesRequired`` are replaced with a friendly hint to check the sync state
-        in desktop Anki.
+        in desktop Anki. Before the message is replaced, ``sync_issue`` records whether the error needs someone to
+        sync by hand in Anki.
 
         與同步狀態或 ``ChangesRequired`` 相關的訊息，會被換成請使用者到電腦版 Anki 檢查同步狀態的友善提示。
+        換掉訊息之前，先在 ``sync_issue`` 記下這個錯誤是否需要有人到 Anki 手動同步。
 
         Args:
             message: the error message returned by the AnkiConnect API
                 AnkiConnect API 回傳的錯誤訊息
         """
-        # 將常見的生硬錯誤訊息轉化為友善提示
+        # AnkiConnect 的 sync 在需要全量同步或衝突時丟出「Sync status X not one of …」；沒登入 AnkiWeb 時是
+        # 「sync: auth not configured」。兩種都要有人到 Anki 處理。
+        # AnkiConnect raises "Sync status X not one of ..." when a full sync or a conflict needs a decision, and
+        # "sync: auth not configured" when AnkiWeb is not logged in; both need someone at Anki.
+        self.sync_issue: Literal["full_sync", "not_logged_in"] | None = None
         if "Sync status" in message or "ChangesRequired" in message:
+            self.sync_issue = "full_sync"
+            # 將常見的生硬錯誤訊息轉化為友善提示
             message = "Anki 正在進行背景同步或發生衝突，請打開電腦版 Anki 檢查同步狀態（可能需要手動點擊「上傳到 AnkiWeb」解決衝突）。"
-            
+        elif "auth not configured" in message:
+            self.sync_issue = "not_logged_in"
+            message = "Anki 沒有登入 AnkiWeb，請打開電腦版 Anki 登入後再同步。"
+
         super().__init__(message)
+
+
+class AnkiConnectTimeoutError(AnkiConnectError):
+    """AnkiConnect did not answer within the timeout.
+
+    AnkiConnect 在逾時之前沒有回應。
+
+    Usually Anki is busy or stuck on a dialog (for example the confirmation of a full sync), so requests wait
+    without an answer. Distinguished from a refused connection, which means Anki is not running at all.
+
+    通常是 Anki 忙碌中或卡在對話框（例如全量同步的確認），請求一直等不到回應。和連線被拒（Anki 根本沒在跑）分開。
+    """
 
 
 class AnkiActionError(AnkiConnectError):
@@ -97,6 +121,9 @@ class AnkiActionError(AnkiConnectError):
 
     用來區分呼叫端的錯誤與傳輸失敗（連線被拒、逾時）；後者仍是一般的 ``AnkiConnectError``。
     """
+
+
+SyncKind = Literal["ok", "full_sync", "not_logged_in", "unreachable", "timeout", "failed"]
 
 
 @dataclass(frozen=True)
@@ -112,11 +139,40 @@ class SyncRecord:
             同步是否成功
         error: the error message when it failed; ``None`` when it succeeded
             失敗時的錯誤訊息；成功時為 ``None``
+        kind: why it failed: ``full_sync`` and ``not_logged_in`` need someone at Anki, ``unreachable`` and
+            ``timeout`` mean AnkiConnect did not answer, ``failed`` is anything else; ``ok`` when it succeeded
+            失敗的原因：``full_sync``、``not_logged_in`` 要有人到 Anki 處理，``unreachable``、``timeout`` 是
+            AnkiConnect 沒有回應，``failed`` 是其他原因；成功時為 ``ok``
     """
 
     at: float
     ok: bool
     error: str | None = None
+    kind: SyncKind = "ok"
+
+
+def sync_failure_kind(exc: BaseException) -> SyncKind:
+    """Classify why a sync failed.
+
+    判斷同步失敗的原因。
+
+    Args:
+        exc: the exception the sync raised
+            同步拋出的例外
+
+    Returns:
+        the failure kind; never ``ok``
+        失敗的種類；不會是 ``ok``
+    """
+    if isinstance(exc, AnkiConnectError) and exc.sync_issue is not None:
+        return exc.sync_issue
+    if isinstance(exc, AnkiConnectTimeoutError):
+        return "timeout"
+    if isinstance(exc, AnkiActionError):
+        return "failed"
+    if isinstance(exc, AnkiConnectError):
+        return "unreachable"
+    return "failed"
 
 
 class AnkiClient:
@@ -313,7 +369,7 @@ class AnkiClient:
                 # 超時通常不需要立即重試
                 effective_timeout = _timeout if _timeout is not None else self._timeout
                 logger.error("AnkiConnect 請求超時: action=%s", action)
-                raise AnkiConnectError(
+                raise AnkiConnectTimeoutError(
                     f"AnkiConnect 請求超時（{effective_timeout}秒），action: {action}"
                 )
             except httpx.HTTPStatusError as e:
@@ -1533,7 +1589,7 @@ class AnkiClient:
             self._last_sync = SyncRecord(at=self._last_sync_time, ok=True)
             logger.info("✅ Anki 同步完成。")
         except AnkiConnectError as e:
-            self._last_sync = SyncRecord(at=time.time(), ok=False, error=str(e))
+            self._last_sync = SyncRecord(at=time.time(), ok=False, error=str(e), kind=sync_failure_kind(e))
             logger.warning("⚠️ Anki 同步失敗，這不影響本地操作，請確認 AnkiWeb 狀態或稍後手動同步: %s", e)
             if raise_errors:
                 raise
@@ -1541,7 +1597,7 @@ class AnkiClient:
             # 回應無法解讀之類的意外錯誤：照樣往外拋（和原本相同），但最後一次同步要記成失敗，
             # 儀表板才不會繼續顯示上一次的成功。
             # Unexpected errors still propagate as before, but the last sync is recorded as failed.
-            self._last_sync = SyncRecord(at=time.time(), ok=False, error=f"{type(e).__name__}: {e}")
+            self._last_sync = SyncRecord(at=time.time(), ok=False, error=f"{type(e).__name__}: {e}", kind="failed")
             raise
 
     @property

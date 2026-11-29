@@ -777,11 +777,30 @@ export interface DashboardReviews {
   streak: number;
 }
 
-/** 全域用途鍵某個能力目前生效的模型。The model in effect for one capability of a global. */
-export interface DashboardModel {
-  route_key: string;
-  capability: string;
-  label: string;
+/**
+ * 最後一次 AnkiWeb 同步。`kind`：成功 `ok`；要人工處理 `full_sync`（需要全量同步或衝突）、`not_logged_in`；
+ * Anki 連不上 `unreachable`、沒有回應 `timeout`；其他 `failed`。
+ * The last AnkiWeb sync and why it failed.
+ */
+export interface DashboardSyncStatus {
+  at: string;
+  ok: boolean;
+  kind: 'ok' | 'full_sync' | 'not_logged_in' | 'unreachable' | 'timeout' | 'failed';
+  error: string | null;
+}
+
+/**
+ * 某一種模型呼叫（文字 LLM 或語音評分）能不能用，依後端啟動以來真實呼叫的結果（不另外發測試請求）。
+ * Whether one kind of model call works, from real calls since the backend started.
+ */
+export interface DashboardCallStatus {
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  /** 最近一次失敗的錯誤訊息第一行。The latest failure's first error line. */
+  last_error: string | null;
+  /** 最近一次呼叫是否失敗（失敗晚於成功）。Whether the latest call failed. */
+  failing: boolean;
+  /** 全域設定目前不能用的原因（套件沒裝、`.env` 設定錯誤）。Why the global setting cannot be used. */
   problem: string | null;
 }
 
@@ -789,21 +808,17 @@ export interface DashboardModel {
 export interface DashboardSystem {
   /** 本機執行時為 `unknown`。`unknown` for local runs. */
   git_sha: string;
+  /** `kind`：連不上 `unreachable`、沒有回應 `timeout`、回應內容不對 `error`。Why it could not be reached. */
   anki:
-    | { reachable: true; version: number; latency_ms: number; error: null }
-    | { reachable: false; version: null; latency_ms: null; error: string };
+    | { reachable: true; kind: 'ok'; version: number; latency_ms: number; error: null }
+    | { reachable: false; kind: 'unreachable' | 'timeout' | 'error'; version: null; latency_ms: null; error: string };
   /** 後端啟動後還沒同步過時為 null。null if no sync since the backend started. */
-  last_sync: { at: string; ok: boolean; error: string | null } | null;
+  last_sync: DashboardSyncStatus | null;
   database: { reachable: boolean; error: string | null };
-  /** 列不出來時為空，原因在 `models_error`。Empty when they could not be listed. */
-  models: DashboardModel[];
-  /**
-   * 是否讀到存的設定；false 而 `models` 不是空的時，顯示的是 `.env` 預設。
-   * Whether the stored settings were read; false with models means the `.env` defaults.
-   */
-  models_db_ok: boolean;
-  /** 模型列不出來的原因；列得出來時為 null。Why the models could not be listed. */
-  models_error: string | null;
+  text_llm: DashboardCallStatus;
+  speech_eval: DashboardCallStatus;
+  /** 讀不到模型設定（無法檢查 `problem`）的原因；正常為 null。Why the model settings could not be read. */
+  llm_settings_error: string | null;
 }
 
 /** 等著使用者處理的事。Things waiting for the user. */

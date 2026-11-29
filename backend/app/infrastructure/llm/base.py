@@ -39,6 +39,7 @@ from typing import ClassVar, Final, TypeAlias, TypeVar
 
 from app.core.config import settings
 from app.core.exceptions import LLMServiceError
+from app.infrastructure.call_record import record_subclass_method, text_llm_calls
 from app.infrastructure.llm.endpoints import Endpoint
 from app.infrastructure.llm.labels import build_model_label, normalize_provider
 from app.schemas.llm.base import LLMGenerateResult
@@ -103,6 +104,22 @@ class BaseLLMClient(abc.ABC):
     # 本類可接受的端點類型（見 endpoints.ALL_TYPES）；建構時檢查，避免例如
     # Gemini 客戶端拿到中轉站端點、用錯金鑰打錯服務
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset()
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Record every call of the subclass's ``generate_structured_data`` for the dashboard.
+
+        把子類別 ``generate_structured_data`` 的每次呼叫記下來，給儀表板看能不能用。
+
+        See ``app.infrastructure.call_record``; return values and exceptions are unchanged.
+
+        見 ``app.infrastructure.call_record``；回傳值與例外不變。
+
+        Args:
+            **kwargs: passed on to ``object.__init_subclass__``
+                原樣交給 ``object.__init_subclass__``
+        """
+        super().__init_subclass__(**kwargs)
+        record_subclass_method(cls, "generate_structured_data", text_llm_calls)
 
     def __init__(
         self,

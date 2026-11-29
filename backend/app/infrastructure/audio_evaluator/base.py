@@ -24,6 +24,7 @@ Design decisions:
 
 import abc
 
+from app.infrastructure.call_record import record_subclass_method, speech_eval_calls
 from app.schemas.llm.speaking import AudioEvaluationResult
 
 
@@ -74,6 +75,22 @@ class BaseAudioEvaluator(abc.ABC):
     所有供應商實作（OpenAI 相容層、Google 原生 SDK 等）
     都必須繼承此類別並實作 ``evaluate_audio`` 方法。
     """
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Record every call of the subclass's ``evaluate_audio`` for the dashboard.
+
+        把子類別 ``evaluate_audio`` 的每次呼叫記下來，給儀表板看能不能用。
+
+        See ``app.infrastructure.call_record``; return values and exceptions are unchanged.
+
+        見 ``app.infrastructure.call_record``；回傳值與例外不變。
+
+        Args:
+            **kwargs: passed on to ``object.__init_subclass__``
+                原樣交給 ``object.__init_subclass__``
+        """
+        super().__init_subclass__(**kwargs)
+        record_subclass_method(cls, "evaluate_audio", speech_eval_calls)
 
     @abc.abstractmethod
     async def evaluate_audio(

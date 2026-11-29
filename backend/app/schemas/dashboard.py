@@ -14,6 +14,7 @@ from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
+from app.infrastructure.anki.client import SyncKind
 from app.services.create_session import DraftStatus
 
 T = TypeVar("T")
@@ -274,6 +275,9 @@ class ReviewTrend(BaseModel):
     streak: int
 
 
+AnkiProbeKind = Literal["ok", "unreachable", "timeout", "error"]
+
+
 class AnkiStatus(BaseModel):
     """Whether AnkiConnect answers.
 
@@ -282,6 +286,10 @@ class AnkiStatus(BaseModel):
     Attributes:
         reachable: whether the ``version`` action succeeded
             ``version`` 動作是否成功
+        kind: ``ok``; ``unreachable`` (no connection, Anki is not running); ``timeout`` (no answer, Anki is
+            busy or stuck on a dialog); ``error`` (it answered with something unexpected)
+            ``ok``；``unreachable``（連不上，Anki 沒在跑）；``timeout``（沒有回應，Anki 忙碌中或卡在對話框）；
+            ``error``（有回應但內容不對）
         version: the AnkiConnect API version
             AnkiConnect API 版本
         latency_ms: the round trip of that call in milliseconds
@@ -291,6 +299,7 @@ class AnkiStatus(BaseModel):
     """
 
     reachable: bool
+    kind: AnkiProbeKind = "ok"
     version: int | None = None
     latency_ms: int | None = None
     error: str | None = None
@@ -306,12 +315,17 @@ class SyncStatus(BaseModel):
             結束時間，ISO 8601，``APP_TIMEZONE`` 時區
         ok: whether it succeeded
             是否成功
+        kind: why it failed (``full_sync``, ``not_logged_in``, ``unreachable``, ``timeout``, ``failed``); ``ok``
+            when it succeeded; see ``app.infrastructure.anki.client.SyncRecord``
+            失敗的原因（``full_sync``、``not_logged_in``、``unreachable``、``timeout``、``failed``）；成功時為
+            ``ok``；見 ``app.infrastructure.anki.client.SyncRecord``
         error: the error message when it failed
             失敗時的錯誤訊息
     """
 
     at: str
     ok: bool
+    kind: SyncKind = "ok"
     error: str | None = None
 
 
@@ -331,25 +345,34 @@ class DatabaseStatus(BaseModel):
     error: str | None = None
 
 
-class ModelStatus(BaseModel):
-    """The model in effect for one capability of a global route key.
+class CallStatus(BaseModel):
+    """Whether one kind of model call (text LLM or speech evaluation) works, from real calls.
 
-    全域用途鍵某個能力目前生效的模型。
+    某一種模型呼叫（文字 LLM 或語音評分）能不能用，依真實呼叫的結果。
+
+    No test request is sent; the times come from the in-memory records of real calls since the backend
+    started (``app.infrastructure.call_record``).
+
+    不另外發測試請求；時間來自後端啟動以來真實呼叫的記憶體紀錄（``app.infrastructure.call_record``）。
 
     Attributes:
-        route_key: ``*`` (text) or ``*voice`` (voice)
-            ``*``（文字）或 ``*voice``（語音）
-        capability: the capability, for example ``llm`` or ``audio_eval``
-            能力，例如 ``llm``、``audio_eval``
-        label: the display label of the setting in effect
-            生效設定的顯示標籤
-        problem: why that setting cannot be used right now; ``None`` when no problem was detected
-            這個設定目前不能用的原因；沒偵測到問題時為 ``None``
+        last_success_at: the latest successful call, ISO 8601 in ``APP_TIMEZONE``; ``None`` if none yet
+            最近一次成功的時間，ISO 8601，``APP_TIMEZONE`` 時區；還沒有時為 ``None``
+        last_failure_at: the latest failed call; ``None`` if none yet
+            最近一次失敗的時間；還沒有時為 ``None``
+        last_error: the first line of the latest failure's error
+            最近一次失敗的錯誤訊息第一行
+        failing: whether the latest call failed (a failure later than the latest success)
+            最近一次呼叫是否失敗（失敗晚於最近一次成功）
+        problem: why the global setting cannot be used right now (a package missing, ``.env`` misconfigured);
+            ``None`` when no problem was detected
+            全域設定目前不能用的原因（套件沒裝、``.env`` 設定錯誤）；沒偵測到問題時為 ``None``
     """
 
-    route_key: str
-    capability: str
-    label: str
+    last_success_at: str | None = None
+    last_failure_at: str | None = None
+    last_error: str | None = None
+    failing: bool = False
     problem: str | None = None
 
 
@@ -367,22 +390,22 @@ class SystemStatus(BaseModel):
             最近一次 AnkiWeb 同步；後端啟動後還沒同步過時為 ``None``
         database: whether the corpus database answers
             語料資料庫有沒有回應
-        models: the models in effect for the text and voice globals; empty when they could not be listed
-            文字與語音全域目前生效的模型；列不出來時為空
-        models_db_ok: whether the stored route settings were read; when ``False`` and ``models`` is not empty,
-            the models shown are the ``.env`` defaults
-            是否讀到存的路由設定；``False`` 而 ``models`` 不是空的時，顯示的是 ``.env`` 預設
-        models_error: why the models could not be listed; ``None`` whenever ``models`` was listed
-            模型列不出來的原因；列得出來時為 ``None``
+        text_llm: whether the text LLMs work
+            文字 LLM 能不能用
+        speech_eval: whether speech evaluation works
+            語音評分能不能用
+        llm_settings_error: why the model settings could not be read for the ``problem`` checks; ``None``
+            normally
+            讀不到模型設定（無法做 ``problem`` 檢查）的原因；正常為 ``None``
     """
 
     git_sha: str
     anki: AnkiStatus
     last_sync: SyncStatus | None
     database: DatabaseStatus
-    models: list[ModelStatus]
-    models_db_ok: bool
-    models_error: str | None = None
+    text_llm: CallStatus
+    speech_eval: CallStatus
+    llm_settings_error: str | None = None
 
 
 class PendingDraft(BaseModel):
@@ -457,9 +480,11 @@ class DashboardResponse(BaseModel):
         回傳這份回應是否沒有任何失敗、可以快取。
 
         Every section that can fail is listed here, next to the fields themselves, so a new section is not
-        forgotten. The draft does not count: it is read again for every request.
+        forgotten. The in-memory parts (the draft, the last sync, the model call records) do not count: they are
+        read again for every request.
 
-        所有可能失敗的部分都列在這裡、緊鄰欄位定義，新增區塊時比較不會漏掉。草稿不算：每次請求都會重新讀。
+        所有可能失敗的部分都列在這裡、緊鄰欄位定義，新增區塊時比較不會漏掉。記憶體裡的部分（草稿、最後一次
+        同步、模型呼叫紀錄）不算：每次請求都會重新讀。
 
         Returns:
             ``True`` if every Anki section, the leech count, AnkiConnect, the database, and the model settings
@@ -473,5 +498,5 @@ class DashboardResponse(BaseModel):
             and self.pending.leeches.ok
             and self.system.anki.reachable
             and self.system.database.reachable
-            and self.system.models_error is None
+            and self.system.llm_settings_error is None
         )
