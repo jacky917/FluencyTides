@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { POPOVER_MARGIN, popoverOffset } from './popover'
+import { POPOVER_MARGIN, popoverOffset, popoverPlacement } from './popover'
 
 describe('popoverOffset', () => {
   it('aligns with the button when the bubble fits', () => {
@@ -17,5 +17,24 @@ describe('popoverOffset', () => {
 
   it('does not shift right when the button itself is close to the left edge', () => {
     expect(popoverOffset(8, 100, 375)).toBe(0)
+  })
+})
+
+describe('popoverPlacement', () => {
+  it('opens below when there is room', () => {
+    expect(popoverPlacement(100, 120, 200, 800)).toBe('below')
+  })
+
+  it('opens above near the bottom of the screen when it fits there', () => {
+    expect(popoverPlacement(700, 720, 200, 800)).toBe('above')
+  })
+
+  it('stays below when it fits neither way', () => {
+    expect(popoverPlacement(100, 120, 900, 800)).toBe('below')
+  })
+
+  it('counts the margin at both edges', () => {
+    expect(popoverPlacement(500, 520, 270, 800)).toBe('above') // 520 + 270 > 800 - 16
+    expect(popoverPlacement(500, 520, 264, 800)).toBe('below') // 520 + 264 = 784 = 800 - 16
   })
 })

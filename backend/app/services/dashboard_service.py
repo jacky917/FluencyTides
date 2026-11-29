@@ -859,10 +859,22 @@ def with_live_state(
     )
 
 
+# One manual sync at a time: the refresh button is disabled only in its own page, so two tabs or devices could
+# otherwise start overlapping forced syncs, and the later one could fail and overwrite the real result.
+# 同一時間只有一次手動同步：重新整理按鈕只在自己那一頁停用，不擋的話兩個分頁或裝置會同時強制同步，
+# 後到的那次可能失敗，蓋掉真正的結果。
+_manual_sync_lock = asyncio.Lock()
+
+
 async def sync_now(anki: AnkiClient) -> SyncStatus | None:
     """Sync with AnkiWeb right away, ignoring the debounce; never raises.
 
     馬上和 AnkiWeb 同步，不受防抖限制；不會拋出例外。
+
+    When a manual sync is already running, this waits for it and returns its outcome instead of starting
+    another one.
+
+    已經有一次手動同步在跑時，等它結束並回傳它的結果，不另外再同步一次。
 
     For the dashboard's refresh button (plan D1). Waits about ``AnkiClient.SYNC_TIMEOUT`` at most (a dropped
     connection is retried); the outcome is recorded on the client either way, so the dashboard shows it.
@@ -879,10 +891,16 @@ async def sync_now(anki: AnkiClient) -> SyncStatus | None:
         finished later); ``None`` only if nothing was recorded
         最近一次記下的同步，通常就是這一次（同一時間別處觸發的同步可能比較晚結束）；什麼都沒記下時為 ``None``
     """
-    try:
-        await anki.sync(raise_errors=False, force=True)
-    except Exception:  # noqa: BLE001 - recorded on the client; the button must get an answer 客戶端已記錄，按鈕要拿到結果
-        logger.exception("儀表板：手動同步時發生未預期的錯誤")
+    if _manual_sync_lock.locked():
+        async with _manual_sync_lock:
+            # 只是等前一次結束，不再同步。Only waits for the running sync to finish.
+            logger.info("儀表板：已經有一次手動同步在跑，等它結束並沿用結果")
+        return sync_status(anki.last_sync)
+    async with _manual_sync_lock:
+        try:
+            await anki.sync(raise_errors=False, force=True)
+        except Exception:  # noqa: BLE001 - recorded on the client; the button must get an answer 客戶端已記錄，按鈕要拿到結果
+            logger.exception("儀表板：手動同步時發生未預期的錯誤")
     return sync_status(anki.last_sync)
 
 

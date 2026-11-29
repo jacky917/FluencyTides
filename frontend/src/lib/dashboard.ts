@@ -150,7 +150,11 @@ export function headerStatus(
   data: DashboardResponse | undefined,
   state: { lastFailed: boolean; syncRequestError?: string | null },
 ): HeaderStatus {
-  if (state.lastFailed) return { tone: 'error', text: '後端連不上', issues: [{ text: '後端連不上或回應錯誤' }] }
+  if (state.lastFailed) {
+    // 已經有資料時畫面上留著舊資料，要說清楚是什麼時候的。Old data stays on screen; say how old.
+    const detail = data ? `顯示的是 ${clockTime(data.generated_at)} 的資料` : undefined
+    return { tone: 'error', text: '後端連不上', issues: [{ text: '後端連不上或回應錯誤', detail }] }
+  }
   if (!data) return { tone: 'loading', text: null, issues: [] }
 
   const { system, pending } = data

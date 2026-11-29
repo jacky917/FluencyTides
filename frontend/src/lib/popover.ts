@@ -27,3 +27,28 @@ export function popoverOffset(
   const minShift = margin - anchorLeft
   return Math.max(shift, Math.min(0, minShift))
 }
+
+/** 說明框在按鈕的上方或下方。Whether the bubble opens below or above the button. */
+export type PopoverPlacement = 'below' | 'above'
+
+/**
+ * 說明框要開在按鈕下方還是上方：預設下方；下方放不下而上方放得下時改到上方，兩邊都放不下時維持下方。
+ * Below by default; above when it does not fit below but fits above; below when neither fits.
+ * @param anchorTop - 按鈕上緣在視窗中的位置。The button's top in the viewport.
+ * @param anchorBottom - 按鈕下緣在視窗中的位置。The button's bottom in the viewport.
+ * @param bubbleHeight - 說明框的高度（含間距）。The bubble's height, gap included.
+ * @param viewportHeight - 視窗高度。The viewport height.
+ * @param margin - 離邊緣至少留的空間。The minimum gap to the edges.
+ * @returns 上方或下方。Above or below.
+ */
+export function popoverPlacement(
+  anchorTop: number,
+  anchorBottom: number,
+  bubbleHeight: number,
+  viewportHeight: number,
+  margin = POPOVER_MARGIN,
+): PopoverPlacement {
+  const fitsBelow = anchorBottom + bubbleHeight <= viewportHeight - margin
+  const fitsAbove = anchorTop - bubbleHeight >= margin
+  return !fitsBelow && fitsAbove ? 'above' : 'below'
+}

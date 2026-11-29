@@ -1188,3 +1188,28 @@ def test_failure_records_what_was_called():
 
     assert text_llm_calls.last_failure.source == "(fake) tiny"
     assert dashboard_service.call_status(text_llm_calls, None).last_failure_source == "(fake) tiny"
+
+
+def test_concurrent_manual_syncs_run_once_and_share_the_result():
+    """兩個分頁同時按重新整理：只同步一次，後到的拿到同一個結果。Two tabs at once: one sync, one result."""
+
+    class SlowSync(FakeAnki):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sync_calls = 0
+
+        async def sync(self, raise_errors: bool = False, force: bool = False) -> None:
+            self.sync_calls += 1
+            await asyncio.sleep(0.05)
+            self.last_sync = SyncRecord(at=float(self.sync_calls), ok=True, kind="ok")
+
+    anki = SlowSync()
+
+    async def run():
+        return await asyncio.gather(dashboard_service.sync_now(anki), dashboard_service.sync_now(anki))
+
+    first, second = asyncio.run(run())
+
+    assert anki.sync_calls == 1
+    assert first == second
+    assert first.kind == "ok"

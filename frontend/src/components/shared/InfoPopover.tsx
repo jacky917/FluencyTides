@@ -1,7 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleAlert } from 'lucide-react'
 import { TINT_EXPANDED } from '../../lib/interactionStyles'
-import { popoverOffset } from '../../lib/popover'
+import { popoverOffset, popoverPlacement, type PopoverPlacement } from '../../lib/popover'
 import { cn } from '../../lib/utils'
 
 /** 驚嘆號的顏色：跟著它說明的狀態。The icon colour, following the state it explains. */
@@ -15,9 +15,11 @@ const TONE_CLASSES: Record<InfoPopoverTone, string> = {
 
 /**
  * 「!」按鈕加上浮出的說明框：把太長的說明（錯誤訊息、處理建議）收起來，點了才在按鈕下方浮出，
- * 不改變這一行的高度；再點一次、點旁邊或按 Esc 就關掉。說明框不會超出視窗。
+ * 不改變這一行的高度；再點一次、點旁邊或按 Esc 就關掉。說明框不會超出視窗左右；下方放不下時改到上方；
+ * 開著時視窗大小改變（例如手機轉向）會重新定位。
  * A "!" button with a floating explanation: long text stays hidden until clicked, floats below the button
- * without changing the line's height, and closes on a second click, an outside click, or Escape.
+ * (above when there is no room below) without changing the line's height, stays inside the viewport,
+ * follows window resizes, and closes on a second click, an outside click, or Escape.
  * @param props.label - 按鈕的名稱（給螢幕閱讀器與滑過提示），例如「AnkiWeb 同步的說明」。The button's name.
  * @param props.tone - 驚嘆號的顏色。The icon colour.
  * @param props.children - 說明內容。The explanation.
@@ -37,6 +39,7 @@ export function InfoPopover({
 }) {
   const [open, setOpen] = useState(false)
   const [offset, setOffset] = useState(0)
+  const [placement, setPlacement] = useState<PopoverPlacement>('below')
   const wrapperRef = useRef<HTMLSpanElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const bubbleRef = useRef<HTMLSpanElement>(null)
@@ -46,11 +49,19 @@ export function InfoPopover({
   // （clientWidth），不用 innerWidth：手機上內容一超出，瀏覽器縮小畫面，innerWidth 會跟著變大。
   // Measured before paint against the layout width (clientWidth): on phones innerWidth grows when the
   // content overflows and the browser zooms out.
-  useLayoutEffect(() => {
-    if (!open || !buttonRef.current || !bubbleRef.current) return
+  const reposition = useCallback(() => {
+    if (!buttonRef.current || !bubbleRef.current) return
     const anchor = buttonRef.current.getBoundingClientRect()
-    setOffset(popoverOffset(anchor.left, bubbleRef.current.offsetWidth, document.documentElement.clientWidth))
-  }, [open])
+    const viewport = document.documentElement
+    // 6px 是說明框和按鈕之間的間距（mt-1.5／mb-1.5）。The 6px gap between the button and the bubble.
+    const height = bubbleRef.current.offsetHeight + 6
+    setOffset(popoverOffset(anchor.left, bubbleRef.current.offsetWidth, viewport.clientWidth))
+    setPlacement(popoverPlacement(anchor.top, anchor.bottom, height, viewport.clientHeight))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (open) reposition()
+  }, [open, reposition])
 
   useEffect(() => {
     if (!open) return
@@ -64,11 +75,13 @@ export function InfoPopover({
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', reposition)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', reposition)
     }
-  }, [open])
+  }, [open, reposition])
 
   return (
     <span ref={wrapperRef} className={cn('relative inline-flex shrink-0 align-middle', className)}>
@@ -97,7 +110,8 @@ export function InfoPopover({
           aria-label={label}
           style={{ left: offset }}
           className={cn(
-            'absolute top-full z-30 mt-1.5 w-max max-w-[min(20rem,calc(100vw-2rem))]',
+            'absolute z-30 w-max max-w-[min(20rem,calc(100vw-2rem))]',
+            placement === 'below' ? 'top-full mt-1.5' : 'bottom-full mb-1.5',
             'whitespace-normal break-words rounded-md border bg-popover px-3 py-2 text-left text-xs font-normal',
             'leading-relaxed text-popover-foreground shadow-md',
           )}

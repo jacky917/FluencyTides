@@ -202,6 +202,11 @@ describe('header status', () => {
   it('is grey while loading and red when the latest fetch failed', () => {
     expect(headerStatus(undefined, fine)).toEqual({ tone: 'loading', text: null, issues: [] })
     expect(headerStatus(healthy(), { lastFailed: true })).toMatchObject({ tone: 'error', text: '後端連不上' })
+    // 畫面上留著舊資料時說清楚是什麼時候的。Says how old the data on screen is.
+    expect(headerStatus(healthy(), { lastFailed: true }).issues[0].detail).toBe(
+      `顯示的是 ${clockTime(healthy().generated_at)} 的資料`,
+    )
+    expect(headerStatus(undefined, { lastFailed: true }).issues[0].detail).toBeUndefined()
   })
 
   it('is red only when the AnkiConnect check fails right now', () => {

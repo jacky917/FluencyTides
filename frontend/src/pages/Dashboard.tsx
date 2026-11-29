@@ -35,9 +35,11 @@ const TONE_STYLES: Record<HeaderTone, { light: string; text: string; label: stri
 
 /**
  * 頁首的狀態燈號與燈號右邊的一行原因（`docs/wip/dashboard_health_FEAT_2026-11-29.md` D4、D5）。
- * 原因不換行，放不下時截斷；滑過時列出所有問題與更新時間（窄螢幕的「更新於」收在這裡）。
+ * 原因不換行，放不下時截斷；滑過時列出所有問題與更新時間（窄螢幕的「更新於」收在這裡）。有問題時旁邊
+ * 多一個「!」，點了列出全部問題：手機上沒有滑過的提示。
  * The header light and the one-line reason next to it; it never wraps, and the tooltip lists every
- * issue plus the update time, which narrow screens do not show separately.
+ * issue plus the update time, which narrow screens do not show separately. With issues, a "!" lists them
+ * all on click, since phones have no hover tooltips.
  * @param props.status - 燈號的判斷結果。The light's status.
  * @param props.updatedAt - 資料的時間（時:分），還沒有資料時為 null。The data's time, or null.
  * @returns 燈號 JSX。Light JSX.
@@ -47,12 +49,24 @@ function StatusLight({ status, updatedAt }: { status: HeaderStatus; updatedAt: s
   const summary = status.issues.length > 0 ? status.issues.map(issueText).join('、') : style.label
   const title = updatedAt ? `${summary}（更新於 ${updatedAt}）` : summary
   return (
-    <span role="status" title={title} className="flex min-w-0 items-center gap-1.5">
-      <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', style.light)} aria-hidden />
-      {status.text ? (
-        <span className={cn('truncate whitespace-nowrap text-xs font-medium', style.text)}>{status.text}</span>
-      ) : null}
-      <span className="sr-only">{summary}</span>
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span role="status" title={title} className="flex min-w-0 items-center gap-1.5">
+        <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', style.light)} aria-hidden />
+        {status.text ? (
+          <span className={cn('truncate whitespace-nowrap text-xs font-medium', style.text)}>{status.text}</span>
+        ) : null}
+        <span className="sr-only">{summary}</span>
+      </span>
+      {status.issues.length > 0 && (
+        <InfoPopover label="所有問題" tone={status.tone === 'error' ? 'error' : 'warn'}>
+          <ul className="space-y-1">
+            {status.issues.map((issue) => (
+              <li key={issue.text}>{issueText(issue)}</li>
+            ))}
+          </ul>
+          {updatedAt && <p className="mt-1.5 text-muted-foreground">更新於 {updatedAt}</p>}
+        </InfoPopover>
+      )}
     </span>
   )
 }
