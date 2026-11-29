@@ -98,6 +98,13 @@ class HandlerInfo(BaseModel):
     json_field_specs: dict[str, "JsonFieldSpecOut"] = Field(
         default_factory=dict, description="能以表單編輯的 JSON 欄位：標題與每一筆的 JSON Schema"
     )
+    action_schemas: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description=(
+            "網頁能呼叫的具名動作（POST /handlers/{name}/notes/{id}/actions/{action}）的參數 JSON Schema，不含 action；"
+            "只給 TG 的動作不列"
+        ),
+    )
     media_fields: dict[str, Literal["audio", "image"]] = Field(
         description=(
             "媒體欄位 → 種類：網頁的欄位彈窗顯示上傳元件，修改時只能填 POST /media 命名格式的檔名、原值或空白。"
@@ -231,7 +238,8 @@ class GenericNoteDetail(NoteDetail):
     handler: str | None = Field(description="負責的 handler；沒有 handler 負責這種筆記類型時為 null")
     permissions: NotePermissions
     json_fields: dict[str, JsonFieldState] = Field(
-        default_factory=dict, description="能以表單編輯的 JSON 欄位（handler 的 JSON_FIELD_SPECS）目前的內容"
+        default_factory=dict,
+        description="JSON 欄位（handler 的 JSON_FIELDS 與 JSON_FIELD_SPECS）目前的內容；能以表單編輯的看 json_field_specs",
     )
     toggles: list[CardToggleState] = Field(
         default_factory=list, description="卡面開關（handler 宣告的；有欄位的開關每個欄位一筆）"

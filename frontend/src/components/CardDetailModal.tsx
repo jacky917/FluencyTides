@@ -5,9 +5,22 @@ import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, failureTitle, isBackendError, retryTransient } from '../lib/apiError'
 import { changedFields, fieldValues, noteEditPolicy } from '../lib/cardFields'
+import { itemFields, itemSummary } from '../lib/jsonItemForm'
 import { mediaFieldState } from '../lib/mediaUpload'
-import type { GenericNoteDetail } from '../types/api'
+import {
+  canRunAction,
+  deletableEntries,
+  findToggle,
+  jsonSectionId,
+  locateItem,
+  speakingSectionId,
+  type NoteFocus,
+} from '../lib/noteActions'
+import type { GenericNoteDetail, HandlerInfo, JsonFieldSpec, JsonFieldState } from '../types/api'
 import { JsonFieldEditor } from './JsonFieldEditor'
+import { CardToggleButton } from './notes/CardToggleButton'
+import { PersonItemMenu } from './notes/PersonItemMenu'
+import { SpeakingLists } from './notes/SpeakingLists'
 import { ConfirmDialog } from './shared/ConfirmDialog'
 import { MediaField } from './shared/MediaField'
 import { Button } from './ui/button'
@@ -28,12 +41,54 @@ interface CardDetailModalProps {
   error?: unknown
   /** 刪除成功後呼叫（例如清掉頁面上的選取）。Called after a successful delete. */
   onDeleted?: () => void
+  /**
+   * 打開時要定位到的地方（卡面連結指的那一欄、那一筆，或在那一欄新增一筆）；省略時從頭顯示。
+   * Where to take the user when the dialog opens.
+   */
+  focus?: NoteFocus | null
 }
 
 /** 寫入的對象；有它才能送出寫入。A write target; writes need one. */
 interface WriteTarget {
   handlerName: string
   noteId: number
+}
+
+/**
+ * 人脈卡一筆的選單（把清單的內容轉成 {@link PersonItemMenu} 要的那一筆）。
+ * Builds the person item menu for one item of a list.
+ * @returns 選單 JSX。Menu JSX.
+ */
+function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, disabledReason }: {
+  handler: HandlerInfo
+  noteId: number
+  field: string
+  spec: JsonFieldSpec
+  state: JsonFieldState
+  index: number
+  onEdit: () => void
+  disabledReason: string | null
+}) {
+  const item = state.items[index]
+  const record = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {}
+  return (
+    <PersonItemMenu
+      handlerName={handler.name}
+      noteId={noteId}
+      target={{
+        field,
+        title: spec.title,
+        index,
+        fingerprint: state.fingerprints[index] ?? '',
+        item,
+        summary: itemSummary(record, itemFields(spec.item_schema)),
+      }}
+      spec={spec}
+      available={(action) => canRunAction(handler, action)}
+      onEdit={onEdit}
+      disabledReason={disabledReason}
+    />
+  )
 }
 
 /** 欄位輸入框的 id；Anki 欄位名可以有空白，id 不行。An element id for a field. */
@@ -69,11 +124,10 @@ function showSyncWarning(warning: string | null) {
  * @param onDeleted - 刪除成功後的回呼。Called after a delete.
  * @returns 彈窗 JSX 或 null。Modal JSX or null.
  */
-export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDeleted }: CardDetailModalProps) {
+export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDeleted, focus = null }: CardDetailModalProps) {
   const queryClient = useQueryClient()
-  // 唯讀欄位與 JSON 欄位的格式看 handler 宣告；只有允許修改時才需要
-  const needsHandlers =
-    isOpen && (note?.permissions.update_fields.allowed === true || note?.permissions.update_json?.allowed === true)
+  // 唯讀欄位、JSON 欄位的格式與具名動作看 handler 宣告；有負責的 handler 時就要
+  const needsHandlers = isOpen && Boolean(note?.handler)
   const {
     data: handlers,
     error: handlersError,
@@ -143,6 +197,38 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
     note && policy?.handlerName ? { handlerName: policy.handlerName, noteId: note.note_id } : null
   const changes = changedFields(original, fields)
   const hasChanges = Object.keys(changes).length > 0
+  // 具名動作完成後整張筆記換成回應：欄位還有未儲存的修改時先不能用，免得修改被蓋掉
+  const actionBlocked = hasChanges ? '先儲存或取消欄位的修改' : null
+  // 口說卡的清單（錄音、參考範本等）另外列出，可以刪、加音檔；原始 JSON 就不再顯示
+  const listedFields = new Set(deletableEntries(handler, note).map((group) => group.field))
+  const hiddenToggle = (key: string) =>
+    target && findToggle(note, 'hidden', key) ? (
+      <CardToggleButton
+        handlerName={target.handlerName}
+        noteId={target.noteId}
+        toggle={findToggle(note, 'hidden', key)!}
+        actions={{ turnOn: '在卡面隱藏', turnOff: '在卡面顯示' }}
+        disabledReason={actionBlocked}
+      />
+    ) : null
+
+  // 定位：讀到筆記後捲到那一欄（文字欄位順便放上游標）；卡面連結指的那一筆已經不在時提醒
+  const focusKey = focus && note ? `${note.note_id}:${focus.field}:${focus.index ?? ''}:${focus.fingerprint ?? ''}` : null
+  useEffect(() => {
+    if (!isOpen || isLoading || !focus || !note || focusKey === null) return
+    const state = note.json_fields?.[focus.field]
+    if (state && (focus.index !== undefined || focus.fingerprint) && locateItem(state, focus.index, focus.fingerprint) === null) {
+      toast.warning('卡面上的這一筆已經變了', { description: '別處可能剛改過，請看目前的清單。' })
+    }
+    const element =
+      document.getElementById(jsonSectionId(focus.field)) ??
+      document.getElementById(speakingSectionId(focus.field)) ??
+      document.getElementById(fieldId(focus.field))
+    element?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) element.focus()
+    // 同一個定位只做一次；欄位內容更新不再捲動
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, isLoading, focusKey])
 
   const refresh = () => REFRESH_KEYS.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }))
   const reportError = (action: string, err: unknown) => {
@@ -243,10 +329,13 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
               )}
               {Object.entries(fields).map(([key, value]) => {
                 if (jsonEditable.includes(key)) return null
+                if (listedFields.has(key)) return null
                 const mediaKind = policy?.mediaFields.get(key)
                 if (mediaKind && policy?.canEdit) {
                   const originalValue = original[key] ?? ''
                   return (
+                    <div key={key} className="space-y-1">
+                    {hiddenToggle(key) && <div className="flex justify-end">{hiddenToggle(key)}</div>}
                     <MediaField
                       key={key}
                       id={fieldId(key)}
@@ -263,6 +352,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                       }
                       onBusyChange={(reason) => onMediaBusy(key, reason)}
                     />
+                    </div>
                   )
                 }
                 const locked = policy?.lockedFields.get(key) ?? (mediaKind ? '媒體' : undefined)
@@ -270,10 +360,13 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                 const isLongText = locked === 'JSON' || key === 'ExampleSentence' || value.length > 50
                 return (
                   <div key={key} className="space-y-1">
-                    <label className="text-sm font-medium leading-none" htmlFor={fieldId(key)}>
-                      {key}
-                      {locked && <span className="ml-2 text-xs text-muted-foreground">{locked}，僅供檢視</span>}
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm font-medium leading-none" htmlFor={fieldId(key)}>
+                        {key}
+                        {locked && <span className="ml-2 text-xs text-muted-foreground">{locked}，僅供檢視</span>}
+                      </label>
+                      {hiddenToggle(key)}
+                    </div>
                     {isLongText ? (
                       <textarea
                         id={fieldId(key)}
@@ -308,8 +401,29 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                     onSaved={refresh}
                     onReload={reloadNote}
                     onDirtyChange={onJsonDirty}
+                    highlightIndex={
+                      focus?.field === name && !focus.add ? locateItem(jsonStates[name], focus.index, focus.fingerprint) : null
+                    }
+                    addOnOpen={focus?.field === name && focus.add === true}
+                    renderItemMenu={
+                      handler && canRunAction(handler, 'remove_item')
+                        ? ({ index, dirty, onEdit }) => (
+                            <ItemMenu
+                              handler={handler}
+                              noteId={target.noteId}
+                              field={name}
+                              spec={jsonSpecs[name]}
+                              state={jsonStates[name]}
+                              index={index}
+                              onEdit={onEdit}
+                              disabledReason={dirty ? '先儲存或放棄這個清單的修改' : actionBlocked}
+                            />
+                          )
+                        : undefined
+                    }
                   />
                 ))}
+              {handler && <SpeakingLists handler={handler} note={note} />}
             </div>
           ) : (
             <div role="alert" className="text-center text-sm">

@@ -362,7 +362,9 @@ class TestGet:
             "update_json": {"allowed": False, "reason": "尚未開放"},
             "delete": {"allowed": True, "reason": None},
         }
-        assert result["json_fields"] == {}
+        # JSON 欄位唯讀地帶出解析好的內容（單字卡沒有可編輯的 JSON 欄位）
+        assert set(result["json_fields"]) <= {"Word_Family_JSON", "Synonyms_JSON", "Collocations_JSON"}
+        assert all(state["items"] == [] for state in result["json_fields"].values())
         assert result["fields"][0] == {"name": "Expression", "value": "anyway"}
 
     def test_closed_permissions_carry_reasons(self):

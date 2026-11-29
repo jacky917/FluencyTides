@@ -96,6 +96,12 @@ export interface HandlerInfo {
   /** 能以表單編輯的 JSON 欄位：標題與每一筆的 JSON Schema。Editable JSON fields. */
   json_field_specs?: Record<string, JsonFieldSpec>;
   /**
+   * 網頁能呼叫的具名動作 → 參數的 JSON Schema（不含 `action`；只給 TG 的動作不列）。網頁從這裡讀選項，
+   * 例如 `delete_entry` 能刪哪些欄位（`properties.field_name.enum`）。
+   * The named actions the web may call and their parameter schemas.
+   */
+  action_schemas?: Record<string, Record<string, unknown>>;
+  /**
    * 媒體欄位 → 種類：欄位彈窗顯示上傳元件，修改時只能填 `POST /media` 命名格式的檔名、原值或空白。
    * 建卡表單不看這裡，看 `create_schema` 的 `x-ui`（只有標準建立會自動標上）。
    * Media fields and their kinds, used by the field modal; the create form reads `x-ui` instead.
@@ -149,6 +155,11 @@ export interface JsonFieldSpec {
 export interface JsonFieldState {
   /** 解析好的清單；欄位壞掉時為空。The items; empty when the field is corrupted. */
   items: unknown[];
+  /**
+   * 每一筆的指紋（和 `items` 一一對應，算法和人脈卡的卡面模板相同）；可能重複，要和序號一起用。
+   * Each item's fingerprint, as the card template computes it.
+   */
+  fingerprints: string[];
   /** 欄位原始字串的雜湊；寫入時送回，用來偵測別處的修改。The version to send back. */
   version: string;
   /** 欄位壞掉時的原因（這時不能編輯）。Why the field is unreadable. */
@@ -165,8 +176,55 @@ export interface GenericNoteDetail extends NoteDetail {
   /** 負責的 handler；沒有 handler 負責這種筆記類型時為 null。The owning handler, or null. */
   handler: string | null;
   permissions: NotePermissions;
-  /** 能以表單編輯的 JSON 欄位目前的內容。The editable JSON fields. */
+  /** JSON 欄位目前的內容；能以表單編輯的看 handler 的 `json_field_specs`。The JSON fields' content. */
   json_fields?: Record<string, JsonFieldState>;
+  /** 卡面開關（有欄位的開關每個欄位一筆）。The card-face switches. */
+  toggles?: CardToggleState[];
+}
+
+/** 一個卡面開關與目前是開是關；以 `set_toggle` 動作切換。A card-face switch. */
+export interface CardToggleState {
+  /** 開關的鍵，例如 `text_unmasked`、`hidden`。The switch key. */
+  name: string;
+  title: string;
+  /** 針對哪個欄位；整張筆記一個開關時為 null。The field, or null. */
+  field: string | null;
+  on: boolean;
+}
+
+/** 具名動作的回應：動作之後的完整筆記與同步提醒。The note after a named action. */
+export interface NoteActionResponse extends GenericNoteDetail {
+  sync_warning: string | null;
+}
+
+/** 口說卡的一個內建頭像（`GET /avatars`）。A built-in speaker avatar. */
+export interface AvatarInfo {
+  /** 加音檔時填進 `avatar`；圖檔用 `GET /avatars/{filename}`。The file name. */
+  filename: string;
+  /** 預設的說話者名稱。The default speaker. */
+  speaker: string;
+}
+
+/** 人脈卡「AI 分析與話題」的分析。The insight into a person. */
+export interface PersonInsight {
+  portrait: string;
+  values: string;
+  communication: string;
+  current_state: string;
+  cautions: string;
+}
+
+/** 一個話題。One topic. */
+export interface TopicSuggestion {
+  title: string;
+  why: string;
+  opener: string;
+}
+
+/** `POST /handlers/person_profile/notes/{id}/topics` 的回應（名字已換回）。The topics result. */
+export interface PersonTopicsResult {
+  insight: PersonInsight;
+  topics: TopicSuggestion[];
 }
 
 /** `POST /handlers/{name}/notes` 的請求。The create request. */

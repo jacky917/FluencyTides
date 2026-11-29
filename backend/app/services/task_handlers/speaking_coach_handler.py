@@ -191,6 +191,9 @@ class SpeakingCoachHandler(BaseHandler):
         graph=GraphCapability(reason="口說卡沒有知識圖譜"),
     )
     ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": AddRecordingParams, "delete_entry": _DeleteEntry}
+    #: The JSON lists: written only through the named actions, and read back parsed for the web.
+    #: JSON 清單：只經具名動作寫入，網頁讀到的是解析好的內容。
+    JSON_FIELDS = ("Recordings", "References", "Prompt_Audios")
     ACTION_MEDIA = {"add_audio": {"audio": "audio", "avatar": "avatar"}}
     #: Recordings are written only by TG's scoring flow; the web must say which entry it is deleting.
     #: 錄音只由 TG 的評分流程寫入；網頁刪除時一定要說明是哪一筆。

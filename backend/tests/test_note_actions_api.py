@@ -574,6 +574,32 @@ class TestTopicsApi:
 
 
 # =============================================================================
+# P2 用到的讀取：動作的參數格式、口說卡的清單
+# =============================================================================
+
+
+class TestWebReads:
+    def test_handlers_list_the_web_action_schemas(self, client):
+        handlers = {h["name"]: h for h in client.get("/api/v1/handlers").json()}
+        coach = handlers["speaking_coach"]["action_schemas"]
+        assert set(coach) == {"add_audio", "delete_entry"}  # add_recording 只給 TG
+        delete = coach["delete_entry"]
+        assert "action" not in delete["properties"]
+        assert delete["properties"]["field_name"]["enum"] == ["Recordings", "References", "Prompt_Audios"]
+        assert set(delete["required"]) == {"field_name", "index", "expected"}
+        trilingual = handlers["speaking_trilingual"]["action_schemas"]["add_audio"]
+        assert "References_JA" in trilingual["properties"]["field_name"]["enum"]
+        assert "set_toggle" in handlers["person_profile"]["action_schemas"]
+        assert handlers["vocabulary_mining"]["action_schemas"] == {}
+
+    def test_speaking_lists_come_back_parsed(self, client):
+        detail = client.get("/api/v1/notes/1").json()
+        assert detail["json_fields"]["Recordings"]["items"] == RECORDINGS
+        assert detail["json_fields"]["References"]["items"] == REFERENCES
+        assert detail["permissions"]["update_json"]["allowed"] is False  # 只能經具名動作寫
+
+
+# =============================================================================
 # B6：項目指紋
 # =============================================================================
 

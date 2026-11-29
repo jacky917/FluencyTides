@@ -187,6 +187,7 @@ class NoteService:
                 "draft_schema": _draft_schema(creator) if creator else None,
                 "json_fields": list(handler.JSON_FIELDS),
                 "json_field_specs": json_field_specs(handler),
+                "action_schemas": web_action_schemas(handler),
                 "media_fields": dict(handler.MEDIA_FIELDS),
                 "search_fields": [
                     {"key": f.key, "title": f.title} for f in handler.search_fields()
@@ -733,7 +734,10 @@ class NoteService:
                 "delete": _permission(caps.delete),
             }
             values = note_field_values(note)
-            json_fields = {name: json_field_state(values.get(name, "")) for name in handler.JSON_FIELD_SPECS}
+            # 所有 JSON 欄位都帶解析好的內容（口說卡的錄音、參考回答等，網頁列出來才能刪、加音檔）；
+            # 能不能以表單編輯看 handler 的 JSON_FIELD_SPECS
+            names = dict.fromkeys((*handler.JSON_FIELD_SPECS, *handler.JSON_FIELDS))
+            json_fields = {name: json_field_state(values[name]) for name in names if name in values}
             toggles = handler.card_toggles(detail["tags"])  # type: ignore[arg-type]
         return {
             **detail,
@@ -1369,6 +1373,41 @@ def json_field_specs(handler: BaseHandler) -> dict[str, object]:
         name: {"title": spec.title, "item_schema": spec.item.model_json_schema()}
         for name, spec in handler.JSON_FIELD_SPECS.items()
     }
+
+
+def web_action_schemas(handler: BaseHandler) -> dict[str, object]:
+    """Return the JSON Schema of each named action the web may call, for ``GET /handlers``.
+
+    回傳網頁能呼叫的每個具名動作的 JSON Schema（``GET /handlers`` 用）。
+
+    The ``action`` key is left out (it is in the URL), and so are the actions only internal callers may use
+    (``INTERNAL_ACTIONS``). The web reads choices such as which fields ``delete_entry`` accepts from here instead of
+    keeping its own copy.
+
+    不含 ``action`` 鍵（在網址上），也不含只給內部呼叫端的動作（``INTERNAL_ACTIONS``）。網頁從這裡讀
+    ``delete_entry`` 能刪哪些欄位之類的選項，不必自己再寫一份。
+
+    Args:
+        handler: the handler
+            handler
+
+    Returns:
+        ``{action: JSON Schema}``
+        ``{動作: JSON Schema}``
+    """
+    schemas: dict[str, object] = {}
+    for action, model in handler.ACTION_PARAMS.items():
+        if action in handler.INTERNAL_ACTIONS:
+            continue
+        schema = model.model_json_schema()
+        schema.get("properties", {}).pop("action", None)
+        required = [name for name in schema.get("required", []) if name != "action"]
+        schema["required"] = required
+        for name in handler.WEB_REQUIRED_PARAMS.get(action, ()):
+            if name not in required:
+                required.append(name)
+        schemas[action] = schema
+    return schemas
 
 
 def _suggested_tags(raw: object, existing: list[str]) -> list[dict[str, object]]:

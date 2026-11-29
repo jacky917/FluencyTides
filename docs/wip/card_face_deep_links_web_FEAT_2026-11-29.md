@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-11-29 |
 | **性質** | 後端：把 TG 流程裡的卡片操作抽成共用能力並開放網頁 API；前端：可重用的操作元件；最後在卡面 iframe 攔下 TG 深連結，改由網頁處理 |
-| **狀態** | 🚧 P1 完成（2026-11-29，分支 `claude/card-face-deep-links-p1-dc2335`，未合併）；待 P2。實作紀錄見 §12 |
+| **狀態** | 🚧 P1、P2 完成（2026-11-29，分支 `claude/card-face-deep-links-p1-dc2335`，只 commit、未開 PR）；待 P3。P1–P3 全部做完後做一次總結審查。實作紀錄見 §12 |
 | **範圍** | 後端：具名動作 API、口說卡的刪除與加音檔、人脈卡的標籤開關與 AI 話題、筆記詳情的指紋與開關狀態；TG 對應的流程改呼叫同一份能力。前端：API、編輯視窗定位、人脈卡項目／欄位選單、加音檔、AI 話題對話框；卡面橋接腳本與深連結路由 |
 | **不做** | `rec`（錄音評分）：明確不做網頁版，照舊開 TG。`ttsaudio`（AI 語音）：未來和 TG 一起做，這次照舊開 TG。Anki 卡面模板不改 |
 | **實作順序** | 先補齊所有能力（P1 後端、P2 前端），能力都能從一般入口使用、驗過之後，才做攔截（P3） |
@@ -245,7 +245,7 @@ P1、P2 可以各自一個 PR；P3 在 P1、P2 合併後開始。
 
 - [x] P1：新 API 的測試（成功、參數錯誤 422、筆記不歸這個 handler、動作不開放、媒體檔在失敗時不寫入）
 - [ ] P1：TG 的刪除錄音、加音檔、遮名字開關、欄位隱藏、AI 話題，行為和改之前一樣（既有測試全過，改寫的 TG 測試改成經過真的 NoteService；還沒在 TG 上實際點過，見 §12 的行為差異）
-- [ ] P2：每個前端能力從一般入口完成一次
+- [x] P2：每個前端能力從一般入口完成一次（接假 Anki 的真實後端，在瀏覽器點過；見 §12）
 - [ ] P3：卡面上每種網頁處理的動作各點一次，結果正確，沒有開 TG
 - [ ] P3：`rec`、`ttsaudio` 點了照舊開 TG，沒有提示
 - [ ] P3：手機寬度（`tg://` 連結）同樣正確
@@ -343,3 +343,46 @@ python -m pytest tests -q
 - 參數錯誤的 422 比筆記不存在、不歸這個 handler 先回：`validate_note_action` 先查筆記，再查參數。
 - 頭像 API 會列出 TG 使用者的照片（檔名帶 chat ID）：網頁只用 `web_avatars`。
 - registry 另外檢查 `INTERNAL_ACTIONS`、`WEB_REQUIRED_PARAMS` 宣告的動作與參數存在；補對應的測試。
+
+### P2 前端能力（2026-11-29，同一個分支）
+
+**做了什麼**
+
+| # | 內容 | 位置 |
+|---|---|---|
+| F1 | `runNoteAction`、`suggestPersonTopics`（逾時 100 秒，對齊 Cloudflare 的上限）、`listAvatars`、`getAvatar`；型別 `NoteActionResponse`、`CardToggleState`、`AvatarInfo`、`PersonTopicsResult`，`JsonFieldState.fingerprints`、`GenericNoteDetail.toggles`、`HandlerInfo.action_schemas` | `api/client.ts`、`types/api.ts` |
+| — | `useNoteAction`：執行動作，成功時把回應的筆記放進 `['note', id]` 的快取（編輯視窗直接換成新內容），重新整理卡面與清單，提示同步失敗；409 時重新讀筆記 | `hooks/useNoteAction.ts` |
+| — | 網頁的規則集中在一個 lib，並有測試：`locateItem`（和後端 `resolve_index` 相同的判斷）、`personItemMenu`、`audioTargets`、`deletableEntries`、`insightSections`、`findToggle` | `lib/noteActions.ts` |
+| F2 | `CardDetailModal` 多一個 `focus`（欄位、序號、指紋、是否新增一筆）：打開後捲到那一欄、文字欄位放上游標；`JsonFieldEditor` 標出那一筆（`highlightIndex`），或打開時新增一筆（`addOnOpen`）。指紋對不上時提醒「卡面上的這一筆已經變了」。卡片頁保留 `fieldsFocus`，P3 的路由表直接用 | `CardDetailModal.tsx`、`JsonFieldEditor.tsx`、`CardViewPanel.tsx` |
+| F3 | 人脈卡每一筆的「⋯」：和 TG 長按一筆相同的選單（在卡面隱藏／顯示、劃掉／取消劃掉、職位的離職／恢復現職、待追蹤的標成完成／改回進行中、目標的達成／放棄／重開、修改、刪除）。刪除與標成完成先確認；清單有未儲存的修改時先不能用 | `components/notes/PersonItemMenu.tsx` |
+| F4 | 能在卡面隱藏的欄位（後端的 `toggles`）旁邊有「在卡面隱藏／顯示」；照片也有。欄位有未儲存的修改時先不能按（動作會把整張筆記換成回應） | `components/notes/CardToggleButton.tsx` |
+| F5 | 加音檔對話框：選位置（正面語音；三語卡每個語言一條；每一筆參考範本）、上傳音檔（`MediaField` 新增 `recordable={false}`，不顯示錄音，計畫書 Q4）、選內建頭像（有縮圖）或上傳圖片、說話者（選內建頭像時預設是它的名字） | `components/notes/AddAudioDialog.tsx` |
+| F6 | 口說卡的清單（錄音、參考範本、正面語音）：每一筆可刪（先確認，帶 `expected`），參考範本旁有「加音檔」；空的清單合併成一行；這些欄位的原始 JSON 不再顯示 | `components/notes/SpeakingLists.tsx` |
+| F7 | 卡片頁人脈卡多一個「AI 分析與話題」按鈕：側邊對話框，打開就分析（約半分鐘），顯示分析與話題（標題和 TG 相同），「再想一次」，遮名字開關（`text_unmasked`，下次分析生效）。開發模式的 StrictMode 不會因此呼叫兩次 LLM | `components/notes/PersonTopicsDialog.tsx` |
+
+**後端的小補充**（讓網頁不必自己寫規則）
+
+- `GET /handlers` 帶 `action_schemas`：網頁能呼叫的動作的參數 JSON Schema（不含 `action`、不含只給 TG 的動作；`WEB_REQUIRED_PARAMS` 列為必填）。網頁從這裡讀 `delete_entry`、`add_audio` 能用哪些欄位。
+- 筆記詳情的 `json_fields` 帶所有 JSON 欄位（handler 的 `JSON_FIELDS`）解析好的內容，不只能以表單編輯的那些；口說卡宣告了 `JSON_FIELDS`（錄音、參考範本、正面語音），網頁才列得出清單。能不能以表單編輯仍看 `json_field_specs`。
+
+**驗證**
+
+```powershell
+cd frontend
+npx tsc -b
+npx vitest run
+npx eslint .
+npm run build
+```
+
+```powershell
+cd backend
+python -m ruff check app scripts tests
+python -m pytest tests -q
+```
+
+- 前端 509 項測試（新增 `lib/noteActions.test.ts` 19 項）、tsc、build 通過，eslint 沒有錯誤（18 個既有的 warning，沒有新增）；後端 2846 項測試通過。
+- 用真實的 FastAPI app、只把 AnkiConnect 換成記憶體裡的假 Anki（AI 話題回固定的假結果，不呼叫 LLM）在瀏覽器點過：人脈卡的卡面隱藏開關、待追蹤的「⋯」→ 標成完成（確認後狀態變成已完成）、對話卡的清單與刪除、加音檔（選位置、上傳、選內建頭像、說話者自動帶入，寫入的內容正確）、三語卡的清單與刪除、AI 話題與遮名字開關（切換後再分析，後端收到不遮）。
+- 點的時候抓到一個錯：待追蹤與目標的動作不收 `field`，網頁原本有送，被後端 422 擋下；已修正並補測試。
+- 沒有連真的 Anki；F2 的定位要到 P3 才有實際的入口（目前只有 `focus` 參數，沒有一般入口會帶它）。
+

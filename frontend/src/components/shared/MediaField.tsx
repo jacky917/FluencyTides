@@ -70,6 +70,11 @@ export interface MediaFieldProps {
    * Reports why the form should not be submitted yet, or null.
    */
   onBusyChange?: (reason: string | null) => void
+  /**
+   * 音檔能不能用麥克風錄（預設可以）；口說卡加現成音檔時關掉，網頁的麥克風留給發音評分。
+   * Whether audio may be recorded with the microphone (default true).
+   */
+  recordable?: boolean
 }
 
 /**
@@ -124,6 +129,7 @@ export function MediaField({
   onClear,
   onRevert,
   onBusyChange,
+  recordable = true,
 }: MediaFieldProps) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [progress, setProgress] = useState<number | null>(null)
@@ -532,7 +538,7 @@ export function MediaField({
               <Upload className="mr-1.5 h-3.5 w-3.5" />
               {state.kind === 'empty' ? '選擇檔案' : '換一個檔案'}
             </Button>
-            {kind === 'audio' && (
+            {kind === 'audio' && recordable && (
               <Button type="button" size="sm" variant="outline" className="h-8" disabled={!canAct} onClick={() => void startRecording()}>
                 <Mic className="mr-1.5 h-3.5 w-3.5" />
                 錄音
