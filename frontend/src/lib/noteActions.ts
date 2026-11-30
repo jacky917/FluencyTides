@@ -116,12 +116,14 @@ export interface ActionConfirm {
 }
 
 /**
- * 選單的一項：執行一個具名動作，或（`edit`）跳到那一筆的表單。
- * One menu entry: a named action, or jumping to the item's form.
+ * 選單的一項：執行一個具名動作、（`edit`）跳到那一筆的表單（`focus` 是要聚焦的鍵，「改時間」用），
+ * 或（`reorder`）進入那個清單的排序模式。
+ * One menu entry: a named action, jumping to the item's form, or entering reorder mode.
  */
 export type ItemMenuEntry =
   | { kind: 'action'; key: string; label: string; action: string; params: Record<string, unknown>; confirm?: ActionConfirm }
-  | { kind: 'edit'; key: string; label: string }
+  | { kind: 'edit'; key: string; label: string; focus?: string }
+  | { kind: 'reorder'; key: string; label: string }
 
 /** 選單需要知道的那一筆。The item the menu is for. */
 export interface MenuItem {
@@ -133,15 +135,18 @@ export interface MenuItem {
   item: unknown
   /** 那一筆的摘要（確認訊息用）。A short summary, for confirmations. */
   summary: string
+  /** 能不能調整這一筆的順序（清單分段排序、它屬於兩筆以上的一段）。Whether the item can be reordered. */
+  reorderable?: boolean
 }
 
 /**
  * 人脈卡一筆的選單，和 TG 長按一筆的選單相同：在卡面隱藏／顯示、劃掉／取消劃掉（職位是離職／恢復現職）、
- * 待追蹤的標成完成／改回進行中、目標的達成／放棄／重開、修改、刪除。只列出 handler 開放的動作；
- * 刪除與標成完成先確認，劃掉直接做（計畫書 §11 Q3）。
+ * 待追蹤的標成完成／改回進行中、目標的達成／放棄／重開、修改、改時間（清單有時間欄位時）、調整順序（能排序時，
+ * TG 是上移、下移）、刪除。只列出 handler 開放的動作；刪除與標成完成先確認，劃掉直接做（計畫書 §11 Q3）。
+ * 「改時間」「調整順序」見 person_list_reorder 計畫書 D6、D8。
  * The person card's per-item menu, the same as TG's long-press menu.
  * @param target - 那一筆。The item.
- * @param spec - 清單的格式（看有沒有失效日）。The list's format.
+ * @param spec - 清單的格式（看有沒有失效日、時間欄位）。The list's format.
  * @param available - 網頁能不能呼叫某個動作。Whether an action is available.
  * @returns 選單項目。The entries.
  */
@@ -157,7 +162,7 @@ export function personItemMenu(
   const record = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null
   const entries: ItemMenuEntry[] = []
   const add = (entry: ItemMenuEntry) => {
-    if (entry.kind === 'edit' || available(entry.action)) entries.push(entry)
+    if (entry.kind !== 'action' || available(entry.action)) entries.push(entry)
   }
   if (record) {
     const hidden = record.hidden === true
@@ -187,6 +192,9 @@ export function personItemMenu(
       }
     }
     add({ kind: 'edit', key: 'edit', label: '修改' })
+    const timeKey = spec.time_keys?.[0]
+    if (timeKey) add({ kind: 'edit', key: 'edit_time', label: '改時間', focus: timeKey })
+    if (target.reorderable && available('move_item')) add({ kind: 'reorder', key: 'reorder', label: '調整順序' })
   }
   add({ kind: 'action', key: 'remove', label: '刪除', action: 'remove_item', params: ref,
     confirm: { title: `刪除${target.title}`, message: `確定要刪除這一筆嗎？此操作無法復原。\n${target.summary}`,

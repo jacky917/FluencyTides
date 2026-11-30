@@ -137,6 +137,14 @@ class JsonFieldSpecOut(BaseModel):
 
     title: str
     item_schema: dict[str, Any] = Field(description="每一筆的 JSON Schema，前端依它產生表單")
+    reorder: Literal["manual", "segmented", "fixed"] = Field(
+        description=(
+            "怎麼調順序：manual＝編輯器的上移、下移，和整欄一起儲存；segmented＝卡面分段顯示，一筆只能在自己那一段裡"
+            "移動，每移一次呼叫 move_item；fixed＝卡面自己排（例如依時間），不能手動調"
+        ),
+    )
+    segments: list[str] = Field(description="段名，依卡面的順序；不是 segmented 時為空")
+    time_keys: list[str] = Field(description="記那一筆時間的鍵（「改時間」用）；沒有時為空")
 
 
 # =============================================================================
@@ -214,6 +222,13 @@ class JsonFieldState(BaseModel):
     )
     version: str = Field(description="欄位原始字串的雜湊；寫入時送回，用來偵測別處的修改")
     error: str | None = Field(description="欄位壞掉時的原因（這時不能編輯）")
+    segments: list[str | None] | None = Field(
+        None,
+        description=(
+            "每一筆在卡面上屬於哪一段（和 items 一一對應，段名見 json_field_specs 的 segments；不屬於任何一段的為 null）。"
+            "不分段的清單、欄位壞掉時為 null"
+        ),
+    )
 
 
 class CardToggleState(BaseModel):

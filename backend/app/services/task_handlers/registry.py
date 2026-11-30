@@ -421,6 +421,13 @@ def validate_handler(handler: BaseHandler) -> None:
     unknown_specs = [name for name in handler.JSON_FIELD_SPECS if name not in handler.JSON_FIELDS]
     if unknown_specs:
         problems.append(f"JSON_FIELD_SPECS 的 {unknown_specs} 不在 JSON_FIELDS 內")
+    # 分段排序的清單每移一次寫一次，要有 move_item 動作（person_list_reorder 計畫書 D3）
+    segmented = [name for name, spec in handler.JSON_FIELD_SPECS.items() if spec.reorder == "segmented"]
+    if segmented and "move_item" not in caps.actions:
+        problems.append(f"JSON_FIELD_SPECS 的 {segmented} 分段排序，但沒有開放 move_item 動作")
+    # 沒覆寫的話每一筆的段都是 None，網頁的排序模式靜靜地不出現
+    if segmented and type(handler).item_segments is BaseHandler.item_segments:
+        problems.append(f"JSON_FIELD_SPECS 的 {segmented} 分段排序，但沒有覆寫 item_segments")
 
     # 媒體欄位：種類只有 audio、image；同一個欄位不能又是 JSON 又是媒體
     bad_kinds = {name: kind for name, kind in handler.MEDIA_FIELDS.items() if kind not in MEDIA_KINDS}

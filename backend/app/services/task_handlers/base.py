@@ -708,6 +708,31 @@ class BaseHandler(ABC):
             raise InvalidNoteQueryError(f"{note_type} 不歸「{self.title}」負責")
         return [note_type]
 
+    def item_segments(self, field_name: str, items: list[object]) -> list[str | None] | None:
+        """Return the card-face segment of each item of a ``segmented`` list (person_list_reorder plan D3).
+
+        回傳 ``segmented`` 清單每一筆在卡面上屬於哪一段（person_list_reorder 計畫書 D3）。
+
+        The web reads these instead of keeping its own copy of the rules. The base implementation has no
+        segmented lists; a handler that declares one (:class:`JsonFieldSpec` ``reorder``) must override this, which
+        the registry checks (otherwise the web would silently offer no reorder mode).
+
+        網頁讀這份，不自己再寫一份規則。預設沒有分段的清單；宣告了的 handler（``JsonFieldSpec`` 的 ``reorder``）
+        一定要覆寫，註冊表會檢查（不然網頁的排序模式會靜靜地不出現）。
+
+        Args:
+            field_name: the JSON field
+                JSON 欄位
+            items: the parsed list
+                解析好的清單
+
+        Returns:
+            one segment name per item (``None`` for an item that belongs to none), or ``None`` when the list is
+            not segmented
+            每一筆的段名（不屬於任何一段的為 ``None``）；清單不分段時為 ``None``
+        """
+        return None
+
     async def after_json_update(
         self, card_service: CardService, note_id: int, field_name: str, items: list[object]
     ) -> None:

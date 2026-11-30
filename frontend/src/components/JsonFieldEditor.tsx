@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Loader2, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Loader2, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
+import { useLongPress } from '../hooks/useLongPress'
 import { describeApiError, failureTitle, isBackendError } from '../lib/apiError'
+import { canReorder, firstSortableSegment, reorderMode, segmentGroups } from '../lib/listReorder'
 import { jsonSectionId } from '../lib/noteActions'
 import { inputValue, itemErrors, itemFields, itemSummary, newItem, type ItemField } from '../lib/jsonItemForm'
 import type { JsonFieldSpec, JsonFieldState } from '../types/api'
+import { ListReorder } from './ListReorder'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { FIELD_FOCUS } from '../lib/interactionStyles'
@@ -35,10 +38,29 @@ interface JsonFieldEditorProps {
   /** 打開時新增一筆並捲過去（卡面的「＋」）。Adds an item when opened. */
   addOnOpen?: boolean
   /**
-   * 每一筆的操作（例如人脈卡的選單）：`dirty` 時表示清單有未儲存的修改，`onEdit` 跳到那一筆的第一個輸入框。
-   * Per-item actions; `onEdit` focuses the item's first input.
+   * 每一筆的操作（例如人脈卡的選單）：`dirty` 時表示清單有未儲存的修改，`onEdit` 跳到那一筆的輸入框（`focus` 是鍵，
+   * 省略時是第一個），`onReorder` 進入排序模式（清單不能排序時沒有）。
+   * Per-item actions; `onEdit` focuses one of the item's inputs, `onReorder` enters reorder mode.
    */
-  renderItemMenu?: (args: { index: number; dirty: boolean; highlighted: boolean; onEdit: () => void }) => ReactNode
+  renderItemMenu?: (args: {
+    index: number
+    dirty: boolean
+    highlighted: boolean
+    onEdit: (focus?: string) => void
+    onReorder?: () => void
+  }) => ReactNode
+  /**
+   * 這個編輯視窗別處有未儲存的修改（其他欄位、其他清單）時的說明：排序每移一次就把整張筆記換成回應，那些修改會被
+   * 蓋掉，所以這時不能進排序模式，已經在排序模式時把手也停用。
+   * Why reordering is blocked by unsaved edits elsewhere in the dialog.
+   */
+  reorderBlockedReason?: string | null
+}
+
+/** 排序模式：正在排哪一段，以及從哪一筆進來的（指紋；移動後序號會變）。Reorder mode in progress. */
+interface Sorting {
+  segment: string
+  fingerprint: string | null
 }
 
 const TEXTAREA_CLASS =
@@ -53,6 +75,9 @@ function asRecords(items: unknown[]): Record<string, unknown>[] {
  * 一個 JSON 欄位的清單編輯：每一筆是一張小表單，可新增、刪除、調整順序，按「儲存」時才整欄送出
  * （json_field_editor 計畫 D5）。別處改過（409）時提示重新載入；某一筆格式不對（422）時把錯誤標在
  * 那一筆的欄位旁。
+ * 調整順序依 `spec.reorder`（person_list_reorder 計畫書 D5）：`manual` 是上移、下移（和整欄一起儲存）；
+ * `segmented` 改用排序模式（標題列的「調整順序」、長按一筆的標題、選單的「調整順序」進入，每次放開就寫入）；
+ * `fixed` 是卡面自己排，沒有調順序的按鈕。
  * Edits one JSON field as a list of small forms, saved as a whole.
  * @returns 區塊 JSX。Section JSX.
  */
@@ -70,6 +95,7 @@ export function JsonFieldEditor({
   highlightIndex = null,
   addOnOpen = false,
   renderItemMenu,
+  reorderBlockedReason = null,
 }: JsonFieldEditorProps) {
   const fields = useMemo(() => itemFields(spec.item_schema), [spec.item_schema])
   const [items, setItems] = useState<Record<string, unknown>[]>(() => asRecords(state.items))
@@ -116,13 +142,46 @@ export function JsonFieldEditor({
     const row = listRef.current?.children[highlight]
     if (row instanceof HTMLElement) row.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [highlight, items.length])
-  const focusItem = (index: number) => {
+  const focusItem = (index: number, key?: string) => {
     setHighlight(index)
-    const first = fields[0]
-    if (first) document.getElementById(`json-${field}-${index}-${first.key}`)?.focus()
+    const byKey = key ? document.getElementById(`json-${field}-${index}-${key}`) : null
+    // 「改時間」的鍵來自後端的 time_keys：對不上表單的欄位時記下來，改聚焦第一個
+    if (key && !byKey) console.warn(`[JsonFieldEditor] ${field} 第 ${index + 1} 筆沒有 ${key} 的輸入框，改聚焦第一個`)
+    const first = fields[0] ? document.getElementById(`json-${field}-${index}-${fields[0].key}`) : null
+    ;(byKey ?? first)?.focus()
   }
 
   const editable = canEdit && state.error === null
+  const mode = reorderMode(spec)
+  const sortable = canReorder(spec, state, canEdit)
+  const [sorting, setSorting] = useState<Sorting | null>(null)
+  // 清單壞了、不能編輯了（權限變了）時離開排序模式
+  useEffect(() => {
+    if (!sortable) setSorting(null)
+  }, [sortable])
+  const headerSegment = sortable ? firstSortableSegment(segmentGroups(spec, state).groups) : null
+  const startSort = (index?: number) => {
+    if (dirty) {
+      toast.info('先儲存或放棄這個清單的修改，再調整順序')
+      return
+    }
+    if (reorderBlockedReason) {
+      toast.info(`${reorderBlockedReason}，再調整順序`)
+      return
+    }
+    const segment = index === undefined ? headerSegment : (state.segments?.[index] ?? null)
+    if (segment === null) {
+      toast.info('這一筆不能調整順序', { description: '它的格式不對，不屬於卡面的任何一段，請先修正。' })
+      return
+    }
+    setSorting({ segment, fingerprint: index === undefined ? null : (state.fingerprints[index] ?? null) })
+  }
+  // 排序模式的每一列：已儲存清單（state.items）那一筆的摘要
+  const savedItemLabel = (index: number) => {
+    const item = state.items[index]
+    const record = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null
+    return record ? itemSummary(record, fields) || '（沒有內容）' : String(item)
+  }
   const change = (next: Record<string, unknown>[]) => {
     setItems(next)
     setDirty(true)
@@ -172,11 +231,24 @@ export function JsonFieldEditor({
           {items.length} 筆 · {field}
         </span>
         {dirty && <span className="text-xs font-medium text-amber-600">未儲存</span>}
-        {editable && (
+        {headerSegment !== null && !sorting && (
           <Button
             size="sm"
             variant="outline"
             className="ml-auto h-7 px-2"
+            onClick={() => startSort()}
+            disabled={save.isPending || dirty || Boolean(reorderBlockedReason)}
+            title={dirty ? '先儲存或放棄這個清單的修改' : (reorderBlockedReason ?? '拖動調整卡面上的順序')}
+          >
+            <ArrowUpDown className="h-3.5 w-3.5" />
+            調整順序
+          </Button>
+        )}
+        {editable && !sorting && (
+          <Button
+            size="sm"
+            variant="outline"
+            className={`${headerSegment !== null ? '' : 'ml-auto '}h-7 px-2`}
             onClick={() => change([...items, newItem(spec.item_schema)])}
             disabled={save.isPending}
           >
@@ -201,8 +273,28 @@ export function JsonFieldEditor({
         </div>
       )}
 
-      {items.length === 0 && <p className="text-xs text-muted-foreground">還沒有資料。</p>}
-      <ol ref={listRef} className="space-y-2">
+      {sorting && (
+        <ListReorder
+          handlerName={handlerName}
+          noteId={noteId}
+          field={field}
+          spec={spec}
+          state={state}
+          segment={sorting.segment}
+          onSegmentChange={(segment) => setSorting({ segment, fingerprint: null })}
+          onDone={() => {
+            // 回到表單時標出進來的那一筆（它現在的位置）
+            const index = sorting.fingerprint === null ? -1 : state.fingerprints.indexOf(sorting.fingerprint)
+            setSorting(null)
+            if (index >= 0) setHighlight(index)
+          }}
+          label={savedItemLabel}
+          focusFingerprint={sorting.fingerprint}
+          blockedReason={reorderBlockedReason}
+        />
+      )}
+      {!sorting && items.length === 0 && <p className="text-xs text-muted-foreground">還沒有資料。</p>}
+      <ol ref={listRef} className={`space-y-2 ${sorting ? 'hidden' : ''}`}>
         {items.map((item, index) => {
           const itemError = errors.get(index)
           return (
@@ -212,20 +304,34 @@ export function JsonFieldEditor({
               aria-current={highlight === index ? 'true' : undefined}
             >
               <div className="mb-2 flex flex-wrap items-center gap-1">
-                <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
+                <LongPressArea
+                  // 分段排序的清單長按一筆的標題進入排序模式（還沒存的新項目不行：它還沒有段）
+                  onLongPress={sortable && index < state.items.length ? () => startSort(index) : undefined}
+                  className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground"
+                >
                   {index + 1}. {itemSummary(item, fields) || '（新的一筆）'}
-                </span>
-                {renderItemMenu && index < state.items.length && renderItemMenu({ index, dirty, highlighted: highlight === index, onEdit: () => focusItem(index) })}
+                </LongPressArea>
+                {renderItemMenu && index < state.items.length && renderItemMenu({
+                  index,
+                  dirty,
+                  highlighted: highlight === index,
+                  onEdit: (key) => focusItem(index, key),
+                  onReorder: sortable ? () => startSort(index) : undefined,
+                })}
                 {editable && (
                   <>
-                    <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="上移" disabled={index === 0}
-                      onClick={() => move(index, -1)}>
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="下移"
-                      disabled={index === items.length - 1} onClick={() => move(index, 1)}>
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </Button>
+                    {mode === 'manual' && (
+                      <>
+                        <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="上移" disabled={index === 0}
+                          onClick={() => move(index, -1)}>
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="下移"
+                          disabled={index === items.length - 1} onClick={() => move(index, 1)}>
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </Button>
+                      </>
+                    )}
                     <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" aria-label="刪除這一筆"
                       onClick={() => change(items.filter((_, i) => i !== index))}>
                       <Trash2 className="h-3.5 w-3.5" />
@@ -252,7 +358,7 @@ export function JsonFieldEditor({
         })}
       </ol>
 
-      {editable && dirty && (
+      {editable && dirty && !sorting && (
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="outline" onClick={discard} disabled={save.isPending}>
             放棄修改
@@ -264,6 +370,20 @@ export function JsonFieldEditor({
         </div>
       )}
     </section>
+  )
+}
+
+/**
+ * 長按會觸發 `onLongPress` 的一段文字（沒給 `onLongPress` 時就是一般的文字）；長按時不選取文字、不跳出手機的選單。
+ * Text that fires `onLongPress` on a long press.
+ */
+function LongPressArea({ onLongPress, className, children }: { onLongPress?: () => void; className: string; children: ReactNode }) {
+  const handlers = useLongPress(onLongPress)
+  if (!onLongPress) return <span className={className}>{children}</span>
+  return (
+    <span className={`${className} cursor-default select-none [-webkit-touch-callout:none]`} title="長按調整順序" {...handlers}>
+      {children}
+    </span>
   )
 }
 

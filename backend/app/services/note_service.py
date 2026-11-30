@@ -738,7 +738,9 @@ class NoteService:
             # 所有 JSON 欄位都帶解析好的內容（口說卡的錄音、參考回答等，網頁列出來才能刪、加音檔）；
             # 能不能以表單編輯看 handler 的 JSON_FIELD_SPECS
             names = dict.fromkeys((*handler.JSON_FIELD_SPECS, *handler.JSON_FIELDS))
-            json_fields = {name: json_field_state(values[name]) for name in names if name in values}
+            json_fields = {
+                name: json_field_state(values[name], handler, name) for name in names if name in values
+            }
             toggles = handler.card_toggles(detail["tags"])  # type: ignore[arg-type]
         return {
             **detail,
@@ -858,7 +860,7 @@ class NoteService:
         await handler.after_json_update(self.card_service, note_id, field_name, data)
         sync_warning = await self.sync_after_write()
         current = note_field_values(await self.card_service.get_note(note_id)).get(field_name, "")
-        return {**json_field_state(current), "sync_warning": sync_warning}
+        return {**json_field_state(current, handler, field_name), "sync_warning": sync_warning}
 
     def search_query(self, handler_name: str, conditions: list[tuple[str, str]]) -> str:
         """Turn web field-search conditions ("field button + keyword") into an Anki query; conditions are ANDed.
@@ -1319,10 +1321,10 @@ def json_field_version(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def json_field_state(raw: str) -> dict[str, object]:
-    """Return one JSON field as returned by a read: the parsed list, the version, and the error.
+def json_field_state(raw: str, handler: BaseHandler | None = None, field_name: str = "") -> dict[str, object]:
+    """Return one JSON field as returned by a read: the parsed list, the version, the error, and the segments.
 
-    回傳讀取時的一個 JSON 欄位：解析好的清單、版本與錯誤。
+    回傳讀取時的一個 JSON 欄位：解析好的清單、版本、錯誤與分段。
 
     Each item also has its fingerprint (``item_fingerprint``, the same as the person card template's), so the web page
     can find the item a card link points at without a third copy of the algorithm (card_face_deep_links plan D5).
@@ -1336,16 +1338,29 @@ def json_field_state(raw: str) -> dict[str, object]:
     參考範本）的指紋分不出哪一筆，不能拿來找同一筆；那邊刪除時送回整筆（``expected``）。指紋可能重複，
     要和序號一起用（``resolve_index``）。
 
+    ``segments`` is each item's card-face segment for a list the handler declares ``segmented``
+    (``BaseHandler.item_segments``, person_list_reorder plan D3), so the web needs no copy of the rules.
+
+    ``segments`` 是 handler 宣告為 ``segmented`` 的清單每一筆在卡面上屬於哪一段（``BaseHandler.item_segments``，
+    person_list_reorder 計畫書 D3），網頁不必再寫一份規則。
+
     Args:
         raw: the field's raw string
             欄位的原始字串
+        handler: the owning handler, for the segments; ``None`` leaves them out
+            負責的 handler（算分段用）；``None`` 時不算
+        field_name: the field name, for the segments
+            欄位名稱（算分段用）
 
     Returns:
-        ``{"items", "fingerprints", "version", "error"}``; ``fingerprints`` matches ``items`` one to one. When the
-        field is corrupted, both lists are empty and ``error`` holds the message (it cannot be edited); otherwise
-        ``error`` is ``None``
-        ``{"items", "fingerprints", "version", "error"}``；``fingerprints`` 和 ``items`` 一一對應。壞掉時兩個清單
-        都是空的、``error`` 為訊息（不能編輯）；否則 ``error`` 為 ``None``
+        ``{"items", "fingerprints", "version", "error", "segments"}``; ``fingerprints`` (and ``segments`` when it
+        is a list) match ``items`` one to one. When the field is corrupted, ``items`` and ``fingerprints`` are empty,
+        ``segments`` is ``None``, and ``error`` holds the message (it cannot be edited); otherwise ``error`` is
+        ``None``. ``segments`` is ``None`` for a list that is not segmented or when no handler is given
+        ``{"items", "fingerprints", "version", "error", "segments"}``；``fingerprints``（以及是清單時的
+        ``segments``）和 ``items`` 一一對應。壞掉時 ``items`` 與 ``fingerprints`` 都是空的、``segments`` 為
+        ``None``、``error`` 為訊息（不能編輯）；否則 ``error`` 為 ``None``。不分段的清單、沒給 handler 時
+        ``segments`` 為 ``None``
     """
     try:
         items: list[object] = AnkiJsonFieldManager.parse_field_string(raw)
@@ -1357,24 +1372,31 @@ def json_field_state(raw: str) -> dict[str, object]:
         "fingerprints": [item_fingerprint(item) for item in items],
         "version": json_field_version(raw),
         "error": error,
+        "segments": handler.item_segments(field_name, items) if handler is not None and error is None else None,
     }
 
 
 def json_field_specs(handler: BaseHandler) -> dict[str, object]:
-    """Return the JSON field formats for ``GET /handlers``: the title and the JSON Schema of each item.
+    """Return the JSON field formats for ``GET /handlers``: the title, each item's JSON Schema, and the ordering.
 
-    回傳 ``GET /handlers`` 的 JSON 欄位格式：標題與每一筆的 JSON Schema。
+    回傳 ``GET /handlers`` 的 JSON 欄位格式：標題、每一筆的 JSON Schema 與排序方式。
 
     Args:
         handler: the handler
             handler
 
     Returns:
-        ``{field name: {"title", "item_schema"}}``
-        ``{欄位名稱: {"title", "item_schema"}}``
+        ``{field name: {"title", "item_schema", "reorder", "segments", "time_keys"}}``
+        ``{欄位名稱: {"title", "item_schema", "reorder", "segments", "time_keys"}}``
     """
     return {
-        name: {"title": spec.title, "item_schema": spec.item.model_json_schema()}
+        name: {
+            "title": spec.title,
+            "item_schema": spec.item.model_json_schema(),
+            "reorder": spec.reorder,
+            "segments": list(spec.segments),
+            "time_keys": list(spec.time_keys),
+        }
         for name, spec in handler.JSON_FIELD_SPECS.items()
     }
 

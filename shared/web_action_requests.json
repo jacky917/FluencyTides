@@ -6,6 +6,7 @@
     "menu.end": { "handler": "person_profile", "action": "set_history_status", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "ended": true } },
     "menu.restore": { "handler": "person_profile", "action": "set_history_status", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "ended": false } },
     "menu.remove": { "handler": "person_profile", "action": "remove_item", "params": { "field": "Company", "index": 2, "fingerprint": "fp" } },
+    "reorder.move": { "handler": "person_profile", "action": "move_item", "params": { "field": "Company", "index": 2, "fingerprint": "fp", "segment": "現職", "to": 0 } },
     "menu.followup_done": { "handler": "person_profile", "action": "set_followup_status", "params": { "index": 2, "fingerprint": "fp", "status": "done" } },
     "menu.followup_open": { "handler": "person_profile", "action": "set_followup_status", "params": { "index": 2, "fingerprint": "fp", "status": "open" } },
     "menu.goal_done": { "handler": "person_profile", "action": "set_goal_status", "params": { "index": 2, "fingerprint": "fp", "status": "done" } },

@@ -344,6 +344,8 @@ class TestRunAction:
             ("person_profile", "add_history"), ("person_profile", "set_history_status"),
             ("person_profile", "edit_position"), ("person_profile", "edit_history_period"), ("person_profile", "edit_item"), ("person_profile", "set_hidden"), ("person_profile", "remove_item"), ("person_profile", "set_photo"),
             ("person_profile", "set_toggle"),
+            # move_item 在 tests/test_person_list_reorder.py
+            ("person_profile", "move_item"),
         }
 
 

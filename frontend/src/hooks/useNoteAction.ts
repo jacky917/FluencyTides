@@ -16,8 +16,12 @@ export interface NoteActionRequest {
   success?: string
 }
 
-/** 動作之後要重新整理的查詢：卡面、卡片清單、圖譜（筆記本身直接換成回應）。Queries refreshed afterwards. */
-const REFRESH_KEYS = [['card-view'], ['cards'], ['graph']]
+/**
+ * 動作之後要重新整理的查詢：卡面、卡片清單、圖譜，以及知識圖譜頁另外存的筆記（`['note', 'handler', …]`；
+ * 筆記本身的 `['note', noteId]` 直接換成回應）。不重新讀圖譜頁那份的話，在那裡打開的編輯視窗會一直顯示舊的內容。
+ * Queries refreshed afterwards.
+ */
+const REFRESH_KEYS = [['card-view'], ['cards'], ['graph'], ['note', 'handler']]
 
 /**
  * 執行具名動作（`POST /handlers/{name}/notes/{id}/actions/{action}`）：成功時把回應的筆記放進

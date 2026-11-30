@@ -300,11 +300,11 @@ class TestTgEdit:
             "value": "台大資工", "start": "2011", "finish": "", "note": None,
         }
 
-    def test_old_edit_time_button_opens_the_edit(self):
-        """聊天紀錄裡舊的「修改時間」按鈕（pp:te）也進修改問答。"""
+    def test_old_edit_time_button_opens_the_time_edit(self):
+        """聊天紀錄裡舊的「修改時間」按鈕（pp:te）和選單的「改時間」相同：只問時間（person_list_reorder D8）。"""
         state, note_service, card_service, _ = self._list("Experiences", [YUSHAN])
         query = _tap(f"pp:te:5:EX:0:{item_fingerprint(YUSHAN)}", state, note_service, card_service)
-        assert "修改經歷" in _sent(query.message.answer)[0]
+        assert "改經歷的時間" in _sent(query.message.answer)[0]
         assert _run(state.get_state()) == PersonStates.add_step.state
 
     def test_stale_field_code(self):
@@ -315,7 +315,9 @@ class TestTgEdit:
         fp = item_fingerprint(NTU)
         message, _ = _start(f"pitm-Education-0_{fp}-PP_1", _note(Education=json.dumps([NTU])))
         rows = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
-        assert [(b.text, b.callback_data) for b in rows[1]] == [("修改", f"pp:ie:5:ED:0:{fp}")]
+        assert [(b.text, b.callback_data) for b in rows[1]] == [
+            ("修改", f"pp:ie:5:ED:0:{fp}"), ("改時間", f"pp:te:5:ED:0:{fp}"),
+        ]
 
 
 class TestTgGoalClosed:
