@@ -44,7 +44,8 @@ export function PersonItemMenu({
   const [open, setOpen] = useState(initiallyOpen)
   const [confirming, setConfirming] = useState<Extract<ItemMenuEntry, { kind: 'action' }> | null>(null)
   const run = useNoteAction(() => setOpen(false))
-  const entries = personItemMenu(target, spec, available).filter((entry) => entry.kind !== 'reorder' || onReorder)
+  // 「調整順序」只在 target.reorderable 時出現（呼叫端有 onReorder 時才會設）
+  const entries = personItemMenu(target, spec, available)
   if (entries.length === 0) return null
 
   const choose = (entry: ItemMenuEntry) => {

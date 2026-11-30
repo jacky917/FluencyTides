@@ -425,6 +425,9 @@ def validate_handler(handler: BaseHandler) -> None:
     segmented = [name for name, spec in handler.JSON_FIELD_SPECS.items() if spec.reorder == "segmented"]
     if segmented and "move_item" not in caps.actions:
         problems.append(f"JSON_FIELD_SPECS 的 {segmented} 分段排序，但沒有開放 move_item 動作")
+    # 沒覆寫的話每一筆的段都是 None，網頁的排序模式靜靜地不出現
+    if segmented and type(handler).item_segments is BaseHandler.item_segments:
+        problems.append(f"JSON_FIELD_SPECS 的 {segmented} 分段排序，但沒有覆寫 item_segments")
 
     # 媒體欄位：種類只有 audio、image；同一個欄位不能又是 JSON 又是媒體
     bad_kinds = {name: kind for name, kind in handler.MEDIA_FIELDS.items() if kind not in MEDIA_KINDS}

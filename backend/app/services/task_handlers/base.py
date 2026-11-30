@@ -714,10 +714,11 @@ class BaseHandler(ABC):
         回傳 ``segmented`` 清單每一筆在卡面上屬於哪一段（person_list_reorder 計畫書 D3）。
 
         The web reads these instead of keeping its own copy of the rules. The base implementation has no
-        segmented lists; a handler that declares one (:class:`JsonFieldSpec` ``reorder``) overrides this.
+        segmented lists; a handler that declares one (:class:`JsonFieldSpec` ``reorder``) must override this, which
+        the registry checks (otherwise the web would silently offer no reorder mode).
 
         網頁讀這份，不自己再寫一份規則。預設沒有分段的清單；宣告了的 handler（``JsonFieldSpec`` 的 ``reorder``）
-        要覆寫。
+        一定要覆寫，註冊表會檢查（不然網頁的排序模式會靜靜地不出現）。
 
         Args:
             field_name: the JSON field

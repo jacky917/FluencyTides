@@ -6,6 +6,7 @@ import {
   firstSortableSegment,
   movePreview,
   reorderMode,
+  rowKeys,
   rowShift,
   segmentGroups,
 } from './listReorder'
@@ -28,6 +29,10 @@ describe('segmentGroups', () => {
       { name: '已劃掉', indices: [0] },
     ])
     expect(result.others).toEqual([2])
+  })
+
+  it('puts items of an undeclared segment with the rest', () => {
+    expect(segmentGroups(spec, state(['有效', '現職'])).others).toEqual([1])
   })
 
   it('lists empty segments too', () => {
@@ -92,5 +97,14 @@ describe('rowShift', () => {
     // 第 3 列拖到第 1 列：第 1、2 列往下讓
     expect([0, 1, 2, 3].map((p) => rowShift(p, 3, 1, 40))).toEqual([0, 40, 40, 0])
     expect([0, 1, 2].map((p) => rowShift(p, 1, 1, 40))).toEqual([0, 0, 0])
+  })
+})
+
+describe('rowKeys', () => {
+  it('tells apart items with the same fingerprint', () => {
+    expect(rowKeys(['a', 'b', 'a'])).toEqual(['a#0', 'b#0', 'a#1'])
+  })
+  it('keeps each item\'s key when the order changes', () => {
+    expect(rowKeys(['b', 'a'])).toEqual(['b#0', 'a#0'])
   })
 })

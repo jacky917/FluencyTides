@@ -273,9 +273,10 @@ class CreatorCapabilities:
 
 @dataclass(frozen=True)
 class JsonFieldSpec:
-    """The format of one JSON field: the Pydantic model of each item and a title (json_field_editor plan D1).
+    """The format of one JSON field: each item's Pydantic model, a title, the ordering, and the time keys.
 
-    一個 JSON 欄位的格式：每一筆資料的 Pydantic 模型與標題（json_field_editor 計畫 D1）。
+    一個 JSON 欄位的格式：每一筆資料的 Pydantic 模型、標題、排序方式與時間欄位（json_field_editor 計畫 D1、
+    person_list_reorder 計畫書 D3）。
 
     The model should set ``extra="allow"``, so that keys in existing data that the model does not list are kept
     as they are when saved through the web.
@@ -317,9 +318,9 @@ class JsonFieldSpec:
     time_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        """Check that segments go with ``segmented`` and that the time keys are item keys.
+        """Check that segments go with ``segmented``, are not repeated, and that the time keys are item keys.
 
-        檢查段名和 ``segmented`` 一起出現、時間的鍵是項目的鍵。
+        檢查段名和 ``segmented`` 一起出現、不重複，時間的鍵是項目的鍵。
 
         Raises:
             ValueError: if the declaration is inconsistent

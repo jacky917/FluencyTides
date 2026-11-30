@@ -4,6 +4,7 @@ Tests for moving an item within its card-face segment (``move_item``) and the li
 """
 
 import json
+from unittest import mock
 
 import pytest
 
@@ -101,46 +102,75 @@ class TestMoveItemFunction:
 class TestMoveItemAction:
     def test_moves_and_writes_once(self):
         anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, X, B, C]))])
-        _act(anki, 1, action="move_item", field="Interests", index=3, fingerprint=item_fingerprint(C), to=0)
+        _act(anki, 1, action="move_item", field="Interests", index=3, fingerprint=item_fingerprint(C), segment="有效",
+             to=0)
         assert _values(_list(anki, 1, "Interests")) == ["c", "a", "x", "b"]
         ((_, fields),) = anki.updated
         assert "Updated_At" in fields
 
     def test_stale_index_is_found_by_fingerprint(self):
         anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, B, C]))])
-        _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint=item_fingerprint(C), to=0)
+        _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint=item_fingerprint(C), segment="有效",
+             to=0)
         assert _values(_list(anki, 1, "Interests")) == ["c", "a", "b"]
 
     def test_sending_again_writes_nothing(self):
         anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([C, A, B]))])
-        _act(anki, 1, action="move_item", field="Interests", index=2, fingerprint=item_fingerprint(C), to=0)
+        _act(anki, 1, action="move_item", field="Interests", index=2, fingerprint=item_fingerprint(C), segment="有效",
+             to=0)
         assert anki.updated == []
 
     def test_time_ordered_lists_are_rejected(self):
         anki = PersonAnki([person(1, Display_Name="田中さん", Praise=json.dumps([A, B]))])
         with pytest.raises(ActionContractError, match="讚美素材"):
-            _act(anki, 1, action="move_item", field="Praise", index=0, fingerprint=item_fingerprint(A), to=1)
-        with pytest.raises(ActionContractError):
-            _act(anki, 1, action="move_item", field="Display_Name", index=0, to=1)
+            _act(anki, 1, action="move_item", field="Praise", index=0, fingerprint=item_fingerprint(A), segment="有效",
+                 to=1)
+        with pytest.raises(ActionContractError, match="不是人脈卡的清單"):
+            _act(anki, 1, action="move_item", field="Display_Name", index=0, fingerprint="x", segment="有效", to=1)
         assert anki.updated == []
 
     def test_changed_item_is_not_moved(self):
         anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, B]))])
         with pytest.raises(JsonItemChangedError):
-            _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint="zzzz", to=1)
+            _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint="zzzz", segment="有效", to=1)
         assert anki.updated == []
 
     def test_negative_position_is_rejected(self):
         anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, B]))])
         with pytest.raises(InvalidNoteFieldsError):
-            _act(anki, 1, action="move_item", field="Interests", index=0, to=-1)
+            _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint=item_fingerprint(A),
+                 segment="有效", to=-1)
+
+    def test_fingerprint_and_segment_are_required(self):
+        """重送不多移、不跨段都靠它們（計畫書 D1）：省略時參數不合格式。"""
+        anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, B]))])
+        with pytest.raises(InvalidNoteFieldsError):
+            _act(anki, 1, action="move_item", field="Interests", index=0, segment="有效", to=1)
+        with pytest.raises(InvalidNoteFieldsError):
+            _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint=item_fingerprint(A), to=1)
+
+    def test_item_moved_to_another_segment_elsewhere_is_not_moved(self):
+        """網頁還在排「有效」時，C 在 TG 被劃掉了：指紋不含劃掉日，照樣對得上，但不能在「已劃掉」那一段裡排。"""
+        struck = {**C, "ended": "2026-11-01"}
+        anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, X, B, struck]))])
+        with pytest.raises(JsonItemChangedError, match="已經不在「有效」這一段"):
+            _act(anki, 1, action="move_item", field="Interests", index=3, fingerprint=item_fingerprint(C),
+                 segment="有效", to=0)
+        assert anki.updated == []
+
+    def test_unknown_segment_is_a_contract_error(self):
+        anki = PersonAnki([person(1, Display_Name="田中さん", Interests=json.dumps([A, B]))])
+        with pytest.raises(ActionContractError, match="沒有「現職」這一段"):
+            _act(anki, 1, action="move_item", field="Interests", index=0, fingerprint=item_fingerprint(A),
+                 segment="現職", to=1)
 
     def test_followups_move_within_their_type(self):
         ask1 = {"item": "q1", "type": "ask"}
         mine = {"item": "m", "type": "my_promise"}
         ask2 = {"item": "q2", "type": "ask"}
         anki = PersonAnki([person(1, Display_Name="田中さん", Followups_JSON=json.dumps([ask1, mine, ask2]))])
-        _act(anki, 1, action="move_item", field="Followups_JSON", index=2, fingerprint=item_fingerprint(ask2), to=0)
+        _act(anki, 1, action="move_item", field="Followups_JSON", index=2, fingerprint=item_fingerprint(ask2),
+             segment="下次要問", to=0)
         assert [f["item"] for f in _list(anki, 1, "Followups_JSON")] == ["q2", "q1", "m"]
 
 
@@ -181,6 +211,27 @@ class TestDeclarations:
             JsonFieldSpec(item=Item, title="x", time_keys=("date",))
         assert JsonFieldSpec(item=Item, title="x", time_keys=("when",)).reorder == "manual"
 
+    def test_registry_requires_move_item_and_segments(self):
+        """分段排序的清單要有 move_item，也要覆寫 item_segments（不然網頁的排序模式靜靜地不出現）。"""
+        from pydantic import BaseModel
+
+        from app.services.task_handlers.capabilities import HandlerCapabilities, Operation
+        from app.services.task_handlers.registry import HandlerRegistry
+        from tests.test_handler_base import make_handler
+
+        class Item(BaseModel):
+            word: str
+
+        spec = {"Notes_JSON": JsonFieldSpec(item=Item, title="筆記", reorder="segmented", segments=("全部",))}
+        no_action = make_handler("r1", JSON_FIELDS=("Notes_JSON",), JSON_FIELD_SPECS=spec,
+                                 CAPABILITIES=HandlerCapabilities(update_json=Operation(supported=True)))
+        with pytest.raises(RuntimeError, match="沒有開放 move_item"):
+            HandlerRegistry().register(no_action)
+        caps = HandlerCapabilities(update_json=Operation(supported=True), actions=("move_item",))
+        no_segments = make_handler("r2", JSON_FIELDS=("Notes_JSON",), JSON_FIELD_SPECS=spec, CAPABILITIES=caps)
+        with pytest.raises(RuntimeError, match="沒有覆寫 item_segments"):
+            HandlerRegistry().register(no_segments)
+
 
 # =============================================================================
 # TG：長按選單的改時間、上移、下移（計畫書 P2）
@@ -204,13 +255,13 @@ def _labels(rows) -> list[str]:
 class TestTgMenu:
     def test_move_buttons_within_the_segment(self):
         rows, fp = _menu_rows("Interests", [A, X, B, C], 2)
-        assert [("上移", f"pp:mv:5:IN:2:{fp}:0"), ("下移", f"pp:mv:5:IN:2:{fp}:2")] in rows
+        assert [("上移", f"pp:mv:5:IN:2:{fp}:0:0"), ("下移", f"pp:mv:5:IN:2:{fp}:0:2")] in rows
 
     def test_no_move_up_at_the_top_or_down_at_the_bottom(self):
         rows, fp = _menu_rows("Interests", [A, X, B, C], 0)
-        assert [("下移", f"pp:mv:5:IN:0:{fp}:1")] in rows
+        assert [("下移", f"pp:mv:5:IN:0:{fp}:0:1")] in rows
         rows, fp = _menu_rows("Interests", [A, X, B, C], 3)
-        assert [("上移", f"pp:mv:5:IN:3:{fp}:1")] in rows
+        assert [("上移", f"pp:mv:5:IN:3:{fp}:0:1")] in rows
         # 劃掉的那一段只有一筆：都不顯示
         rows, _ = _menu_rows("Interests", [A, X, B, C], 1)
         assert "上移" not in _labels(rows) and "下移" not in _labels(rows)
@@ -228,27 +279,75 @@ class TestTgMenu:
 
 
 class TestTgMove:
-    def test_move_runs_the_action_and_shows_the_menu_again(self):
-        from tests.test_bot_replies import _assert_tg_html, _fsm, _sent
-        from tests.test_person_item_edit import _tap
+    @staticmethod
+    def _services(items_after):
         from tests.test_person_profile_bot import _card_service, _note, _note_service
 
-        note_service, card_service = _note_service(), _card_service(_note(Interests=json.dumps([A, X, B, C])))
+        return _note_service(), _card_service(_note(Interests=json.dumps(items_after)))
+
+    def test_move_runs_the_action_and_shows_the_menu_at_the_new_place(self):
+        from tests.test_bot_replies import _assert_tg_html, _fsm, _sent
+        from tests.test_person_item_edit import _tap
+
+        # 讀到的是移動後的清單：C 已經是「有效」的第 0 筆
+        note_service, card_service = self._services([C, A, X, B])
         fp = item_fingerprint(C)
-        query = _tap(f"pp:mv:5:IN:3:{fp}:1", _fsm(), note_service, card_service)
+        query = _tap(f"pp:mv:5:IN:3:{fp}:0:0", _fsm(), note_service, card_service)
         note_service.run_action.assert_awaited_once_with(
-            5, "move_item", {"field": "Interests", "index": 3, "fingerprint": fp, "to": 1}
+            5, "move_item", {"field": "Interests", "index": 3, "fingerprint": fp, "segment": "有效", "to": 0}
         )
         (text,) = _sent(query.message.answer)
         _assert_tg_html(text)
-        assert text.startswith("已移到這一段的第 2 筆")
+        assert text.startswith("已移到「有效」的第 1 筆")
+        rows = query.message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+        # 新位置是段頭：只有下移，按鈕帶的是新的序號 0
+        assert [("下移", f"pp:mv:5:IN:0:{fp}:0:1")] in [[(b.text, b.callback_data) for b in row] for row in rows]
 
-    def test_time_ordered_list_button_is_stale(self):
+    def test_same_content_twice_still_finds_the_moved_one(self):
+        """同內容的兩筆指紋相同：用移動後的位置找，不會回「已經變了」（其實已經移好）。"""
         from tests.test_bot_replies import _fsm, _sent
         from tests.test_person_item_edit import _tap
 
-        query = _tap("pp:mv:5:PR:0:abc:1", _fsm())
-        assert "按鈕已失效" in _sent(query.message.answer)[0]
+        note_service, card_service = self._services([B, A, dict(A)])
+        query = _tap(f"pp:mv:5:IN:0:{item_fingerprint(A)}:0:1", _fsm(), note_service, card_service)
+        assert _sent(query.message.answer)[0].startswith("已移到「有效」的第 2 筆")
+
+    def test_menu_failure_after_the_move_still_says_it_moved(self):
+        from app.infrastructure.anki.client import AnkiConnectError
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _tap
+        from tests.test_person_profile_bot import _note_service
+
+        card_service = mock.MagicMock()
+        card_service.get_note = mock.AsyncMock(side_effect=AnkiConnectError("timeout"))
+        query = _tap(f"pp:mv:5:IN:3:{item_fingerprint(C)}:0:0", _fsm(), _note_service(), card_service)
+        (text,) = _sent(query.message.answer)
+        assert text.startswith("已移到「有效」的第 1 筆") and "重新打開清單" in text
+
+    def test_changed_segment_offers_the_list_with_the_reason(self):
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _tap
+
+        note_service, card_service = self._services([A, B])
+        note_service.run_action.side_effect = JsonItemChangedError("「有效」這一段現在只有 2 筆，移不到第 4 筆")
+        query = _tap(f"pp:mv:5:IN:0:{item_fingerprint(A)}:0:3", _fsm(), note_service, card_service)
+        (text,) = _sent(query.message.answer)
+        assert "這一段現在只有 2 筆" in text
+        rows = query.message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+        assert rows[0][0].callback_data == "pp:ls:5:IN"
+
+    @pytest.mark.parametrize("data", ["pp:mv:5:PR:0:abc:0:1", "pp:mv:5:IN:0:abc:9:1"])
+    def test_stale_buttons(self, data):
+        """依時間排的清單、不存在的段：按鈕已失效。"""
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _tap
+
+        query = _tap(data, _fsm())
+        assert "按鈕已失效" in _sent(query.message.answer)[-1]
+
+    def test_callback_data_fits_telegram(self):
+        longest = f"pp:mv:{10**13}:SN:999:{'z' * 8}:3:999"
+        assert len(longest.encode()) <= 64
 
 
 class TestTgChangeTime:
@@ -284,7 +383,37 @@ class TestTgChangeTime:
         query = _tap(f"pp:te:5:G:0:{item_fingerprint(gift)}", state, _note_service(), card_service)
         data = _run_state(state)
         assert data["edit"]["invalid"] == ["direction"] and data["edit"]["only"] == []
-        assert "修改禮物" in _sent(query.message.answer)[0]
+        assert "修改禮物" in _sent(query.message.answer)[0] and "所以每一步都會問" in _sent(query.message.answer)[0]
+
+
+class TestTgChangeTimeRedo:
+    def test_redo_after_a_rejected_save_asks_only_the_time_again(self):
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _skip_to_preview, _tap
+        from tests.test_person_profile_bot import _card_service, _note, _note_service
+
+        job = {"company": "QBC", "title": "QA", "start": "2025", "added": "2026-11-08", "ended": ""}
+        state, note_service = _fsm(), _note_service()
+        card_service = _card_service(_note(Company=json.dumps([job])))
+        _tap(f"pp:te:5:CO:0:{item_fingerprint(job)}", state, note_service, card_service)
+        _skip_to_preview(state, note_service, card_service)
+        note_service.run_action.side_effect = InvalidNoteFieldsError("離職早於到職")
+        _tap("pp:save", state, note_service, card_service)
+        query = _tap("pp:redo", state, note_service, card_service)
+        assert "到職" in _sent(query.message.answer)[-1]
+        assert _run_state(state)["edit"]["only"] == ["start", "end"]
+
+    def test_broken_time_key_stays_time_only(self):
+        from tests.test_bot_replies import _fsm
+        from tests.test_person_item_edit import _tap
+        from tests.test_person_profile_bot import _card_service, _note, _note_service
+
+        gift = {"item": "咖啡豆", "direction": "given", "date": "2026/13/01"}
+        state = _fsm()
+        card_service = _card_service(_note(Gifts_JSON=json.dumps([gift])))
+        _tap(f"pp:te:5:G:0:{item_fingerprint(gift)}", state, _note_service(), card_service)
+        data = _run_state(state)
+        assert data["edit"]["invalid"] == ["date"] and data["edit"]["only"] == ["date"]
 
 
 def _run_state(state):

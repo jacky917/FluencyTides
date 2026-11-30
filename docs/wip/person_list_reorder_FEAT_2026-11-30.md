@@ -4,8 +4,8 @@
 |---|---|
 | **創建日期** | 2026-11-30 |
 | **性質** | 後端：新動作 `move_item`、可排序清單與時間欄位的名單；TG：長按選單加「改時間」「上移」「下移」；網頁：排序模式（C 方案）與「改時間」 |
-| **狀態** | 🚧 P1–P3 完成（2026-11-30，分支 `claude/person-list-reorder-cdc195`，只 commit、未開 PR）；待總結審查。實作紀錄見 §7 |
-| **範圍** | 後端 `person_profile_handler.py`、`schemas/person_profile.py`、`capabilities.py`、`note_service.py`、`schemas/notes.py`；TG `bot/handlers/person_profile.py`、`bot/utils/person_profile_view.py`；前端 `JsonFieldEditor.tsx`、`CardDetailModal.tsx`、`PersonItemMenu.tsx`、`lib/noteActions.ts`、新的排序模式元件 |
+| **狀態** | 🚧 P1–P3 與總結審查的修正完成（2026-11-30，分支 `claude/person-list-reorder-cdc195`，只 commit、未開 PR）。實作紀錄見 §7 |
+| **範圍** | 後端 `person_profile_handler.py`、`schemas/person_profile.py`、`capabilities.py`、`note_service.py`、`schemas/notes.py`；TG `bot/handlers/person_profile.py`；前端 `JsonFieldEditor.tsx`、`CardDetailModal.tsx`、`PersonItemMenu.tsx`、`lib/noteActions.ts`、新的排序模式元件 |
 | **不做** | 卡面模板不改（Anki 的 iframe 卡面不能拖）；不碰 `feat/fill-diff-style` 改的 `ProposalEditor`、`PersonFillDialog`、`DiffCard` |
 | **關聯** | 卡面深連結計畫書 `docs/wip/card_face_deep_links_web_FEAT_2026-11-29.md`（`pitm`、`personItemMenu`）；工作經歷計畫書 §15、§16（事件時間、`edit_item`）；json_field_editor 計畫（整欄編輯） |
 
@@ -24,7 +24,7 @@
 1. 長按選單有「改時間」：只問時間那幾步，網頁則直接跳到那一筆的時間欄位。
 2. 新動作 `move_item`：在同一段裡把一筆移到指定位置，TG 與網頁都用它。
 3. 「哪些清單能調順序、怎麼分段」只寫一份，放在後端；前端從 handler 資訊與筆記詳情讀，不自己再寫一份。
-4. 網頁有排序模式（C 方案：把手、原位留虛線框、按「完成」離開），手機觸控與滑鼠都能用。
+4. 網頁有排序模式（C 方案：把手、虛線框標出放下的位置、按「完成」離開），手機觸控與滑鼠都能用。
 
 ## 3. 現況
 
@@ -57,10 +57,13 @@
 ### D1 `move_item` 的參數：目標位置是「段內的位置」
 
 ```json
-{ "field": "Interests", "index": 4, "fingerprint": "ab12…", "to": 0 }
+{ "field": "Interests", "index": 4, "fingerprint": "ab12…", "segment": "有效", "to": 0 }
 ```
 
-- `field`、`index`、`fingerprint`：和其他動作相同，用 `resolve_index` 找到那一筆。
+- `field`、`index`、`fingerprint`：和其他動作相同，用 `resolve_index` 找到那一筆。`fingerprint` 必填（重送不多移要靠它找到同一筆）。
+- `segment`：呼叫端看到那一筆時它所在的段，必填（總結審查後加上）。
+  - 指紋不含劃掉日與待追蹤的狀態，那一筆在別處被劃掉或標成完成後指紋照樣對得上。不比對的話，`to` 會被套用在它新的那一段裡，回應卻是成功。
+  - 不符時回 `JsonItemChangedError`（409）；段名不是那個清單的段時是 `ActionContractError`。
 - `to`：移動後那一筆**在它那一段裡**的位置（0 起算）。
   - 能一次移動多格：網頁拖放直接送放下的位置。
   - TG 的上移、下移送「目前位置 ± 1」，位置在顯示選單時算好。
@@ -80,14 +83,13 @@
 
 - `schemas/person_profile.py` 新增：
   - `TIME_ORDERED_LISTS`：卡面依時間排的清單（經歷、學歷、讚美素材、互動紀錄、禮物、目標）。
-  - `REORDERABLE_LISTS`：所有清單扣掉 `TIME_ORDERED_LISTS`。
   - `LIST_SEGMENTS`：每個可排序清單的段名，依卡面的順序。
     - 會變的欄位：`有效`、`已劃掉`；工作經歷：`現職`、`以前`。
     - 待追蹤：`下次要問`、`我答應的`、`對方答應的`、`已完成`。
     - 家人、重要日期、聯絡方式：一段 `全部`。
   - `item_segment(field, item)`：那一筆屬於哪一段，不屬於任何一段時是 `None`。
     - 會變的欄位用 `is_active`，和卡面的 `isActiveEntry` 相同；沒有內容的（`entry_text` 是空的）為 `None`。
-    - 待追蹤：已完成的是 `已完成`；進行中的依種類，種類不認得時為 `None`（卡面也不顯示）。
+    - 待追蹤：已完成的是 `已完成`；進行中的依種類（沒有種類的當成 `ask`），種類不認得時為 `None`（卡面也不顯示）。
   - `ITEM_TIME_KEYS`：每個清單的時間欄位。會變的欄位就是 `HISTORY_PERIOD_KEYS`；其他清單是互動 `date`、待追蹤 `due`、禮物 `date`、重要日期 `date`、目標 `target`。都必須是 `ITEM_EDIT_KEYS` 的子集，順序也相同。
 - 段名直接當成段的鍵，網頁也直接顯示。
 - 測試 `test_person_profile_template.py` 比對卡面模板：
@@ -143,7 +145,7 @@
 - 正在排的那一段：每一筆左邊有把手 ⠿。
 - 拖動：
   - 拖的那一筆跟著手指或滑鼠走，稍微浮起（陰影）。
-  - 原位留淡藍虛線空框（`--tint` 底、`--tint-border` 虛線框），框會跟著移到放下的位置。
+  - 放下的位置顯示淡藍虛線空框（`--tint` 底、`--tint-border` 虛線框），一開始在原位，跟著移到放下的位置；其他列用位移讓出位置。
 - 其他段變淡，標示「不能拖進來」。不屬於任何一段的（格式不對）列在最後，也變淡。
 - 標題列有「完成」，按了離開排序模式，回到表單。
 - 觸控與滑鼠都用 Pointer Events：
@@ -166,14 +168,14 @@
 
 ### P1 基礎設施（後端）
 
-1. `schemas/person_profile.py`：`TIME_ORDERED_LISTS`、`REORDERABLE_LISTS`、`LIST_SEGMENTS`、`item_segment`、`ITEM_TIME_KEYS`，附一致性的 `assert`。
+1. `schemas/person_profile.py`：`TIME_ORDERED_LISTS`、`LIST_SEGMENTS`、`item_segment`、`ITEM_TIME_KEYS`，附一致性的 `assert`。
 2. `person_profile_handler.py`：
    - `_MoveItem` 參數模型（`field`、`index`、`fingerprint`、`to`）。
    - `move_item` 函式與動作分支，登記進 `ACTIONS`、`ACTION_PARAMS`。
    - `item_segments` 覆寫。
    - `JSON_FIELD_SPECS` 帶 `reorder`、`segments`、`time_keys`。
 3. `capabilities.py`、`base.py`、`note_service.py`、`schemas/notes.py`：`JsonFieldSpec` 與輸出模型的新鍵，`json_field_state` 的 `segments`。
-4. `shared/web_action_requests.json` 補 `menu.move`；前端 `actionContract.test.ts` 先標待 P3 補上（要看那個測試的寫法）。
+4. `shared/web_action_requests.json` 補 `reorder.move`；前端 `actionContract.test.ts` 用 `moveItemParams` 產生同一份。
 5. 測試：
    - `move_item` 的上移、下移、一次多格、穿插別段、重送不多移、超出範圍、不開放的清單、格式不對的一筆。
    - 卡面模板的排序規則和 `TIME_ORDERED_LISTS` 一致。
@@ -197,14 +199,14 @@
    - 放下位置：依指標的 y 與各列的中線算出段內位置。
    - 樂觀更新後的順序。
    - `move_item` 的參數。
-3. 新元件 `components/notes/ListReorder.tsx`：排序模式（D7）。
+3. 新元件 `components/ListReorder.tsx`：排序模式（D7）。
 4. `JsonFieldEditor.tsx`：
    - 依 `reorder` 決定要不要顯示上移、下移，以及標題列的「調整順序」。
    - 長按一筆的標題列進入排序模式。
    - `onEdit` 可以指定要聚焦的欄位（改時間用）。
 5. `noteActions.ts`：`personItemMenu` 加「改時間」「調整順序」。`PersonItemMenu.tsx` 處理這兩種新的項目。
-6. `CardDetailModal.tsx`：記住目前在排序的是哪一欄、哪一段，把排序模式接進去。
-7. 測試：`listReorder` 的純函式、`personItemMenu` 的新項目、`actionContract` 的 `menu.move`。
+6. `JsonFieldEditor.tsx` 記住目前在排序的是哪一段（`Sorting`）；`CardDetailModal.tsx` 把「調整順序」接到每一筆的選單。
+7. 測試：`listReorder` 的純函式、`personItemMenu` 的新項目、`actionContract` 的 `reorder.move`。
 8. 瀏覽器實測（假後端）：手機寬度與桌面、亮暗兩種主題，拖動、失敗恢復、完成離開，並附截圖。
 
 ## 6. 完成的樣子
@@ -255,3 +257,30 @@
   - 編輯器長按一筆的標題：進入排序模式並標出那一筆；清單有未儲存的修改時不進入，提示先儲存。
   - 手機寬度（375×812）亮、暗兩種主題、桌面暗色的拖動中截圖。拖動中的畫面是用 JS 送 Pointer Events 拍的（工具的拖動不能停在中途）。
 - 沒有驗證：真的手機上的觸控拖動（模擬器的點擊是滑鼠事件）、真的 Anki 與 TG。
+
+### 總結審查（`/multi-review all`）後的修正
+
+六個面向（code、tests、errors、types、comments，最後 simplify）。code-reviewer 沒有信心分數 80 以上的問題；其他面向指出的重要問題都已修正：
+
+- **換了段的那一筆**：`move_item` 加必填的 `segment`，`fingerprint` 改必填。那一筆在別處被劃掉、標成完成後再移，回 409，不會在新的那一段裡排。
+  - TG 的按鈕多一欄段的序號：`pp:mv:{note}:{code}:{index}:{fp}:{segment}:{to}`。
+  - 網頁按下時就記住那一筆的序號與指紋（拖動中清單重新讀取時，放開才查會送出換到那個位置的另一筆）。
+- **TG 移動成功卻報失敗**：
+  - 移完用「那一段的第 `to` 筆」找新位置，同內容的兩筆也找得到。
+  - 重新顯示選單失敗時，照樣說已經移好，附「打開清單」。
+  - 先拿掉舊選單的按鈕：它們帶的是絕對位置，晚點再按會把那一筆移回去。
+- **知識圖譜頁打開的編輯視窗不會更新**：那裡的筆記快取是 `['note', 'handler', …]`，具名動作之後也一起重新讀（既有的問題，排序模式的樂觀更新讓它最明顯：移好後畫面跳回舊順序）。
+- **訊息與檢查**：
+  - 那一段變短、移不到時的訊息改成「請照最新的清單再移一次」；TG 上移、下移被拒時附上這個原因，不再說成「這一筆已經改過」。
+  - 「改時間」因時間以外的值格式不對而改成整筆修改時，標題下說明原因。
+  - 待追蹤的段名與 `LIST_SEGMENTS` 互相檢查；會變的欄位一定兩段。
+  - 註冊表檢查分段排序的 handler 有覆寫 `item_segments`（沒覆寫時網頁的排序模式會靜靜地不出現）。
+  - 「改時間」的鍵對不上表單欄位時記 warning、改聚焦第一個；排序位置對不上清單時記 error。
+- **註解**：`item_segment`（不認得種類的待追蹤卡面不顯示，不是「另外列出」）、`ListReorder` 的虛線框位置等和實作不符的描述。
+- **測試**：換段被拒、必填參數、段名不存在、註冊表的兩項檢查、TG 移動後依新位置顯示選單、同內容兩筆、重新顯示失敗、被拒時的原因、改時間的「重新修改」、時間本身格式不對時仍只問時間、`rowKeys`。
+
+沒有修的小問題：
+
+- 拖動中自動捲動只在指標移動時捲一步，停在邊緣不動不會繼續捲。
+- 卡面模板的排序規則測試用正規表示式比對原始碼，模板重構時可能要跟著改。
+- TG 測試從其他測試模組 import helper（既有寫法）。

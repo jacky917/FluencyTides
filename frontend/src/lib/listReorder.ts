@@ -102,7 +102,23 @@ export function rowShift(position: number, from: number, over: number, pitch: nu
 }
 
 /**
- * 把第 `from` 個移到第 `to` 個之後的新順序（不改原陣列）。
+ * 每一列的 React 鍵：指紋加上第幾個同指紋的（同內容的兩筆指紋相同）。用序號當鍵的話，移動後新的順序一到，
+ * 同一個 DOM 元素會換成另一筆（焦點、動畫都跟著跑掉）。
+ * Stable row keys: the fingerprint plus its occurrence.
+ * @param fingerprints - 每一筆的指紋。Each item's fingerprint.
+ * @returns 和 `fingerprints` 一一對應的鍵。One key per item.
+ */
+export function rowKeys(fingerprints: readonly string[]): string[] {
+  const seen = new Map<string, number>()
+  return fingerprints.map((fingerprint) => {
+    const count = seen.get(fingerprint) ?? 0
+    seen.set(fingerprint, count + 1)
+    return `${fingerprint}#${count}`
+  })
+}
+
+/**
+ * 移動後的新順序：第 `from` 個放到位置 `to`（不改原陣列）。
  * The order after moving `from` to `to`.
  * @param order - 原本的順序。The order.
  * @param from - 移動的那一個。The one moved.
@@ -117,14 +133,22 @@ export function movePreview<T>(order: readonly T[], from: number, to: number): T
 }
 
 /**
- * `move_item` 的參數：把那一筆移到它那一段的第 `to` 個位置（0 起算，計畫書 D1）。
+ * `move_item` 的參數：把那一筆移到它那一段的第 `to` 個位置（0 起算，計畫書 D1）。帶上看到它時的段：
+ * 那一筆在別處被劃掉、標成完成時指紋不變，後端靠段名發現它已經換段（回 409）。
  * The parameters of `move_item`.
  * @param field - 清單。The list.
  * @param index - 那一筆目前的序號。The item's index.
  * @param fingerprint - 那一筆的指紋。The item's fingerprint.
+ * @param segment - 看到它時它所在的段。The segment it was seen in.
  * @param to - 移動後在段內的位置。The position within the segment after the move.
  * @returns 參數。The parameters.
  */
-export function moveItemParams(field: string, index: number, fingerprint: string, to: number): Record<string, unknown> {
-  return { field, index, fingerprint, to }
+export function moveItemParams(
+  field: string,
+  index: number,
+  fingerprint: string,
+  segment: string,
+  to: number,
+): Record<string, unknown> {
+  return { field, index, fingerprint, segment, to }
 }

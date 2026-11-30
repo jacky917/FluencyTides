@@ -636,20 +636,22 @@ async def on_person_button(
                 message, state, card_service, _int_arg(parts, 2), "Company", _int_arg(parts, 3), _arg(parts, 4)
             )
         elif verb in ("te", "ie"):
-            # ie 是「修改」，te 是「改時間」（只問時間那幾步，person_list_reorder 計畫書 D8；聊天紀錄裡舊的「修改時間」
-            # 按鈕也是 te，意思相同）
+            # ie 是「修改」，te 是「改時間」（只問時間那幾步，person_list_reorder 計畫書 D8）。聊天紀錄裡舊的「修改時間」
+            # 按鈕也是 te：以前進整筆修改，現在一樣只問時間
             await _start_item_edit(
                 message, state, card_service, _int_arg(parts, 2), _list_arg(parts, 3), _int_arg(parts, 4), _arg(parts, 5),
                 time_only=verb == "te",
             )
         elif verb == "mv":
-            # 上移、下移：最後一段是移動後在那一段裡的位置（move_item 的 to，計畫書 D1）
+            # 上移、下移：callback data 的最後兩欄是卡面的哪一段（LIST_SEGMENTS 的序號）與移動後在那一段裡的位置
+            # （move_item 的 segment、to，計畫書 D1）
             field_name = _list_arg(parts, 3)
             if field_name not in LIST_SEGMENTS:
                 raise _StaleButton
+            segment = LIST_SEGMENTS[field_name][_index_arg(parts, 6, len(LIST_SEGMENTS[field_name]))]
             await _move_item(
                 message, note_service, card_service, _int_arg(parts, 2), field_name, _int_arg(parts, 4), _arg(parts, 5),
-                _int_arg(parts, 6),
+                segment, _int_arg(parts, 7),
             )
         elif verb == "st":
             status = "done" if _arg(parts, 5) == "d" else "open"
@@ -709,7 +711,8 @@ async def on_person_button(
         if target is None:
             await _reply_error(message, e)
         else:
-            await _reply_item_changed(message, *target)
+            # 上移、下移被拒時多半是那一段變了（不是那一筆變了）：附上後端說的原因
+            await _reply_item_changed(message, *target, reason=e.message if verb == "mv" else None)
     except (FluencyTidesError, AnkiConnectError) as e:
         await _reply_error(message, e)
 
@@ -739,7 +742,7 @@ def _button_list(parts: list[str]) -> tuple[int, str] | None:
 
 
 async def _reply_item_changed(
-    message: types.Message, note_id: int, field_name: str, *, unsaved: str | None = None
+    message: types.Message, note_id: int, field_name: str, *, unsaved: str | None = None, reason: str | None = None
 ) -> None:
     """Ask the user to reopen the list because the entry has changed or is gone.
 
@@ -750,10 +753,12 @@ async def _reply_item_changed(
     list.
 
     舊訊息的按鈕帶的是舊的序號與指紋。``unsaved`` 是修改到一半的預覽（已轉義）：附上剛才輸入的內容，
-    使用者重新打開清單後可以照著再改。
+    使用者重新打開清單後可以照著再改。``reason`` 是後端說的原因（未轉義），有給時取代「已經改過或不在了」。
     """
     title = escape_tg(view.list_title(field_name))
-    if unsaved:
+    if reason:
+        text = f"❌ {escape_tg(reason)}"
+    elif unsaved:
         text = (f"❌ 剛才的修改沒有儲存：這一筆{title}已經改過或不在了。以下是剛才輸入的內容，重新打開清單後可以照著再改："
                 f"\n\n{unsaved}")
     else:
@@ -1165,17 +1170,17 @@ async def _send_item_menu(
     在段頭、段尾不顯示（person_list_reorder 計畫書 D1、D8）。
 
     Args:
-        prefix: a line shown above the entry (for example the result of the move just made)
-            顯示在那一筆上面的一行（例如剛才移動的結果）
+        prefix: a line shown above the entry (for example the result of the move just made); already HTML-escaped
+            顯示在那一筆上面的一行（例如剛才移動的結果）；已經轉義成 HTML
     """
     loaded = await _load(card_service, note_id)
     if loaded is None:
-        await message.answer(CARD_NOT_FOUND)
+        await message.answer(prefix + CARD_NOT_FOUND, parse_mode="HTML")
         return
     fields, lists = loaded
     if field_name in view.broken_lists(fields):
         # 壞掉的清單讀成空的：不要說成「這一筆變了」，同步再多次也不會好
-        await message.answer(f"❌ 這張卡的「{escape_tg(view.list_title(field_name))}」資料格式壞了，請在網頁或 Anki 修正。",
+        await message.answer(prefix + f"❌ 這張卡的「{escape_tg(view.list_title(field_name))}」資料格式壞了，請在網頁或 Anki 修正。",
                              parse_mode="HTML")
         return
     items = lists.get(field_name, [])
@@ -1229,9 +1234,11 @@ def _move_row(ref: str, field_name: str, items: list[object], index: int) -> lis
             那一筆的序號
 
     Returns:
-        the buttons (``pp:mv:{ref}:{to}``, ``to`` being the position within the segment after the move); empty
-        when the list's order cannot be changed by hand or the entry belongs to no segment
-        按鈕（``pp:mv:{ref}:{to}``，``to`` 是移動後在那一段裡的位置）；清單不能手動調順序或那一筆不屬於任何一段時為空
+        the buttons (``pp:mv:{ref}:{segment}:{to}``: ``segment`` is the index of the entry's segment in
+        :data:`LIST_SEGMENTS`, ``to`` the position within it after the move); empty when the list's order cannot be
+        changed by hand, the entry belongs to no segment, or it is alone in its segment
+        按鈕（``pp:mv:{ref}:{segment}:{to}``：``segment`` 是那一段在 ``LIST_SEGMENTS`` 裡的序號，``to`` 是移動後在那一段
+        裡的位置）；清單不能手動調順序、那一筆不屬於任何一段，或那一段只有它一筆時為空
     """
     if field_name not in LIST_SEGMENTS:
         return []
@@ -1240,11 +1247,12 @@ def _move_row(ref: str, field_name: str, items: list[object], index: int) -> lis
         return []
     peers = [i for i, item in enumerate(items) if item_segment(field_name, item) == segment]
     position = peers.index(index)
+    code = LIST_SEGMENTS[field_name].index(segment)
     row = []
     if position > 0:
-        row.append(_button("上移", f"pp:mv:{ref}:{position - 1}"))
+        row.append(_button("上移", f"pp:mv:{ref}:{code}:{position - 1}"))
     if position < len(peers) - 1:
-        row.append(_button("下移", f"pp:mv:{ref}:{position + 1}"))
+        row.append(_button("下移", f"pp:mv:{ref}:{code}:{position + 1}"))
     return row
 
 
@@ -1256,23 +1264,47 @@ async def _move_item(
     field_name: str,
     index: int,
     fingerprint: str,
+    segment: str,
     to: int,
 ) -> None:
     """Move one entry within its card-face segment (``move_item``), then show its menu again.
 
     在卡面的同一段裡移動一筆（``move_item``），之後再顯示它的選單。
 
-    Showing the menu again lets the user keep pressing 「上移」「下移」 until the entry is in place. The buttons
-    carry the target position, so pressing an old button again does not move the entry further.
+    The old menu loses its buttons first: they carry absolute positions, so pressing one later would move the
+    entry back. Showing the menu again lets the user keep pressing 「上移」「下移」 until the entry is in place.
+    Once written, the move is reported as done even if showing the menu again fails.
 
-    再顯示一次選單，使用者可以一直按到位置對為止。按鈕帶的是目標位置，重按舊的按鈕不會越移越遠。
+    先拿掉舊選單的按鈕：它們帶的是絕對位置，晚點再按會把那一筆移回去。再顯示一次選單，使用者可以一直按到位置對
+    為止。寫入之後，就算重新顯示選單失敗，也照樣說已經移好。
+
+    Args:
+        segment: the segment the entry was in when the menu was shown
+            顯示選單時那一筆所在的段
+        to: the entry's position within the segment after the move (0-based)
+            移動後在那一段裡的位置（0 起算）
     """
-    warning = await note_service.run_action(
-        note_id, "move_item", {"field": field_name, "index": index, "fingerprint": fingerprint, "to": to}
-    )
-    # 移動不改內容，指紋不變：依指紋找到它的新位置
-    await _send_item_menu(message, card_service, note_id, field_name, index, fingerprint,
-                          prefix=f"已移到這一段的第 {to + 1} 筆（卡面同步後更新）。" + sync_suffix(warning) + "\n\n")
+    await _remove_buttons_quietly(message)
+    warning = await note_service.run_action(note_id, "move_item", {
+        "field": field_name, "index": index, "fingerprint": fingerprint, "segment": segment, "to": to,
+    })
+    done = f"已移到「{segment}」的第 {to + 1} 筆（卡面同步後更新）。" + sync_suffix(warning)
+    try:
+        # 移動後它是那一段的第 to 筆：用那個序號找（同內容的兩筆指紋相同，只靠指紋會找不到）
+        loaded = await _load(card_service, note_id)
+        items = loaded[1].get(field_name, []) if loaded else []
+        peers = [i for i, item in enumerate(items) if item_segment(field_name, item) == segment]
+        new_index = peers[to] if to < len(peers) else index
+        await _send_item_menu(message, card_service, note_id, field_name, new_index, fingerprint,
+                              prefix=escape_tg(done) + "\n\n")
+    except (FluencyTidesError, AnkiConnectError) as e:
+        # 已經寫入：不能報成失敗，只是重新顯示選單失敗（別處剛改過、Anki 暫時連不上）
+        logger.warning("人脈卡 note %s：%s 已移到「%s」第 %s 筆，重新顯示選單失敗: %s", note_id, field_name, segment,
+                       to + 1, e)
+        await message.answer(escape_tg(done) + "\n要繼續調整請重新打開清單。", reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[_button("打開清單", f"pp:ls:{note_id}:{view.CODE_OF_LIST[field_name]}"),
+                              _button("回摘要", f"pp:s:{note_id}")]],
+        ), parse_mode="HTML")
 
 
 async def _set_item_hidden(
@@ -1654,19 +1686,21 @@ async def _start_item_edit(
         logger.info("人脈卡 note %s %s #%s 的 %s 格式不對: %r", note_id, field_name, found + 1, invalid,
                     {key: entry.get(key) for key in invalid})
     time_keys = ITEM_TIME_KEYS.get(field_name, ()) if time_only else ()
+    fallback = ""
     if time_keys and set(invalid) - set(time_keys):
         logger.info("人脈卡 note %s %s #%s 改時間：時間以外有格式不對的值 %s，改成整筆修改", note_id, field_name,
                     found + 1, invalid)
         time_keys = ()
+        fallback = "\n<i>這一筆還有時間以外格式不對的值，要一起修正才能儲存，所以每一步都會問。</i>"
     await state.clear()
     await state.set_state(PersonStates.add_step)
-    # edit 帶原值（儲存時比對：同內容的兩筆指紋相同，序號過時可能對到另一筆）；only＝改時間只問的鍵
+    # edit 帶原值（儲存時比對：同內容的兩筆指紋相同，序號過時可能對到另一筆）；only＝改時間只問的鍵，空的＝整筆都問
     await state.update_data(nid=note_id, field=field_name, step=0, item=prefill, edit={
         "index": found, "fingerprint": item_fingerprint(entry), "invalid": invalid,
         "expected": {key: entry.get(key) for key in keys}, "only": list(time_keys),
     })
     heading = f"改{escape_tg(title)}的時間" if time_keys else f"修改{escape_tg(title)}"
-    await message.answer(f"<b>{heading}</b>\n{view.item_line(field_name, entry)}", parse_mode="HTML")
+    await message.answer(f"<b>{heading}</b>\n{view.item_line(field_name, entry)}{fallback}", parse_mode="HTML")
     await _ask_step(message, state)
 
 

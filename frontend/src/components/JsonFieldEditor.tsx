@@ -137,8 +137,11 @@ export function JsonFieldEditor({
   }, [highlight, items.length])
   const focusItem = (index: number, key?: string) => {
     setHighlight(index)
-    const target = key ?? fields[0]?.key
-    if (target) document.getElementById(`json-${field}-${index}-${target}`)?.focus()
+    const byKey = key ? document.getElementById(`json-${field}-${index}-${key}`) : null
+    // 「改時間」的鍵來自後端的 time_keys：對不上表單的欄位時記下來，改聚焦第一個
+    if (key && !byKey) console.warn(`[JsonFieldEditor] ${field} 第 ${index + 1} 筆沒有 ${key} 的輸入框，改聚焦第一個`)
+    const first = fields[0] ? document.getElementById(`json-${field}-${index}-${fields[0].key}`) : null
+    ;(byKey ?? first)?.focus()
   }
 
   const editable = canEdit && state.error === null
@@ -157,7 +160,7 @@ export function JsonFieldEditor({
     }
     const segment = index === undefined ? headerSegment : (state.segments?.[index] ?? null)
     if (segment === null) {
-      toast.info('這一筆不能調整順序', { description: '格式不對的資料卡面另外列在最後，請先修正。' })
+      toast.info('這一筆不能調整順序', { description: '它的格式不對，不屬於卡面的任何一段，請先修正。' })
       return
     }
     setSorting({ segment, fingerprint: index === undefined ? null : (state.fingerprints[index] ?? null) })

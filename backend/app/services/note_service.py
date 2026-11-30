@@ -1354,12 +1354,13 @@ def json_field_state(raw: str, handler: BaseHandler | None = None, field_name: s
 
     Returns:
         ``{"items", "fingerprints", "version", "error", "segments"}``; ``fingerprints`` (and ``segments`` when it
-        is a list) match ``items`` one to one. When the field is corrupted, both lists are empty, ``segments`` is
-        ``None``, and ``error`` holds the message (it cannot be edited); otherwise ``error`` is ``None``.
-        ``segments`` is ``None`` for a list that is not segmented
+        is a list) match ``items`` one to one. When the field is corrupted, ``items`` and ``fingerprints`` are empty,
+        ``segments`` is ``None``, and ``error`` holds the message (it cannot be edited); otherwise ``error`` is
+        ``None``. ``segments`` is ``None`` for a list that is not segmented or when no handler is given
         ``{"items", "fingerprints", "version", "error", "segments"}``；``fingerprints``（以及是清單時的
-        ``segments``）和 ``items`` 一一對應。壞掉時兩個清單都是空的、``segments`` 為 ``None``、``error`` 為訊息
-        （不能編輯）；否則 ``error`` 為 ``None``。不分段的清單 ``segments`` 為 ``None``
+        ``segments``）和 ``items`` 一一對應。壞掉時 ``items`` 與 ``fingerprints`` 都是空的、``segments`` 為
+        ``None``、``error`` 為訊息（不能編輯）；否則 ``error`` 為 ``None``。不分段的清單、沒給 handler 時
+        ``segments`` 為 ``None``
     """
     try:
         items: list[object] = AnkiJsonFieldManager.parse_field_string(raw)
