@@ -1,0 +1,218 @@
+# FEAT — 人脈卡清單的「改時間」與拖動排序
+
+| 欄位 | 內容 |
+|---|---|
+| **創建日期** | 2026-11-30 |
+| **性質** | 後端：新動作 `move_item`、可排序清單與時間欄位的名單；TG：長按選單加「改時間」「上移」「下移」；網頁：排序模式（C 方案）與「改時間」 |
+| **狀態** | 📝 計畫書 |
+| **範圍** | 後端 `person_profile_handler.py`、`schemas/person_profile.py`、`capabilities.py`、`note_service.py`、`schemas/notes.py`；TG `bot/handlers/person_profile.py`、`bot/utils/person_profile_view.py`；前端 `JsonFieldEditor.tsx`、`CardDetailModal.tsx`、`PersonItemMenu.tsx`、`lib/noteActions.ts`、新的排序模式元件 |
+| **不做** | 卡面模板不改（Anki 的 iframe 卡面不能拖）；不碰 `feat/fill-diff-style` 改的 `ProposalEditor`、`PersonFillDialog`、`DiffCard` |
+| **關聯** | 卡面深連結計畫書 `docs/wip/card_face_deep_links_web_FEAT_2026-11-29.md`（`pitm`、`personItemMenu`）；工作經歷計畫書 §15、§16（事件時間、`edit_item`）；json_field_editor 計畫（整欄編輯） |
+
+---
+
+## 1. 問題
+
+- **改時間太繞**：清單的一筆記錯時間，只能用「修改」。TG 會從頭問一遍（工作經歷要問公司、職稱、起、訖、說明 5 步），只想改年月也得全部按過。
+- **排序只能在網頁的編輯器整欄改**：
+  - `JsonFieldEditor` 的上移、下移照原始清單的位置移動，按「儲存」才整欄寫回。
+  - 卡面卻是分段顯示的：有效的在上、劃掉的在下，每段照清單順序。編輯器裡把一筆移過劃掉的那筆，卡面上看不出變化。
+  - TG 不能調順序，後端也沒有「移動一筆」的動作。
+
+## 2. 目標
+
+1. 長按選單有「改時間」：只問時間那幾步，網頁則直接跳到那一筆的時間欄位。
+2. 新動作 `move_item`：在同一段裡把一筆移到指定位置，TG 與網頁都用它。
+3. 「哪些清單能調順序、怎麼分段」只寫一份，放在後端；前端從 handler 資訊與筆記詳情讀，不自己再寫一份。
+4. 網頁有排序模式（C 方案：把手、原位留虛線框、按「完成」離開），手機觸控與滑鼠都能用。
+
+## 3. 現況
+
+### 3.1 卡面的排序規則（`Person_Profile_Dark_front.html`）
+
+| 清單 | 卡面怎麼排 | 這次能不能調 |
+|---|---|---|
+| 會變的欄位（興趣、飲食、個性、現居等，`historyRow`） | 有效在上、劃掉在下，各段照清單順序 | ✅ |
+| 工作經歷 `Company`（`careerRow`） | 現職在上、以前在下，各段照清單順序 | ✅ |
+| 經歷 `Experiences`、學歷 `Education`、讚美素材 `Praise`（`byTime: true`） | 有效的依事件時間新到舊 | ❌ |
+| 互動紀錄 `Interactions_JSON` | 依日期新到舊 | ❌ |
+| 禮物 `Gifts_JSON` | 想要的在上，其他依日期 | ❌ |
+| 目標 `Goals_JSON` | 進行中依目標時間 | ❌ |
+| 待追蹤 `Followups_JSON` | 進行中的依種類分三組（下次要問、我答應的、對方答應的）放在「必看」，已完成的放在互動紀錄區；每組照清單順序 | ✅（分四段） |
+| 家人、重要日期、聯絡方式 | 照清單順序 | ✅（一段） |
+
+- 格式不對的項目（不是物件；會變的欄位沒有內容）：卡面另外列在最後，不屬於任何一段。
+- 隱藏的項目（`hidden: true`）留在原位，變成遮擋塊，排序不受影響。
+
+### 3.2 其他現況
+
+- 長按一筆的深連結是 `pitm`：
+  - 網頁攔下後打開編輯視窗，定位到那一筆並打開選單（`personItemMenu`）。
+  - Anki 手機版打開 TG 的 `_send_item_menu`。
+- `edit_item` 能改 `ITEM_EDIT_KEYS` 的每個鍵，包含事件時間（`HISTORY_PERIOD_KEYS`）。TG 的修改流程是 `_start_item_edit`，照 `edit_steps(field)` 一步一步問。
+- `JsonFieldEditor` 是通用元件，口說卡等其他 handler 也用；上移、下移是整欄編輯的一部分。
+
+## 4. 決策
+
+### D1 `move_item` 的參數：目標位置是「段內的位置」
+
+```json
+{ "field": "Interests", "index": 4, "fingerprint": "ab12…", "to": 0 }
+```
+
+- `field`、`index`、`fingerprint`：和其他動作相同，用 `resolve_index` 找到那一筆。
+- `to`：移動後那一筆**在它那一段裡**的位置（0 起算）。
+  - 能一次移動多格：網頁拖放直接送放下的位置。
+  - TG 的上移、下移送「目前位置 ± 1」，位置在顯示選單時算好。
+- 為什麼用段內的絕對位置，不用「移幾格」：
+  - **重送不會多移**：回應沒送到又按一次時，那一筆已經在 `to`，就不再寫入。用「移幾格」會再移一次。
+  - **跨段在參數上就表達不出來**：位置只在同一段裡算，不必另外檢查「有沒有移到別段」。
+- 拒絕的情況：
+  - 那一筆不屬於任何一段（格式不對）：`InvalidNoteFieldsError`。
+  - `to` 超出那一段的範圍：`JsonItemChangedError`（多半是清單在別處改過，請同步後再試）。
+  - 清單不開放排序：`ActionContractError`（呼叫端的錯）。
+- 怎麼移：段內的其他項目、別段的項目相對順序都不變。
+  - 往上移：放到段內第 `to` 筆的前面。
+  - 往下移：放到段內第 `to` 筆的後面。
+  - 別段的項目在原始清單裡的位置不動（例如劃掉的穿插在有效的中間，也照樣留在原處）。
+
+### D2 可排序清單與分段只放在後端一份
+
+- `schemas/person_profile.py` 新增：
+  - `TIME_ORDERED_LISTS`：卡面依時間排的清單（經歷、學歷、讚美素材、互動紀錄、禮物、目標）。
+  - `REORDERABLE_LISTS`：所有清單扣掉 `TIME_ORDERED_LISTS`。
+  - `LIST_SEGMENTS`：每個可排序清單的段名，依卡面的順序。
+    - 會變的欄位：`有效`、`已劃掉`；工作經歷：`現職`、`以前`。
+    - 待追蹤：`下次要問`、`我答應的`、`對方答應的`、`已完成`。
+    - 家人、重要日期、聯絡方式：一段 `全部`。
+  - `item_segment(field, item)`：那一筆屬於哪一段，不屬於任何一段時是 `None`。
+    - 會變的欄位用 `is_active`，和卡面的 `isActiveEntry` 相同；沒有內容的（`entry_text` 是空的）為 `None`。
+    - 待追蹤：已完成的是 `已完成`；進行中的依種類，種類不認得時為 `None`（卡面也不顯示）。
+  - `ITEM_TIME_KEYS`：每個清單的時間欄位。會變的欄位就是 `HISTORY_PERIOD_KEYS`；其他清單是互動 `date`、待追蹤 `due`、禮物 `date`、重要日期 `date`、目標 `target`。都必須是 `ITEM_EDIT_KEYS` 的子集，順序也相同。
+- 段名直接當成段的鍵，網頁也直接顯示。
+- 測試 `test_person_profile_template.py` 比對卡面模板：
+  - `historyRow(…, { byTime: true })` 的欄位，加上用 `.sort(` 排的 JSON 清單，正好是 `TIME_ORDERED_LISTS`。
+  - 其他清單在模板裡都沒有排序。
+
+### D3 前端怎麼拿到
+
+- handler 資訊（`GET /handlers` 的 `json_field_specs`），每個清單多三個鍵：
+  - `reorder`：
+    - `"manual"`：預設值。編輯器的上移、下移，按儲存整欄寫回。口說卡等其他 handler 照舊。
+    - `"segmented"`：用排序模式，每次放開就呼叫 `move_item`。
+    - `"fixed"`：卡面自己排（依時間），編輯器不顯示上移、下移。
+  - `segments`：段名，依卡面順序；不是 `segmented` 時為空。
+  - `time_keys`：時間欄位；沒有時為空，網頁就不顯示「改時間」。
+- 筆記詳情的每個 JSON 欄位（`json_fields[field]`）多 `segments`：每一筆屬於哪一段，和 `items` 一一對應，不屬於任何一段的為 `null`。不是 `segmented` 的清單為 `null`。
+  - 規則因此只有後端一份，網頁不必再寫一份 `is_active`。
+- 後端的做法：
+  - `JsonFieldSpec` 多 `reorder`、`segments`、`time_keys` 三個屬性。
+  - `BaseHandler` 多 `item_segments(field, items)`，預設回 `None`；人脈卡實作。
+  - `json_field_state` 多收一個參數，算出 `segments`。
+
+### D4 寫入時機：每次放開就寫
+
+- 每次放開就呼叫 `move_item`：
+  - 畫面先換成新順序。
+  - 成功時換成回應的筆記。
+  - 失敗時恢復原本的順序，並顯示後端的原因（沿用 `useNoteAction`）。
+- 送出期間把手停用，一次只移一筆。
+- 編輯器有未儲存的修改時不能進排序模式，提示先儲存或放棄（排序會換掉這一欄的內容）。
+
+### D5 編輯器的上移、下移：人脈卡改用排序模式取代
+
+- 選的是「改用排序模式取代」，不是「上移、下移改成分段規則」：
+  - 編輯器的上移、下移是整欄編輯，要按儲存才寫回。排序模式是每次放開就寫。兩種並存，容易搞不清楚哪個存了、哪個還沒存。
+  - 分段規則只在排序模式寫一次，不必在編輯器再實作一次。
+- 依 `reorder` 決定：
+  - `segmented`：不顯示上移、下移，標題列有「調整順序」按鈕。
+  - `fixed`：不顯示上移、下移（卡面依時間排，調了也看不出來）。
+  - `manual`：照舊（其他 handler）。
+
+### D6 進入排序模式的方式
+
+- 編輯視窗裡長按一筆的標題列（約 0.5 秒）。
+- 那一筆的選單（`personItemMenu`）選「調整順序」。卡面長按（`pitm`）會打開這份選單，所以從卡面也是兩步：長按、選「調整順序」。
+  - 卡面長按本來的作用是「帶到那一筆」。直接進排序模式會讓隱藏、劃掉等常用操作多一步，所以不改。
+- 清單標題列的「調整順序」按鈕：進入第一個有兩筆以上的段。
+- 進入時，長按或選單的那一筆所在的段可以拖。其他段變淡，每段有「排這一段」可以切換。
+
+### D7 排序模式的樣子（C 方案）
+
+- 排序模式取代那一欄的表單，只顯示每一筆的摘要，讓整段一眼看得完。
+- 正在排的那一段：每一筆左邊有把手 ⠿。
+- 拖動：
+  - 拖的那一筆跟著手指或滑鼠走，稍微浮起（陰影）。
+  - 原位留淡藍虛線空框（`--tint` 底、`--tint-border` 虛線框），框會跟著移到放下的位置。
+- 其他段變淡，標示「不能拖進來」。不屬於任何一段的（格式不對）列在最後，也變淡。
+- 標題列有「完成」，按了離開排序模式，回到表單。
+- 觸控與滑鼠都用 Pointer Events：
+  - 把手設 `touch-action: none`，拖的時候頁面不會捲動。
+  - 用 `setPointerCapture`，手指移出那一列也追得到。
+- 鍵盤：把手是按鈕，聚焦時上、下方向鍵一次移一格（同樣呼叫 `move_item`）。
+
+### D8 「改時間」
+
+- 只在有時間欄位的清單出現（`time_keys` 不是空的）。
+- 網頁：
+  - `personItemMenu` 加「改時間」。
+  - 選了之後跳到那一筆的表單，聚焦第一個時間欄位。
+  - 按儲存整欄寫回，和「修改」相同。
+- TG：
+  - 長按選單加「改時間」。
+  - 沿用 `_start_item_edit`，只問 `ITEM_TIME_KEYS` 那幾步。其他鍵帶原值送出，所以仍然呼叫 `edit_item`，`values` 還是完整的 `ITEM_EDIT_KEYS`。
+
+## 5. 實作階段
+
+### P1 基礎設施（後端）
+
+1. `schemas/person_profile.py`：`TIME_ORDERED_LISTS`、`REORDERABLE_LISTS`、`LIST_SEGMENTS`、`item_segment`、`ITEM_TIME_KEYS`，附一致性的 `assert`。
+2. `person_profile_handler.py`：
+   - `_MoveItem` 參數模型（`field`、`index`、`fingerprint`、`to`）。
+   - `move_item` 函式與動作分支，登記進 `ACTIONS`、`ACTION_PARAMS`。
+   - `item_segments` 覆寫。
+   - `JSON_FIELD_SPECS` 帶 `reorder`、`segments`、`time_keys`。
+3. `capabilities.py`、`base.py`、`note_service.py`、`schemas/notes.py`：`JsonFieldSpec` 與輸出模型的新鍵，`json_field_state` 的 `segments`。
+4. `shared/web_action_requests.json` 補 `menu.move`；前端 `actionContract.test.ts` 先標待 P3 補上（要看那個測試的寫法）。
+5. 測試：
+   - `move_item` 的上移、下移、一次多格、穿插別段、重送不多移、超出範圍、不開放的清單、格式不對的一筆。
+   - 卡面模板的排序規則和 `TIME_ORDERED_LISTS` 一致。
+   - handler 資訊與筆記詳情帶出新鍵。
+
+### P2 TG（手機 Anki）——開始前先問使用者這一輪要不要做
+
+1. `_send_item_menu`：
+   - 有時間欄位時加「改時間」。
+   - 可排序清單加「上移」「下移」：在段頭不顯示上移，在段尾不顯示下移。
+2. 「改時間」：`_start_item_edit` 多一個「只問時間」的模式，步驟取 `edit_steps(field)` 裡 `ITEM_TIME_KEYS` 的那幾步，其他鍵帶原值。
+3. 上移、下移：callback 帶段內的目標位置，呼叫 `move_item`。成功後重送那一筆的選單，可以連續按。
+4. callback data 長度要在 64 bytes 內（沿用現有的 `ref` 格式，再加一個位置）。
+5. 測試：選單的按鈕、只問時間的步驟、上移與下移的參數。
+
+### P3 網頁（UI 用 C 方案）
+
+1. `types/api.ts`：`JsonFieldSpec` 加 `reorder`、`segments`、`time_keys`；`JsonFieldState` 加 `segments`。
+2. `lib/listReorder.ts`（純函式，附 vitest）：
+   - 分段：依 `segments` 把清單分成各段。
+   - 放下位置：依指標的 y 與各列的中線算出段內位置。
+   - 樂觀更新後的順序。
+   - `move_item` 的參數。
+3. 新元件 `components/notes/ListReorder.tsx`：排序模式（D7）。
+4. `JsonFieldEditor.tsx`：
+   - 依 `reorder` 決定要不要顯示上移、下移，以及標題列的「調整順序」。
+   - 長按一筆的標題列進入排序模式。
+   - `onEdit` 可以指定要聚焦的欄位（改時間用）。
+5. `noteActions.ts`：`personItemMenu` 加「改時間」「調整順序」。`PersonItemMenu.tsx` 處理這兩種新的項目。
+6. `CardDetailModal.tsx`：記住目前在排序的是哪一欄、哪一段，把排序模式接進去。
+7. 測試：`listReorder` 的純函式、`personItemMenu` 的新項目、`actionContract` 的 `menu.move`。
+8. 瀏覽器實測（假後端）：手機寬度與桌面、亮暗兩種主題，拖動、失敗恢復、完成離開，並附截圖。
+
+## 6. 完成的樣子
+
+- 每個階段完成就 commit；三個階段都做完，再跑 `/multi-review` 總結審查，修完 Critical、Important。
+- 後端 `pytest`；前端 `tsc`、`vitest`、`npm run build` 都通過。
+- push、開 PR 之前先問使用者。
+
+## 7. 實作紀錄
+
+（實作時補上）
