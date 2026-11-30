@@ -60,25 +60,28 @@ async def run_cleanup(
         print(f"🚀 準備清理根牌組: {base_deck_name} ({profile.display_name})")
 
         # 1. 蒐集需要刪除的 Context 和 Cloze 子卡牌
+        # 牌組結構是 <根牌組>::<遊戲>::Master／Context／Cloze；依「根牌組＋筆記類型」找，
+        # 各款遊戲、舊的沒有遊戲層的牌組都會涵蓋到（根牌組的查詢本來就含全部子牌組）。
+        # Decks are <root>::<game>::Master/Context/Cloze; search by root deck plus note type so that every
+        # game, and the old layout without a game level, is covered.
         notes_to_delete = []
-        for subdeck in ["Context", "Cloze"]:
-            deck = f"{base_deck_name}::{subdeck}"
-            print(f"🔍 尋找 {deck} 的筆記...")
-            notes = await client.find_notes(f'"deck:{deck}"')
+        for model in (profile.context_model, profile.cloze_model):
+            query = f'"deck:{base_deck_name}" "note:{model}"'
+            print(f"🔍 尋找 {base_deck_name} 底下的 {model} 筆記...")
+            notes = await client.find_notes(query)
             if notes:
                 notes_to_delete.extend(notes)
-                print(f"   找到 {len(notes)} 條來自 {deck} 的筆記。")
+                print(f"   找到 {len(notes)} 條。")
             else:
-                print(f"   {deck} 中沒有找到筆記。")
+                print("   沒有找到筆記。")
 
         # 2. 蒐集需要清空 JSON 欄位的 Master 筆記
-        master_deck = f"{base_deck_name}::Master"
-        print(f"\n🔍 尋找 {master_deck} 的筆記...")
-        master_notes = await client.find_notes(f'"deck:{master_deck}"')
+        print(f"\n🔍 尋找 {base_deck_name} 底下的 {profile.master_model} 筆記...")
+        master_notes = await client.find_notes(f'"deck:{base_deck_name}" "note:{profile.master_model}"')
         if master_notes:
             print(f"   找到 {len(master_notes)} 條 Master 筆記需要清空欄位。")
         else:
-            print(f"   {master_deck} 中沒有找到筆記。")
+            print("   沒有找到筆記。")
 
         # 3. 確認資料庫連線：媒體前綴（步驟 4）與最後的 card_gen_log 清理都需要它
         has_db = bool(corpus_async_session_factory)

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from app.core.config import settings
+from scripts.common.game_decks import game_root_deck, master_deck
 from scripts.common.verb_lemma import canonical_verb_lemma
 from scripts.common.database.log_repository import (
     PROJECT_JP_CORE_VERB,
@@ -140,8 +141,8 @@ class ProjectProfile:
             Context child model (shared between the two projects).
         master_json_fields: 母卡上存放子卡紀錄的 JSON 欄位清單。Master
             JSON fields holding child-card records.
-        root_deck: 根牌組（其下有 ::Master / ::Cloze / ::Context）。Root
-            deck containing the Master/Cloze/Context subdecks.
+        root_deck: 根牌組（其下是每款遊戲的 ``<遊戲>::Master / Cloze / Context``）。Root
+            deck; each game has its own Master/Cloze/Context subdecks below it.
         extract_verb_lemma: ``(cloze_fields, master_fields|None) -> lemma``
             的抽取函式。Lemma extraction hook.
     """
@@ -158,25 +159,35 @@ class ProjectProfile:
     # verb surfaces (with furigana), used to build the homograph table.
     master_verb_fields: tuple[str, ...] = ()
 
-    @property
-    def master_deck(self) -> str:
-        """母卡牌組（``root_deck::Master``）。The master subdeck."""
-        return f"{self.root_deck}::Master"
+    def game_master_deck(self, game_title: str) -> str:
+        """Return the deck of one game's master cards.
 
+        回傳某款遊戲母卡所在的牌組。
 
-def _core_verb_root_deck() -> str:
-    """由 JP_CORE_VERB_MASTER_DECK 推導根牌組（去掉尾端 ``::Master``）。
+        Args:
+            game_title: the Japanese game title (``game_profiles.title_ja_jp``)
+                遊戲的日文名稱（``game_profiles.title_ja_jp``）
 
-    Derive the CoreVerb root deck from JP_CORE_VERB_MASTER_DECK by
-    stripping the trailing ``::Master`` segment.
+        Returns:
+            ``<root_deck>::<game_title>::Master``
+            ``<root_deck>::<game_title>::Master``
+        """
+        return master_deck(self.root_deck, game_title)
 
-    Returns:
-        str: 根牌組名稱。The root deck name.
-    """
-    master_deck = getattr(settings, "JP_CORE_VERB_MASTER_DECK", "日本語::核心動詞::Master")
-    if master_deck.endswith("::Master"):
-        return master_deck[: -len("::Master")]
-    return master_deck
+    def game_deck(self, game_title: str) -> str:
+        """Return the deck holding one game's cards (the ``deck_name`` the creators take).
+
+        回傳某款遊戲所有卡片所在的牌組（creator 收的 ``deck_name``）。
+
+        Args:
+            game_title: the Japanese game title
+                遊戲的日文名稱
+
+        Returns:
+            ``<root_deck>::<game_title>``
+            ``<root_deck>::<game_title>``
+        """
+        return game_root_deck(self.root_deck, game_title)
 
 
 def build_registry() -> dict[str, ProjectProfile]:
@@ -194,7 +205,7 @@ def build_registry() -> dict[str, ProjectProfile]:
         cloze_model="JP_VerbPair_Cloze_Dark",
         context_model="JP_Context_Dark",
         master_json_fields=("Intransitive_Data_JSON", "Transitive_Data_JSON"),
-        root_deck="日本語::自他動詞",
+        root_deck=settings.JP_VERB_PAIR_ROOT_DECK,
         extract_verb_lemma=_verb_pair_lemma,
         master_verb_fields=("Intransitive_Word", "Transitive_Word"),
     )
@@ -205,7 +216,7 @@ def build_registry() -> dict[str, ProjectProfile]:
         cloze_model="JP_CoreVerb_Cloze_Dark",
         context_model="JP_Context_Dark",
         master_json_fields=("Word_Data_JSON",),
-        root_deck=_core_verb_root_deck(),
+        root_deck=settings.JP_CORE_VERB_ROOT_DECK,
         extract_verb_lemma=_core_verb_lemma,
         master_verb_fields=("Word",),
     )

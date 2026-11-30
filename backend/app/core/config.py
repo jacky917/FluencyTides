@@ -248,6 +248,13 @@ class Settings(BaseSettings):
         default=10,
         description="JP_VerbPair: 目標句往後抓取的對話句數",
     )
+    JP_VERB_PAIR_ROOT_DECK: str = Field(
+        default="日本語::自他動詞",
+        description=(
+            "自他動詞的根牌組。母卡與子卡放在 <根牌組>::<遊戲日文名稱>::Master／Context／Cloze 底下"
+            "（遊戲名稱取自 game_profiles.title_ja_jp）"
+        ),
+    )
     JP_VERB_PAIR_MAX_CARDS_PER_VERB: int = Field(
         default=20,
         description="單一動詞（自動/他動分開計算）最多生成的子卡片數量",
@@ -290,9 +297,12 @@ class Settings(BaseSettings):
         default=8,
         description="目標句最短長度（字元數），過短的句子缺乏文脈價值",
     )
-    JP_CORE_VERB_MASTER_DECK: str = Field(
-        default="日本語::核心動詞::Master",
-        description="核心動詞母卡片所在的 Anki 牌組名稱",
+    JP_CORE_VERB_ROOT_DECK: str = Field(
+        default="日本語::核心動詞",
+        description=(
+            "核心動詞的根牌組。母卡與子卡放在 <根牌組>::<遊戲日文名稱>::Master／Context／Cloze 底下"
+            "（遊戲名稱取自 game_profiles.title_ja_jp）"
+        ),
     )
 
     # ====================================================================
