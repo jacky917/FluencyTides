@@ -70,8 +70,9 @@ class TestHomographTable:
         assert table["汚す"].readings == {"けがす": [921], "よごす": [341]}
         assert table["退く"].candidates == ["しりぞく", "どく", "のく"]
 
-    def test_master_deck_property(self):
-        assert get_profile("jp_verb_pair").master_deck == "日本語::自他動詞::Master"
+    def test_master_deck_is_per_game(self):
+        profile = get_profile("jp_verb_pair")
+        assert profile.game_master_deck("サノバウィッチ") == f"{profile.root_deck}::サノバウィッチ::Master"
         assert get_profile("jp_core_verb").master_verb_fields == ("Word",)
 
 
