@@ -151,6 +151,16 @@ export interface JsonFieldSpec {
   title: string;
   /** 每一筆的 JSON Schema。The JSON Schema of one item. */
   item_schema: Record<string, unknown>;
+  /**
+   * 怎麼調順序：`manual` 是編輯器的上移、下移（和整欄一起儲存）；`segmented` 是卡面分段顯示，一筆只能在自己那一段裡
+   * 移動，每移一次呼叫 `move_item`（排序模式）；`fixed` 是卡面自己排（例如依時間），不能手動調。舊的後端沒有這個鍵時當成 `manual`。
+   * How the order is changed; missing means `manual`.
+   */
+  reorder?: 'manual' | 'segmented' | 'fixed';
+  /** 段名，依卡面的順序；不是 `segmented` 時為空。The segment names in card-face order. */
+  segments?: string[];
+  /** 記那一筆時間的鍵（「改時間」用）；沒有時為空。The keys holding the item's time. */
+  time_keys?: string[];
 }
 
 /** 一個 JSON 欄位目前的內容。A JSON field's current content. */
@@ -167,6 +177,11 @@ export interface JsonFieldState {
   version: string;
   /** 欄位壞掉時的原因（這時不能編輯）。Why the field is unreadable. */
   error: string | null;
+  /**
+   * 每一筆在卡面上屬於哪一段（和 `items` 一一對應，段名見 `JsonFieldSpec.segments`；不屬於任何一段的為 null）。
+   * 不分段的清單、欄位壞掉時為 null 或沒有。Each item's card-face segment.
+   */
+  segments?: (string | null)[] | null;
 }
 
 /** `PUT .../json/{field}` 的回應。The JSON field write result. */

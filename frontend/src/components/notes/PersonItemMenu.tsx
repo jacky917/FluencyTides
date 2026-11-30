@@ -14,8 +14,10 @@ interface PersonItemMenuProps {
   spec: JsonFieldSpec
   /** 網頁能不能呼叫某個動作（`action_schemas`）。Whether an action is available. */
   available: (action: string) => boolean
-  /** 「修改」：跳到這一筆的表單。Jumps to the item's form. */
-  onEdit: () => void
+  /** 「修改」「改時間」：跳到這一筆的表單，`focus` 是要聚焦的鍵（省略時是第一個）。Jumps to the item's form. */
+  onEdit: (focus?: string) => void
+  /** 「調整順序」：進入這個清單的排序模式。Enters the list's reorder mode. */
+  onReorder?: () => void
   /** 清單有未儲存的修改：先不能用（動作會換掉這一欄的內容）。Disabled while the list has unsaved edits. */
   disabledReason?: string | null
   /** 一開始就展開（卡面長按這一筆時）。Starts open. */
@@ -35,19 +37,23 @@ export function PersonItemMenu({
   spec,
   available,
   onEdit,
+  onReorder,
   disabledReason,
   initiallyOpen = false,
 }: PersonItemMenuProps) {
   const [open, setOpen] = useState(initiallyOpen)
   const [confirming, setConfirming] = useState<Extract<ItemMenuEntry, { kind: 'action' }> | null>(null)
   const run = useNoteAction(() => setOpen(false))
-  const entries = personItemMenu(target, spec, available)
+  const entries = personItemMenu(target, spec, available).filter((entry) => entry.kind !== 'reorder' || onReorder)
   if (entries.length === 0) return null
 
   const choose = (entry: ItemMenuEntry) => {
     if (entry.kind === 'edit') {
       setOpen(false)
-      onEdit()
+      onEdit(entry.focus)
+    } else if (entry.kind === 'reorder') {
+      setOpen(false)
+      onReorder?.()
     } else if (entry.confirm) {
       setConfirming(entry)
     } else {

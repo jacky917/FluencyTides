@@ -6,6 +6,7 @@ import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, failureTitle, isBackendError, retryTransient } from '../lib/apiError'
 import { changedFields, fieldValues, noteEditPolicy } from '../lib/cardFields'
 import { itemFields, itemSummary } from '../lib/jsonItemForm'
+import { canMoveItem } from '../lib/listReorder'
 import { mediaFieldState } from '../lib/mediaUpload'
 import {
   canRunAction,
@@ -59,14 +60,16 @@ interface WriteTarget {
  * Builds the person item menu for one item of a list.
  * @returns 選單 JSX。Menu JSX.
  */
-function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, initiallyOpen, disabledReason }: {
+function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, onReorder, initiallyOpen, disabledReason }: {
   handler: HandlerInfo
   noteId: number
   field: string
   spec: JsonFieldSpec
   state: JsonFieldState
   index: number
-  onEdit: () => void
+  onEdit: (focus?: string) => void
+  /** 進入排序模式；清單不能排序時省略。Enters reorder mode. */
+  onReorder?: () => void
   initiallyOpen: boolean
   disabledReason: string | null
 }) {
@@ -86,10 +89,12 @@ function ItemMenu({ handler, noteId, field, spec, state, index, onEdit, initiall
         fingerprint,
         item,
         summary: itemSummary(record, itemFields(spec.item_schema)),
+        reorderable: onReorder !== undefined && canMoveItem(state, index),
       }}
       spec={spec}
       available={(action) => canRunAction(handler, action)}
       onEdit={onEdit}
+      onReorder={onReorder}
       initiallyOpen={initiallyOpen}
       disabledReason={disabledReason}
     />
@@ -419,7 +424,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                     renderItemMenu={
                       // 每一筆的選單（和 TG 長按一筆相同）只有開放 remove_item 的卡片有（目前是人脈卡）
                       handler && canRunAction(handler, 'remove_item')
-                        ? ({ index, dirty, highlighted, onEdit }) => (
+                        ? ({ index, dirty, highlighted, onEdit, onReorder }) => (
                             <ItemMenu
                               handler={handler}
                               noteId={target.noteId}
@@ -428,6 +433,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                               state={jsonStates[name]}
                               index={index}
                               onEdit={onEdit}
+                              onReorder={onReorder}
                               initiallyOpen={highlighted && focus?.field === name && focus.menu === true}
                               disabledReason={dirty ? '先儲存或放棄這個清單的修改' : actionBlocked}
                             />

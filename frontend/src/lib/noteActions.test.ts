@@ -164,6 +164,20 @@ describe('personItemMenu', () => {
     expect(labels(entries)).toEqual(['修改', '刪除'])
     expect(labels(personItemMenu(target('Gifts_JSON', '壞掉的字串'), plain, all))).toEqual(['刪除'])
   })
+
+  it('offers "change the time" for lists with a time, focusing the first time key', () => {
+    const timed: JsonFieldSpec = { ...history, time_keys: ['start', 'end'] }
+    const entries = personItemMenu(target('Company', { company: 'QBC', ended: '' }), timed, all)
+    expect(entries.find((e) => e.label === '改時間')).toEqual({ kind: 'edit', key: 'edit_time', label: '改時間', focus: 'start' })
+    expect(labels(personItemMenu(target('Family_JSON', { name: 'Ken' }), { ...plain, time_keys: [] }, all))).not.toContain('改時間')
+  })
+
+  it('offers reordering only for a reorderable item when move_item is open', () => {
+    const item = { ...target('Interests', { value: '登山', ended: '' }), reorderable: true }
+    expect(labels(personItemMenu(item, history, all))).toEqual(['在卡面隱藏', '劃掉', '修改', '調整順序', '刪除'])
+    expect(labels(personItemMenu(item, history, (action) => action !== 'move_item'))).not.toContain('調整順序')
+    expect(labels(personItemMenu({ ...item, reorderable: false }, history, all))).not.toContain('調整順序')
+  })
 })
 
 describe('speaking lists', () => {

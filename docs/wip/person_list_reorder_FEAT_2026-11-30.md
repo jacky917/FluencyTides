@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-11-30 |
 | **性質** | 後端：新動作 `move_item`、可排序清單與時間欄位的名單；TG：長按選單加「改時間」「上移」「下移」；網頁：排序模式（C 方案）與「改時間」 |
-| **狀態** | 📝 計畫書 |
+| **狀態** | 🚧 P1–P3 完成（2026-11-30，分支 `claude/person-list-reorder-cdc195`，只 commit、未開 PR）；待總結審查。實作紀錄見 §7 |
 | **範圍** | 後端 `person_profile_handler.py`、`schemas/person_profile.py`、`capabilities.py`、`note_service.py`、`schemas/notes.py`；TG `bot/handlers/person_profile.py`、`bot/utils/person_profile_view.py`；前端 `JsonFieldEditor.tsx`、`CardDetailModal.tsx`、`PersonItemMenu.tsx`、`lib/noteActions.ts`、新的排序模式元件 |
 | **不做** | 卡面模板不改（Anki 的 iframe 卡面不能拖）；不碰 `feat/fill-diff-style` 改的 `ProposalEditor`、`PersonFillDialog`、`DiffCard` |
 | **關聯** | 卡面深連結計畫書 `docs/wip/card_face_deep_links_web_FEAT_2026-11-29.md`（`pitm`、`personItemMenu`）；工作經歷計畫書 §15、§16（事件時間、`edit_item`）；json_field_editor 計畫（整欄編輯） |
@@ -215,4 +215,43 @@
 
 ## 7. 實作紀錄
 
-（實作時補上）
+### P1 後端
+
+- `schemas/person_profile.py`：`TIME_ORDERED_LISTS`、`LIST_SEGMENTS`、`item_segment`、`ITEM_TIME_KEYS`，附一致性的 `assert`。
+- `move_item`：`person_profile_handler.move_item`（純函式）與動作分支。那一筆已經在 `to` 時不寫入。
+- `JsonFieldSpec` 多 `reorder`、`segments`、`time_keys`，建立時檢查形狀；註冊表檢查 `segmented` 的清單要開放 `move_item`。
+- `BaseHandler.item_segments`；`json_field_state(raw, handler, field)` 帶出 `segments`。
+- 共用的網頁動作案例：`reorder.move`。
+- 測試：`tests/test_person_list_reorder.py`；卡面模板的排序規則比對在 `test_person_profile_template.py::TestConstants::test_time_ordered_lists_match`。
+
+### P2 TG
+
+- 「改時間」沿用 `pp:te`：聊天紀錄裡舊的「修改時間」按鈕原本就是它，原本會進整筆修改，現在只問時間。
+  - 狀態存 `edit["only"]`，`_steps` 依它篩選；「重新修改」照樣只問時間。
+  - 時間以外的鍵格式不對時，改成整筆修改（不然儲存永遠不會成功）。
+- 上移、下移：`pp:mv:{note}:{code}:{index}:{fp}:{to}`，移完重送那一筆的選單（第一行是「已移到這一段的第 N 筆」）。
+- 長按選單的「改時間」和「修改」放同一列；上移、下移自己一列，在「刪除」那一列上面。
+
+### P3 網頁
+
+- 新檔：
+  - `lib/listReorder.ts`：分段、放下位置、讓位、樂觀順序、`move_item` 參數（附 vitest）。
+  - `components/ListReorder.tsx`：排序模式。
+  - `hooks/useLongPress.ts`：長按（Pointer Events，0.5 秒，移動超過 8px 取消）。
+- `JsonFieldEditor`：依 `reorder` 決定上移、下移與「調整順序」按鈕；長按一筆的標題進入排序模式；`onEdit` 可以指定要聚焦的鍵。
+- `personItemMenu`：「改時間」（`kind: 'edit'` 帶 `focus`）、「調整順序」（`kind: 'reorder'`）。
+- 瀏覽器實測時找到並修正的問題：
+  - 拖動時把拖的那一列換成虛線框，那一列被卸載，把手失去 pointer capture、收不到放開，卡在拖動中。改成每一列一直掛在原處，用位移讓位，虛線框另外畫。
+  - 移動、放開、取消改掛在 `window` 上，拿不到 capture 時也不會卡住。
+  - 列的 React 鍵原本是序號：新順序一到，同一個 DOM 元素換成另一筆，鍵盤移動後焦點跑到別筆。改用「指紋＋第幾個同指紋的」。
+  - 進入排序模式時那一欄縮成摘要，畫面停在別處：進入時捲到排序模式的開頭。
+  - 長按或選單進來的那一筆用指紋標出（移動後序號會變）。
+- 瀏覽器實測（假後端：真的 app，只換掉 AnkiConnect；「不喜歡的事」的 `move_item` 一律回 409）：
+  - 卡面的 `pitm` → 選單有「改時間」「調整順序」；「改時間」聚焦那一筆的 `since`。
+  - 滑鼠拖動：寫入正確、提示「已移到「有效」的第 1 筆」。
+  - 失敗：恢復原順序，顯示後端的原因。
+  - 工作經歷的標題列「調整順序」：現職只有一筆，從「以前」開始。
+  - 鍵盤上、下方向鍵：寫入正確，焦點跟著那一筆。
+  - 編輯器長按一筆的標題：進入排序模式並標出那一筆；清單有未儲存的修改時不進入，提示先儲存。
+  - 手機寬度（375×812）亮、暗兩種主題、桌面暗色的拖動中截圖。拖動中的畫面是用 JS 送 Pointer Events 拍的（工具的拖動不能停在中途）。
+- 沒有驗證：真的手機上的觸控拖動（模擬器的點擊是滑鼠事件）、真的 Anki 與 TG。
