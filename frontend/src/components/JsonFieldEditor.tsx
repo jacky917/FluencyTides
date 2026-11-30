@@ -49,6 +49,12 @@ interface JsonFieldEditorProps {
     onEdit: (focus?: string) => void
     onReorder?: () => void
   }) => ReactNode
+  /**
+   * 這個編輯視窗別處有未儲存的修改（其他欄位、其他清單）時的說明：排序每移一次就把整張筆記換成回應，那些修改會被
+   * 蓋掉，所以這時不能進排序模式，已經在排序模式時把手也停用。
+   * Why reordering is blocked by unsaved edits elsewhere in the dialog.
+   */
+  reorderBlockedReason?: string | null
 }
 
 /** 排序模式：正在排哪一段，以及從哪一筆進來的（指紋；移動後序號會變）。Reorder mode in progress. */
@@ -89,6 +95,7 @@ export function JsonFieldEditor({
   highlightIndex = null,
   addOnOpen = false,
   renderItemMenu,
+  reorderBlockedReason = null,
 }: JsonFieldEditorProps) {
   const fields = useMemo(() => itemFields(spec.item_schema), [spec.item_schema])
   const [items, setItems] = useState<Record<string, unknown>[]>(() => asRecords(state.items))
@@ -156,6 +163,10 @@ export function JsonFieldEditor({
   const startSort = (index?: number) => {
     if (dirty) {
       toast.info('先儲存或放棄這個清單的修改，再調整順序')
+      return
+    }
+    if (reorderBlockedReason) {
+      toast.info(`${reorderBlockedReason}，再調整順序`)
       return
     }
     const segment = index === undefined ? headerSegment : (state.segments?.[index] ?? null)
@@ -226,8 +237,8 @@ export function JsonFieldEditor({
             variant="outline"
             className="ml-auto h-7 px-2"
             onClick={() => startSort()}
-            disabled={save.isPending || dirty}
-            title={dirty ? '先儲存或放棄這個清單的修改' : '拖動調整卡面上的順序'}
+            disabled={save.isPending || dirty || Boolean(reorderBlockedReason)}
+            title={dirty ? '先儲存或放棄這個清單的修改' : (reorderBlockedReason ?? '拖動調整卡面上的順序')}
           >
             <ArrowUpDown className="h-3.5 w-3.5" />
             調整順序
@@ -279,6 +290,7 @@ export function JsonFieldEditor({
           }}
           label={savedItemLabel}
           focusFingerprint={sorting.fingerprint}
+          blockedReason={reorderBlockedReason}
         />
       )}
       {!sorting && items.length === 0 && <p className="text-xs text-muted-foreground">還沒有資料。</p>}

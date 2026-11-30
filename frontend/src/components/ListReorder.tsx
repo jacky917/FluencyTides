@@ -22,6 +22,11 @@ interface ListReorderProps {
   label: (index: number) => string
   /** 長按或選單進來的那一筆的指紋（標出來；移動後序號會變，所以用指紋）。The item reorder mode was entered from. */
   focusFingerprint?: string | null
+  /**
+   * 編輯視窗別處有未儲存的修改時的說明：每移一次都會換掉整張筆記、蓋掉那些修改，所以這時把手停用。
+   * Why moving is blocked right now; the handles are disabled while it is set.
+   */
+  blockedReason?: string | null
 }
 
 /** 拖動中的狀態（位置都相對於清單本身，捲動時也對得上）。The drag in progress. */
@@ -96,6 +101,7 @@ export function ListReorder({
   onDone,
   label,
   focusFingerprint = null,
+  blockedReason = null,
 }: ListReorderProps) {
   const run = useNoteAction()
   const { groups, others } = segmentGroups(spec, state)
@@ -113,6 +119,8 @@ export function ListReorder({
 
   const order = pending ?? active
   const busy = run.isPending
+  // 不能移的時候（送出中、別處有未儲存的修改）：把手停用，也不接受拖動與方向鍵
+  const locked = busy || blockedReason !== null
   const keys = rowKeys(state.fingerprints)
 
   // 進來時那一欄從表單縮成摘要，原本看的位置會跑掉：捲到排序模式的開頭
@@ -138,7 +146,7 @@ export function ListReorder({
    * 清單在拖動中重新讀取時，後端會因指紋對不上回 409，不會移到另一筆。
    */
   const commit = (from: number, to: number, index: number, fingerprint: string, viaKeyboard = false) => {
-    if (from === to || busy) return
+    if (from === to || locked) return
     setPending(movePreview(order, from, to))
     if (viaKeyboard) setRefocus(keys[index])
     run.mutate(
@@ -160,7 +168,7 @@ export function ListReorder({
   }
 
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>, position: number) => {
-    if (busy || order.length < 2 || (event.pointerType === 'mouse' && event.button !== 0)) return
+    if (locked || order.length < 2 || (event.pointerType === 'mouse' && event.button !== 0)) return
     const list = listRef.current
     if (!list) return
     const identity = identityAt(position)
@@ -262,6 +270,11 @@ export function ListReorder({
       <p className="text-xs text-muted-foreground">
         拖動 ⠿ 調整「{segment}」的順序，放開就儲存（也可以聚焦把手後按上、下方向鍵）。
       </p>
+      {blockedReason && (
+        <p role="status" className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-xs text-amber-900 dark:text-amber-200">
+          {blockedReason}，才能繼續調整順序（每移一次都會重新讀取這張卡片，未儲存的修改會被蓋掉）。
+        </p>
+      )}
 
       {groups.map((group) =>
         group.name === segment ? (
@@ -299,7 +312,7 @@ export function ListReorder({
                     >
                       <DragHandle
                         label={label(slot)}
-                        disabled={busy || order.length < 2}
+                        disabled={locked || order.length < 2}
                         buttonRef={(node) => {
                           if (node) handleRefs.current.set(keys[slot], node)
                           else handleRefs.current.delete(keys[slot])

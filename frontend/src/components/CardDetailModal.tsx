@@ -417,6 +417,10 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
                     onSaved={refresh}
                     onReload={reloadNote}
                     onDirtyChange={onJsonDirty}
+                    reorderBlockedReason={
+                      // 排序每移一次就把整張筆記換成回應：別的欄位、別的清單還沒存的修改會被蓋掉
+                      actionBlocked ?? ([...dirtyJson].some((other) => other !== name) ? '先儲存或放棄其他清單的修改' : null)
+                    }
                     highlightIndex={
                       focus?.field === name && !focus.add ? locateItem(jsonStates[name], focus.index, focus.fingerprint) : null
                     }
