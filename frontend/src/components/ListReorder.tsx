@@ -164,9 +164,9 @@ export function ListReorder({
     const list = listRef.current
     if (!list) return
     const identity = identityAt(position)
+    if (!identity) return
     const listTop = list.getBoundingClientRect().top
     const rects = order.map((index) => rowRefs.current.get(index)?.getBoundingClientRect())
-    if (!identity) return
     if (rects.some((rect) => rect === undefined)) {
       console.error('[ListReorder] 找不到某一列的元素，無法開始拖動', { order })
       return
@@ -235,8 +235,11 @@ export function ListReorder({
   }, [dragging])
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, position: number) => {
-    const to = event.key === 'ArrowUp' ? position - 1 : event.key === 'ArrowDown' ? position + 1 : null
-    if (to === null || to < 0 || to >= order.length) return
+    let to: number
+    if (event.key === 'ArrowUp') to = position - 1
+    else if (event.key === 'ArrowDown') to = position + 1
+    else return
+    if (to < 0 || to >= order.length) return
     event.preventDefault()
     const identity = identityAt(position)
     if (identity) commit(position, to, identity.index, identity.fingerprint, true)
@@ -280,6 +283,10 @@ export function ListReorder({
                 {order.map((slot, position) => {
                   const isDragged = drag?.from === position
                   const shift = drag && !isDragged ? rowShift(position, drag.from, drag.over, drag.height + ROW_GAP) : 0
+                  const isFocused = focusFingerprint !== null && state.fingerprints[slot] === focusFingerprint && pending === null
+                  const rowState = isDragged
+                    ? 'z-10 border-tint-border shadow-lg'
+                    : `${drag ? 'transition-transform duration-150' : ''} ${isFocused ? 'ring-2 ring-primary' : ''}`
                   return (
                     <li
                       key={keys[slot]}
@@ -287,11 +294,7 @@ export function ListReorder({
                         if (node) rowRefs.current.set(slot, node)
                         else rowRefs.current.delete(slot)
                       }}
-                      className={`relative flex items-center gap-2 rounded-md border bg-background px-2 py-1.5 text-sm ${
-                        isDragged
-                          ? 'z-10 border-tint-border shadow-lg'
-                          : `${drag ? 'transition-transform duration-150' : ''} ${focusFingerprint !== null && state.fingerprints[slot] === focusFingerprint && pending === null ? 'ring-2 ring-primary' : ''}`
-                      }`}
+                      className={`relative flex items-center gap-2 rounded-md border bg-background px-2 py-1.5 text-sm ${rowState}`}
                       style={drag ? { transform: `translateY(${isDragged ? drag.dy : shift}px)` } : undefined}
                     >
                       <DragHandle

@@ -1425,14 +1425,13 @@ LIST_SEGMENTS: dict[str, tuple[str, ...]] = {
 #: The open follow-ups' segments by type (the card face groups them the same way under "must see").
 #: 進行中的待追蹤依種類分段（卡面「必看」也這樣分組）。
 _FOLLOWUP_SEGMENTS = {"ask": "下次要問", "my_promise": "我答應的", "their_promise": "對方答應的"}
-
-assert TIME_ORDERED_LISTS <= set(PERSON_HISTORY_FIELDS) | set(PERSON_JSON_ITEMS), "TIME_ORDERED_LISTS 有不存在的清單"
-assert set(LIST_SEGMENTS) == (set(PERSON_HISTORY_FIELDS) | set(PERSON_JSON_ITEMS)) - TIME_ORDERED_LISTS, \
-    "LIST_SEGMENTS 要涵蓋每個不依時間排的清單"
 #: The segment of done follow-ups (they are shown apart, under the interactions).
 #: 已完成的待追蹤那一段（卡面另外列在互動紀錄區）。
 _FOLLOWUP_DONE = "已完成"
 
+assert TIME_ORDERED_LISTS <= set(PERSON_HISTORY_FIELDS) | set(PERSON_JSON_ITEMS), "TIME_ORDERED_LISTS 有不存在的清單"
+assert set(LIST_SEGMENTS) == (set(PERSON_HISTORY_FIELDS) | set(PERSON_JSON_ITEMS)) - TIME_ORDERED_LISTS, \
+    "LIST_SEGMENTS 要涵蓋每個不依時間排的清單"
 assert set(_FOLLOWUP_SEGMENTS) == set(Followup.model_fields["type"].annotation.__args__), "待追蹤的種類與分段不一致"
 # item_segment 回的段名要正好是宣告的段名（不然網頁會把它們歸到「格式不對」）
 assert (*_FOLLOWUP_SEGMENTS.values(), _FOLLOWUP_DONE) == LIST_SEGMENTS["Followups_JSON"], "待追蹤的段名不一致"
@@ -1477,6 +1476,26 @@ def item_segment(field: str, item: object) -> str | None:
             return _FOLLOWUP_DONE
         return _FOLLOWUP_SEGMENTS.get(str(item.get("type") or "ask"))
     return segments[0]
+
+
+def segment_indices(field: str, items: list[object], segment: str) -> list[int]:
+    """Return the indices of the items in one card-face segment, in list order.
+
+    回傳卡面某一段的各筆在清單裡的序號（照清單順序）。
+
+    Args:
+        field: the list name; must be in :data:`LIST_SEGMENTS`
+            清單名稱；要在 :data:`LIST_SEGMENTS` 裡
+        items: the list
+            清單
+        segment: the segment name (:func:`item_segment`)
+            段名（``item_segment``）
+
+    Returns:
+        the indices of the items whose segment is ``segment``
+        段是 ``segment`` 的各筆的序號
+    """
+    return [index for index, item in enumerate(items) if item_segment(field, item) == segment]
 
 
 #: The time keys of each list, for "change the time" (person_list_reorder plan D8): the event times of history

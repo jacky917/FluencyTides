@@ -56,6 +56,7 @@ from app.schemas.person_profile import (
     item_fingerprint,
     item_segment,
     merged_note,
+    segment_indices,
 )
 from app.services.card_service import CardService
 from app.services.relation_service import RelationService
@@ -1564,7 +1565,7 @@ def move_item(field: str, items: list[object], index: int, to: int) -> list[obje
     segment = item_segment(field, items[index])
     if segment is None:
         raise InvalidNoteFieldsError("這一筆的格式不對，不屬於卡面的任何一段，不能調整順序，請在網頁修正。")
-    peers = [i for i, item in enumerate(items) if item_segment(field, item) == segment]
+    peers = segment_indices(field, items, segment)
     position = peers.index(index)
     if not 0 <= to < len(peers):
         raise JsonItemChangedError(
@@ -1576,8 +1577,9 @@ def move_item(field: str, items: list[object], index: int, to: int) -> list[obje
     anchor = peers[to]
     result = list(items)
     moved = result.pop(index)
-    # 拿掉之後，原本在它後面的序號都少一
-    anchor -= 1 if anchor > index else 0
+    if anchor > index:
+        # 拿掉之後，原本在它後面的序號都少一
+        anchor -= 1
     result.insert(anchor if to < position else anchor + 1, moved)
     return result
 

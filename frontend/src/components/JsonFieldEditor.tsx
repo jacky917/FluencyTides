@@ -165,6 +165,12 @@ export function JsonFieldEditor({
     }
     setSorting({ segment, fingerprint: index === undefined ? null : (state.fingerprints[index] ?? null) })
   }
+  // 排序模式的每一列：已儲存清單（state.items）那一筆的摘要
+  const savedItemLabel = (index: number) => {
+    const item = state.items[index]
+    const record = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null
+    return record ? itemSummary(record, fields) || '（沒有內容）' : String(item)
+  }
   const change = (next: Record<string, unknown>[]) => {
     setItems(next)
     setDirty(true)
@@ -271,11 +277,7 @@ export function JsonFieldEditor({
             setSorting(null)
             if (index >= 0) setHighlight(index)
           }}
-          label={(index) => {
-            const item = state.items[index]
-            const record = item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null
-            return record ? itemSummary(record, fields) || '（沒有內容）' : String(item)
-          }}
+          label={savedItemLabel}
           focusFingerprint={sorting.fingerprint}
         />
       )}

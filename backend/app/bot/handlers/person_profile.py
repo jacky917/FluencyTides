@@ -100,6 +100,7 @@ from app.schemas.person_profile import (
     item_segment,
     normalize_period,
     period_order_error,
+    segment_indices,
 )
 from app.schemas.tg.deep_link import PersonLinkAction
 from app.services import person_profile_ingest as ingest_service
@@ -1245,7 +1246,7 @@ def _move_row(ref: str, field_name: str, items: list[object], index: int) -> lis
     segment = item_segment(field_name, items[index])
     if segment is None:
         return []
-    peers = [i for i, item in enumerate(items) if item_segment(field_name, item) == segment]
+    peers = segment_indices(field_name, items, segment)
     position = peers.index(index)
     code = LIST_SEGMENTS[field_name].index(segment)
     row = []
@@ -1293,7 +1294,7 @@ async def _move_item(
         # 移動後它是那一段的第 to 筆：用那個序號找（同內容的兩筆指紋相同，只靠指紋會找不到）
         loaded = await _load(card_service, note_id)
         items = loaded[1].get(field_name, []) if loaded else []
-        peers = [i for i, item in enumerate(items) if item_segment(field_name, item) == segment]
+        peers = segment_indices(field_name, items, segment)
         new_index = peers[to] if to < len(peers) else index
         await _send_item_menu(message, card_service, note_id, field_name, new_index, fingerprint,
                               prefix=escape_tg(done) + "\n\n")
