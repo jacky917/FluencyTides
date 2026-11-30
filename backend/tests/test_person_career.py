@@ -316,8 +316,10 @@ class TestLongPressMenus:
         assert [(b.text, b.callback_data) for b in rows[0]] == [
             ("在卡面隱藏", f"pp:hd:5:CO:0:{fp}:h"), ("離職", f"pp:hx:5:CO:0:{fp}:e"),
         ]
-        assert [(b.text, b.callback_data) for b in rows[1]] == [("修改", f"pp:ie:5:CO:0:{fp}")]
-        assert rows[2][0].callback_data == f"pp:del:5:CO:0:{fp}"
+        assert [(b.text, b.callback_data) for b in rows[1]] == [
+            ("修改", f"pp:ie:5:CO:0:{fp}"), ("改時間", f"pp:te:5:CO:0:{fp}"),
+        ]
+        assert rows[2][0].callback_data == f"pp:del:5:CO:0:{fp}"  # 只有一筆：沒有上移、下移
 
     def test_item_menu_for_a_hidden_gift(self):
         gift = {"item": "花", "direction": "given", "hidden": True}

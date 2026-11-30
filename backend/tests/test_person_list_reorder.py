@@ -180,3 +180,114 @@ class TestDeclarations:
         with pytest.raises(ValueError, match="time_keys"):
             JsonFieldSpec(item=Item, title="x", time_keys=("date",))
         assert JsonFieldSpec(item=Item, title="x", time_keys=("when",)).reorder == "manual"
+
+
+# =============================================================================
+# TG：長按選單的改時間、上移、下移（計畫書 P2）
+# =============================================================================
+
+
+def _menu_rows(field: str, items: list, index: int):
+    from tests.test_person_career import _start
+    from tests.test_person_profile_bot import _note
+
+    fp = item_fingerprint(items[index])
+    message, _ = _start(f"pitm-{field}-{index}_{fp}-PP_1", _note(**{field: json.dumps(items)}))
+    rows = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+    return [[(b.text, b.callback_data) for b in row] for row in rows], fp
+
+
+def _labels(rows) -> list[str]:
+    return [text for row in rows for text, _ in row]
+
+
+class TestTgMenu:
+    def test_move_buttons_within_the_segment(self):
+        rows, fp = _menu_rows("Interests", [A, X, B, C], 2)
+        assert [("上移", f"pp:mv:5:IN:2:{fp}:0"), ("下移", f"pp:mv:5:IN:2:{fp}:2")] in rows
+
+    def test_no_move_up_at_the_top_or_down_at_the_bottom(self):
+        rows, fp = _menu_rows("Interests", [A, X, B, C], 0)
+        assert [("下移", f"pp:mv:5:IN:0:{fp}:1")] in rows
+        rows, fp = _menu_rows("Interests", [A, X, B, C], 3)
+        assert [("上移", f"pp:mv:5:IN:3:{fp}:1")] in rows
+        # 劃掉的那一段只有一筆：都不顯示
+        rows, _ = _menu_rows("Interests", [A, X, B, C], 1)
+        assert "上移" not in _labels(rows) and "下移" not in _labels(rows)
+
+    def test_time_ordered_lists_have_no_move_buttons(self):
+        rows, _ = _menu_rows("Praise", [A, B], 0)
+        assert "上移" not in _labels(rows) and "下移" not in _labels(rows)
+        assert "改時間" in _labels(rows)  # 讚美素材有「時間」（when）
+
+    def test_change_time_only_for_lists_with_a_time(self):
+        rows, fp = _menu_rows("Interests", [A], 0)
+        assert ("改時間", f"pp:te:5:IN:0:{fp}") in [b for row in rows for b in row]
+        rows, _ = _menu_rows("Family_JSON", [{"relation": "兒子", "name": "小明"}], 0)
+        assert "改時間" not in _labels(rows)
+
+
+class TestTgMove:
+    def test_move_runs_the_action_and_shows_the_menu_again(self):
+        from tests.test_bot_replies import _assert_tg_html, _fsm, _sent
+        from tests.test_person_item_edit import _tap
+        from tests.test_person_profile_bot import _card_service, _note, _note_service
+
+        note_service, card_service = _note_service(), _card_service(_note(Interests=json.dumps([A, X, B, C])))
+        fp = item_fingerprint(C)
+        query = _tap(f"pp:mv:5:IN:3:{fp}:1", _fsm(), note_service, card_service)
+        note_service.run_action.assert_awaited_once_with(
+            5, "move_item", {"field": "Interests", "index": 3, "fingerprint": fp, "to": 1}
+        )
+        (text,) = _sent(query.message.answer)
+        _assert_tg_html(text)
+        assert text.startswith("已移到這一段的第 2 筆")
+
+    def test_time_ordered_list_button_is_stale(self):
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _tap
+
+        query = _tap("pp:mv:5:PR:0:abc:1", _fsm())
+        assert "按鈕已失效" in _sent(query.message.answer)[0]
+
+
+class TestTgChangeTime:
+    def test_asks_only_the_time_steps_and_keeps_the_rest(self):
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _skip_to_preview, _tap, _type
+        from tests.test_person_profile_bot import _card_service, _note, _note_service
+
+        job = {"company": "QBC", "title": "QA", "start": "2025", "note": "遠端", "added": "2026-11-08", "ended": ""}
+        state, note_service = _fsm(), _note_service()
+        card_service = _card_service(_note(Company=json.dumps([job])))
+        fp = item_fingerprint(job)
+        query = _tap(f"pp:te:5:CO:0:{fp}", state, note_service, card_service)
+        sent = _sent(query.message.answer)
+        assert "改工作經歷的時間" in sent[0] and "到職" in sent[1]
+        _type(state, "2024-04")
+        _skip_to_preview(state, note_service, card_service)
+        _tap("pp:save", state, note_service, card_service)
+        args = note_service.run_action.await_args.args
+        assert args[1] == "edit_item" and args[2]["values"] == {
+            "company": "QBC", "title": "QA", "start": "2024-04", "end": "", "note": "遠端",
+        }
+
+    def test_broken_key_outside_the_time_asks_everything(self):
+        """時間以外的鍵格式不對：只問時間的話儲存永遠過不了，改成整筆修改。"""
+        from tests.test_bot_replies import _fsm, _sent
+        from tests.test_person_item_edit import _tap
+        from tests.test_person_profile_bot import _card_service, _note, _note_service
+
+        gift = {"item": "咖啡豆", "direction": "lent", "date": "2026-11-05"}
+        state = _fsm()
+        card_service = _card_service(_note(Gifts_JSON=json.dumps([gift])))
+        query = _tap(f"pp:te:5:G:0:{item_fingerprint(gift)}", state, _note_service(), card_service)
+        data = _run_state(state)
+        assert data["edit"]["invalid"] == ["direction"] and data["edit"]["only"] == []
+        assert "修改禮物" in _sent(query.message.answer)[0]
+
+
+def _run_state(state):
+    from tests.test_bot_replies import _run
+
+    return _run(state.get_data())

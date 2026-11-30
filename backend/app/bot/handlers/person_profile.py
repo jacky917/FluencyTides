@@ -83,6 +83,8 @@ from app.schemas.anki import AnkiStoreMediaParams
 from app.schemas.person_profile import (
     HISTORY_PERIOD_KEYS,
     ITEM_EDIT_KEYS,
+    ITEM_TIME_KEYS,
+    LIST_SEGMENTS,
     PERSON_HISTORY_FIELDS,
     PERSON_NOTE_TYPE,
     PersonCreateParams,
@@ -95,6 +97,7 @@ from app.schemas.person_profile import (
     item_fingerprint,
     item_error_keys,
     item_model,
+    item_segment,
     normalize_period,
     period_order_error,
 )
@@ -633,9 +636,20 @@ async def on_person_button(
                 message, state, card_service, _int_arg(parts, 2), "Company", _int_arg(parts, 3), _arg(parts, 4)
             )
         elif verb in ("te", "ie"):
-            # te 是舊的「修改時間」按鈕，ie 是「修改」：都進修改問答（§16）
+            # ie 是「修改」，te 是「改時間」（只問時間那幾步，person_list_reorder 計畫書 D8；聊天紀錄裡舊的「修改時間」
+            # 按鈕也是 te，意思相同）
             await _start_item_edit(
-                message, state, card_service, _int_arg(parts, 2), _list_arg(parts, 3), _int_arg(parts, 4), _arg(parts, 5)
+                message, state, card_service, _int_arg(parts, 2), _list_arg(parts, 3), _int_arg(parts, 4), _arg(parts, 5),
+                time_only=verb == "te",
+            )
+        elif verb == "mv":
+            # 上移、下移：最後一段是移動後在那一段裡的位置（move_item 的 to，計畫書 D1）
+            field_name = _list_arg(parts, 3)
+            if field_name not in LIST_SEGMENTS:
+                raise _StaleButton
+            await _move_item(
+                message, note_service, card_service, _int_arg(parts, 2), field_name, _int_arg(parts, 4), _arg(parts, 5),
+                _int_arg(parts, 6),
             )
         elif verb == "st":
             status = "done" if _arg(parts, 5) == "d" else "open"
@@ -711,7 +725,7 @@ def _button_list(parts: list[str]) -> tuple[int, str] | None:
     """
     verb = parts[1] if len(parts) > 1 else ""
     try:
-        if verb in ("del", "delok", "hx", "hd", "te", "ie"):
+        if verb in ("del", "delok", "hx", "hd", "te", "ie", "mv"):
             return _int_arg(parts, 2), _list_arg(parts, 3)
         if verb == "pe":
             return _int_arg(parts, 2), "Company"
@@ -1130,11 +1144,29 @@ async def _set_history_status(
 
 
 async def _send_item_menu(
-    message: types.Message, card_service: CardService, note_id: int, field_name: str, index: int, fingerprint: str
+    message: types.Message,
+    card_service: CardService,
+    note_id: int,
+    field_name: str,
+    index: int,
+    fingerprint: str,
+    *,
+    prefix: str = "",
 ) -> None:
     """Send the long-press menu of one list entry: the entry and what can be done with it.
 
     長按清單的一筆：顯示那一筆與能做的事。
+
+    Lists with time keys get 「改時間」 (only the time steps); lists whose order can be changed by hand get
+    「上移」「下移」 within the entry's card-face segment, left out at the segment's top and bottom
+    (person_list_reorder plan D1, D8).
+
+    有時間欄位的清單有「改時間」（只問時間那幾步）；能手動調順序的清單有「上移」「下移」，在卡面的同一段裡移動，
+    在段頭、段尾不顯示（person_list_reorder 計畫書 D1、D8）。
+
+    Args:
+        prefix: a line shown above the entry (for example the result of the move just made)
+            顯示在那一筆上面的一行（例如剛才移動的結果）
     """
     loaded = await _load(card_service, note_id)
     if loaded is None:
@@ -1165,16 +1197,82 @@ async def _send_item_menu(
     edit_row = []
     if isinstance(item, dict):
         edit_row.append(_button("修改", _edit_data(note_id, field_name, found, fingerprint)))
-    rows = [r for r in (row, edit_row, [_button("刪除", f"pp:del:{ref}"), _button("回摘要", f"pp:s:{note_id}")]) if r]
+        if field_name in ITEM_TIME_KEYS:
+            edit_row.append(_button("改時間", f"pp:te:{ref}"))
+    rows = [r for r in (row, edit_row, _move_row(ref, field_name, items, found),
+                        [_button("刪除", f"pp:del:{ref}"), _button("回摘要", f"pp:s:{note_id}")]) if r]
     state = "（目前在卡面隱藏）" if hidden else ""
     await message.answer(
-        f"<b>{escape_tg(view.list_title(field_name))}</b>{state}\n\n{view.item_line(field_name, item)}\n\n"
+        prefix
+        + f"<b>{escape_tg(view.list_title(field_name))}</b>{state}\n\n{view.item_line(field_name, item)}\n\n"
         "<i>隱藏只影響卡面（變成遮擋塊，點一下才看得到），AI 分析照樣讀得到。</i>"
         + ("\n<i>修改＝更正記錯的內容或時間；事情變了（搬家、不玩了）請用「劃掉」，舊的會留成過去的紀錄。</i>"
            if view.is_history(field_name) else ""),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML",
     )
+
+
+def _move_row(ref: str, field_name: str, items: list[object], index: int) -> list[InlineKeyboardButton]:
+    """Return the 「上移」「下移」 buttons of an entry: within its card-face segment, none at the top or bottom.
+
+    回傳一筆的「上移」「下移」：在卡面的同一段裡移動，段頭沒有上移、段尾沒有下移。
+
+    Args:
+        ref: the entry's button reference (``{note_id}:{code}:{index}:{fingerprint}``)
+            那一筆的按鈕參照（``{note_id}:{code}:{index}:{fingerprint}``）
+        field_name: the list
+            清單
+        items: the current list
+            目前的清單
+        index: the entry's index
+            那一筆的序號
+
+    Returns:
+        the buttons (``pp:mv:{ref}:{to}``, ``to`` being the position within the segment after the move); empty
+        when the list's order cannot be changed by hand or the entry belongs to no segment
+        按鈕（``pp:mv:{ref}:{to}``，``to`` 是移動後在那一段裡的位置）；清單不能手動調順序或那一筆不屬於任何一段時為空
+    """
+    if field_name not in LIST_SEGMENTS:
+        return []
+    segment = item_segment(field_name, items[index])
+    if segment is None:
+        return []
+    peers = [i for i, item in enumerate(items) if item_segment(field_name, item) == segment]
+    position = peers.index(index)
+    row = []
+    if position > 0:
+        row.append(_button("上移", f"pp:mv:{ref}:{position - 1}"))
+    if position < len(peers) - 1:
+        row.append(_button("下移", f"pp:mv:{ref}:{position + 1}"))
+    return row
+
+
+async def _move_item(
+    message: types.Message,
+    note_service: NoteService,
+    card_service: CardService,
+    note_id: int,
+    field_name: str,
+    index: int,
+    fingerprint: str,
+    to: int,
+) -> None:
+    """Move one entry within its card-face segment (``move_item``), then show its menu again.
+
+    在卡面的同一段裡移動一筆（``move_item``），之後再顯示它的選單。
+
+    Showing the menu again lets the user keep pressing 「上移」「下移」 until the entry is in place. The buttons
+    carry the target position, so pressing an old button again does not move the entry further.
+
+    再顯示一次選單，使用者可以一直按到位置對為止。按鈕帶的是目標位置，重按舊的按鈕不會越移越遠。
+    """
+    warning = await note_service.run_action(
+        note_id, "move_item", {"field": field_name, "index": index, "fingerprint": fingerprint, "to": to}
+    )
+    # 移動不改內容，指紋不變：依指紋找到它的新位置
+    await _send_item_menu(message, card_service, note_id, field_name, index, fingerprint,
+                          prefix=f"已移到這一段的第 {to + 1} 筆（卡面同步後更新）。" + sync_suffix(warning) + "\n\n")
 
 
 async def _set_item_hidden(
@@ -1497,14 +1595,21 @@ async def _start_item_edit(
     field_name: str,
     index: int,
     fingerprint: str,
+    *,
+    time_only: bool = False,
 ) -> None:
     """Start editing one entry (work-history plan §16) through the adding steps.
 
     開始修改一筆（工作經歷計畫書 §16），沿用新增的問答。
 
     Uses ``edit`` mode (:func:`view.edit_steps`): each step shows the current value, and skipping keeps it.
+    「改時間」 (``time_only``, person_list_reorder plan D8) asks only the steps of :data:`ITEM_TIME_KEYS`; the other
+    keys keep their values and are sent as they are, so saving is still a whole ``edit_item``. When a key outside
+    the time is malformed, every step is asked instead (otherwise saving could never succeed).
 
-    以 ``edit`` 模式（``view.edit_steps``）進行：每一步顯示目前的值，略過＝保留。
+    以 ``edit`` 模式（``view.edit_steps``）進行：每一步顯示目前的值，略過＝保留。「改時間」（``time_only``，
+    person_list_reorder 計畫書 D8）只問 ``ITEM_TIME_KEYS`` 那幾步，其他鍵保留原值照樣送出，所以儲存仍是完整的
+    ``edit_item``。時間以外的鍵格式不對時改成整筆都問（不然儲存永遠不會成功）。
     """
     loaded = await _load(card_service, note_id)
     if loaded is None:
@@ -1548,14 +1653,20 @@ async def _start_item_edit(
     if invalid:
         logger.info("人脈卡 note %s %s #%s 的 %s 格式不對: %r", note_id, field_name, found + 1, invalid,
                     {key: entry.get(key) for key in invalid})
+    time_keys = ITEM_TIME_KEYS.get(field_name, ()) if time_only else ()
+    if time_keys and set(invalid) - set(time_keys):
+        logger.info("人脈卡 note %s %s #%s 改時間：時間以外有格式不對的值 %s，改成整筆修改", note_id, field_name,
+                    found + 1, invalid)
+        time_keys = ()
     await state.clear()
     await state.set_state(PersonStates.add_step)
-    # edit 帶原值（儲存時比對：同內容的兩筆指紋相同，序號過時可能對到另一筆）
+    # edit 帶原值（儲存時比對：同內容的兩筆指紋相同，序號過時可能對到另一筆）；only＝改時間只問的鍵
     await state.update_data(nid=note_id, field=field_name, step=0, item=prefill, edit={
         "index": found, "fingerprint": item_fingerprint(entry), "invalid": invalid,
-        "expected": {key: entry.get(key) for key in keys},
+        "expected": {key: entry.get(key) for key in keys}, "only": list(time_keys),
     })
-    await message.answer(f"<b>修改{escape_tg(title)}</b>\n{view.item_line(field_name, entry)}", parse_mode="HTML")
+    heading = f"改{escape_tg(title)}的時間" if time_keys else f"修改{escape_tg(title)}"
+    await message.answer(f"<b>{heading}</b>\n{view.item_line(field_name, entry)}", parse_mode="HTML")
     await _ask_step(message, state)
 
 
@@ -1586,11 +1697,17 @@ def _steps(data: dict[str, Any]) -> tuple[view.Step, ...]:
 
     回傳這次問答的步驟。
 
-    Editing (``edit``) uses :func:`view.edit_steps`; otherwise the list's adding steps.
+    Editing (``edit``) uses :func:`view.edit_steps`, only the time steps for 「改時間」 (``edit["only"]``);
+    otherwise the list's adding steps.
 
-    修改（``edit``）是 ``view.edit_steps``，否則是那個清單的新增步驟。
+    修改（``edit``）是 ``view.edit_steps``，「改時間」（``edit["only"]``）只取時間那幾步；否則是那個清單的新增步驟。
     """
-    return view.edit_steps(data["field"]) if data.get("edit") else view.ADD_STEPS[data["field"]]
+    edit = data.get("edit")
+    if not edit:
+        return view.ADD_STEPS[data["field"]]
+    steps = view.edit_steps(data["field"])
+    only = edit.get("only") or []
+    return tuple(step for step in steps if step.key in only) if only else steps
 
 
 async def _ask_step(message: types.Message, state: FSMContext) -> None:
