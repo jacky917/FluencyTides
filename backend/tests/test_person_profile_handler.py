@@ -412,7 +412,7 @@ class TestActions:
         assert set(PersonProfileHandler.CAPABILITIES.actions) == {
             "add_interaction", "add_followup", "set_followup_status", "add_item", "set_goal_status", "add_history",
             "set_history_status", "edit_position", "edit_history_period", "edit_item", "set_hidden", "remove_item", "set_photo",
-            "set_toggle",
+            "move_item", "set_toggle",
         }
 
 

@@ -1401,6 +1401,90 @@ def _position_name(item: dict[str, object]) -> str:
     return "・".join(part for part in parts if part)
 
 
+#: The lists the card face sorts by time (card template: ``historyRow(..., { byTime: true })`` and the JSON lists
+#: it ``.sort``s): their order cannot be changed by hand (person_list_reorder plan D2).
+#: 卡面依時間排的清單（模板 ``historyRow(…, { byTime: true })`` 與用 ``.sort`` 排的 JSON 清單）：不能手動調順序
+#: （person_list_reorder 計畫書 D2）。
+TIME_ORDERED_LISTS = frozenset({"Experiences", "Education", "Praise", "Interactions_JSON", "Gifts_JSON", "Goals_JSON"})
+
+#: The segment names of each list whose order can be changed by hand, in the order the card face shows them.
+#: An item moves only within its segment (``move_item``); the web shows the names as they are.
+#: 能手動調順序的清單各自的段名，依卡面的順序。一筆只能在自己那一段裡移動（``move_item``）；網頁直接顯示段名。
+LIST_SEGMENTS: dict[str, tuple[str, ...]] = {
+    "Company": ("現職", "以前"),
+    **{name: ("有效", "已劃掉") for name in PERSON_HISTORY_FIELDS
+       if name != "Company" and name not in TIME_ORDERED_LISTS},
+    "Followups_JSON": ("下次要問", "我答應的", "對方答應的", "已完成"),
+    "Family_JSON": ("全部",),
+    "Key_Dates_JSON": ("全部",),
+    "Contacts_JSON": ("全部",),
+}
+
+#: The open follow-ups' segments by type (the card face groups them the same way under "must see").
+#: 進行中的待追蹤依種類分段（卡面「必看」也這樣分組）。
+_FOLLOWUP_SEGMENTS = {"ask": "下次要問", "my_promise": "我答應的", "their_promise": "對方答應的"}
+
+assert TIME_ORDERED_LISTS <= set(PERSON_HISTORY_FIELDS) | set(PERSON_JSON_ITEMS), "TIME_ORDERED_LISTS 有不存在的清單"
+assert set(LIST_SEGMENTS) == (set(PERSON_HISTORY_FIELDS) | set(PERSON_JSON_ITEMS)) - TIME_ORDERED_LISTS, \
+    "LIST_SEGMENTS 要涵蓋每個不依時間排的清單"
+assert set(_FOLLOWUP_SEGMENTS) == set(Followup.model_fields["type"].annotation.__args__), "待追蹤的種類與分段不一致"
+
+
+def item_segment(field: str, item: object) -> str | None:
+    """Return the segment an item belongs to on the card face (person_list_reorder plan D2).
+
+    回傳一筆在卡面上屬於哪一段（person_list_reorder 計畫書 D2）。
+
+    History fields split into valid and struck out (:func:`is_active`, the same as the template's
+    ``isActiveEntry``); follow-ups into the three open types and done; family, key dates, and contacts are one
+    segment. Items the card face lists apart (not a dict; a history entry without content; a follow-up of an
+    unknown type) belong to none.
+
+    會變的欄位分成有效、已劃掉（:func:`is_active`，和模板的 ``isActiveEntry`` 相同）；待追蹤分成進行中的三種與
+    已完成；家人、重要日期、聯絡方式是一段。卡面另外列出的（不是 dict、會變的欄位沒有內容、不認得種類的待追蹤）
+    不屬於任何一段。
+
+    Args:
+        field: the list name; must be in :data:`LIST_SEGMENTS`
+            清單名稱；要在 :data:`LIST_SEGMENTS` 裡
+        item: the item
+            一筆
+
+    Returns:
+        the segment name (one of ``LIST_SEGMENTS[field]``), or ``None`` when the item belongs to none
+        段名（``LIST_SEGMENTS[field]`` 之一）；不屬於任何一段時為 ``None``
+    """
+    segments = LIST_SEGMENTS[field]
+    if not isinstance(item, dict):
+        return None
+    if field in PERSON_HISTORY_FIELDS:
+        if not entry_text(field, item):
+            return None
+        return segments[0] if is_active(item) else segments[1]
+    if field == "Followups_JSON":
+        if item.get("status") == "done":
+            return "已完成"
+        return _FOLLOWUP_SEGMENTS.get(str(item.get("type") or "ask"))
+    return segments[0]
+
+
+#: The time keys of each list, for "change the time" (person_list_reorder plan D8): the event times of history
+#: fields (:data:`HISTORY_PERIOD_KEYS`) and the date of the other lists. Lists without one are not listed.
+#: 每個清單的時間欄位，「改時間」用（person_list_reorder 計畫書 D8）：會變的欄位是事件時間
+#: （:data:`HISTORY_PERIOD_KEYS`），其他清單是日期。沒有時間的清單不列。
+ITEM_TIME_KEYS: dict[str, tuple[str, ...]] = {
+    **HISTORY_PERIOD_KEYS,
+    "Interactions_JSON": ("date",),
+    "Followups_JSON": ("due",),
+    "Gifts_JSON": ("date",),
+    "Key_Dates_JSON": ("date",),
+    "Goals_JSON": ("target",),
+}
+# 改時間只問修改的其中幾步：時間欄位要是 ITEM_EDIT_KEYS 的子集，順序也相同
+assert all(keys == tuple(k for k in ITEM_EDIT_KEYS[name] if k in keys) for name, keys in ITEM_TIME_KEYS.items()), \
+    "ITEM_TIME_KEYS 要是 ITEM_EDIT_KEYS 的子集且順序相同"
+
+
 def entry_key(field: str, item: object) -> str:
     """Return the key used to compare and deduplicate entries.
 

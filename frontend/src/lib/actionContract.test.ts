@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parseDeepLink, planDeepLink } from './deepLinks'
+import { moveItemParams } from './listReorder'
 import {
   addAudioParams,
   deleteEntryParams,
@@ -114,6 +115,7 @@ function produced(): Record<string, ActionRequest> {
     'menu.end': menuRequest(active, '離職'),
     'menu.restore': menuRequest(left, '恢復現職'),
     'menu.remove': menuRequest(active, '刪除'),
+    'reorder.move': { handler: PERSON, action: 'move_item', params: moveItemParams('Company', 2, 'fp', 0) },
     'menu.followup_done': menuRequest(followup, '標成完成'),
     'menu.followup_open': menuRequest(followupDone, '改回進行中'),
     'menu.goal_done': menuRequest(goal, '達成'),

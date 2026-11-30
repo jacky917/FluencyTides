@@ -18,7 +18,9 @@ import pytest
 from app.bot.utils import person_profile_view as view
 from app.schemas.person_profile import (
     HIDEABLE_TEXT_FIELDS,
+    LIST_SEGMENTS,
     PERSON_HISTORY_FIELDS,
+    TIME_ORDERED_LISTS,
     active_texts,
     entry_text,
     is_active,
@@ -110,6 +112,26 @@ class TestConstants:
     def test_birthday_badge_follows_the_hidden_tag(self):
         """生日設成隱藏時，頭部的徽章也要遮（否則看得出生日與年齡）。"""
         assert "hiddenFields.Birthday === true" in SOURCE
+
+    def test_time_ordered_lists_match(self):
+        """卡面依時間排的清單正好是 TIME_ORDERED_LISTS（不能手動調順序），其他清單卡面照清單順序
+        （person_list_reorder 計畫書 D2）。模板改了排序卻沒改後端時，網頁的排序模式會調了也看不出來。"""
+        by_time = set(re.findall(r"historyRow\('[^']*', '(\w+)', \{[^}]*byTime: true", SOURCE))
+        # JSON 清單：var 名稱 → 欄位，有被 .sort( 排的就是依時間排
+        variables = dict(re.findall(r"var (\w+) = readJsonList\('(\w+)'\);", SOURCE))
+        sorted_lists = {field for var, field in variables.items()
+                        if re.search(rf"withIndex\({var}\)(?:\.filter\([^;]*?\))?\.sort\(", SOURCE)}
+        # 目標：進行中的先 filter 再排（goalNodes 的 open.sort）
+        if re.search(r"var open = entries\.filter\(function \(e\) \{ return isOpenGoal", SOURCE) and "open.sort(" in SOURCE:
+            sorted_lists.add("Goals_JSON")
+        assert by_time | sorted_lists == TIME_ORDERED_LISTS
+        # 分段的清單在模板裡不排序：historyRow 的 byTime 之外沒有別的 sort
+        assert set(re.findall(r"historyRow\((?:'[^']*'|null), '(\w+)'", SOURCE)) - by_time <= set(LIST_SEGMENTS)
+
+    def test_segments_follow_the_card_status_rule(self):
+        """分段用的有效／劃掉和卡面的 isActiveEntry 相同（TestCardScript 另外比對結果）；待追蹤依種類分組。"""
+        assert "(f.type || 'ask') === group[0] && (f.status || 'open') !== 'done'" in SOURCE
+        assert "entry.item.status === 'done'" in SOURCE
 
 
 def _run_card_js(functions: list[str], script: str):

@@ -89,6 +89,8 @@ class TestRead:
             "fingerprints": [item_fingerprint(item) for item in FOLLOWUPS],
             "version": json_field_version(raw),
             "error": None,
+            # 待追蹤能手動調順序，每一筆附它在卡面上的那一段（person_list_reorder 計畫書 D3）
+            "segments": ["下次要問"],
         }
         assert result["json_fields"]["Gifts_JSON"]["items"] == []
 
