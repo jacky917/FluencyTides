@@ -146,7 +146,7 @@ async def generate(card_service: CardService, parameters: Mapping[str, object]) 
         try:
             loaded = await ingest_service.load_person(card_service, int(note_id))  # type: ignore[arg-type]
         except AnkiConnectError as e:
-            raise AnkiServiceError(f"讀不到這張人脈卡：{e}") from e
+            raise AnkiServiceError(f"讀不到這張人脈卡：{e}", kind=e.kind) from e
         if loaded is None:
             raise NoteNotFoundError(ingest_service.PERSON_NOT_FOUND)
         fields, lists = loaded[0], loaded[1]

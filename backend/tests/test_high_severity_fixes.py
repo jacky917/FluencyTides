@@ -164,8 +164,10 @@ class TestAnkiClientTimeoutS011(unittest.TestCase):
         ) as mock_post:
             asyncio.run(client.sync(force=True))
 
-        kwargs = mock_post.call_args.kwargs
-        self.assertEqual(kwargs["timeout"], client.SYNC_TIMEOUT)
+        # 等回應的時間是這個請求自己的（sync 比較長）；連線逾時維持共用設定的短秒數
+        timeout = mock_post.call_args.kwargs["timeout"]
+        self.assertEqual(timeout.read, client.SYNC_TIMEOUT)
+        self.assertLess(timeout.connect, client.SYNC_TIMEOUT)
         # 共享 client 的 timeout 屬性必須維持不變（競態的根因）
         self.assertEqual(client._client.timeout, original_timeout)
 

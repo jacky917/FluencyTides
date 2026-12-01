@@ -108,7 +108,9 @@ class CardService:
         try:
             available_fields = await self.anki_client.get_model_field_names(model_name)
         except AnkiConnectError as e:
-            raise AnkiServiceError(f"無法取得模型 {model_name} 的欄位清單: {e}") from e
+            # 只是補上脈絡：失敗類型照原本的錯誤
+            # Only adds context; the failure kind is the original error's.
+            raise AnkiServiceError(f"無法取得模型 {model_name} 的欄位清單: {e}", kind=e.kind) from e
 
         available_set = set(available_fields)
         provided_set = set(fields.keys())
@@ -197,7 +199,7 @@ class CardService:
             return results[0]
         except AnkiConnectError as e:
             logger.error("建立卡片失敗: %s", e)
-            raise AnkiServiceError(f"建立卡片失敗: {e}") from e
+            raise AnkiServiceError(f"建立卡片失敗: {e}", kind=e.kind) from e
 
     async def get_note(self, note_id: int) -> dict[str, object]:
         """Read the detailed information of a single note.

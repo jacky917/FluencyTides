@@ -38,6 +38,7 @@ import re
 from pathlib import PurePosixPath
 
 from app.core.exceptions import (
+    FailureKind,
     AnkiServiceError,
     CardNotFoundError,
     InvalidAnkiSearchError,
@@ -461,5 +462,7 @@ async def read_media(anki: AnkiClient, filename: str) -> tuple[bytes, str]:
         content = base64.b64decode(str(encoded), validate=True)
     except (binascii.Error, ValueError) as error:
         logger.error("AnkiConnect 回傳的媒體檔不是有效的 base64：%s（長度 %d）：%s", filename, len(str(encoded)), error)
-        raise AnkiServiceError(f"讀取媒體檔 {filename} 失敗：AnkiConnect 回傳的內容無法解碼。") from error
+        raise AnkiServiceError.of(
+            FailureKind.UPSTREAM, f"讀取媒體檔 {filename} 失敗：AnkiConnect 回傳的內容無法解碼。"
+        ) from error
     return content, media_type_for(filename)

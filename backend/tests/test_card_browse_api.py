@@ -429,7 +429,8 @@ def test_undecodable_media_is_a_502(client, anki):
     response = client.get("/api/v1/anki-media/bad.mp3")
 
     assert response.status_code == 502
-    assert response.json()["error_code"] == "ANKI_SERVICE_ERROR"
+    # AnkiConnect 回了不能用的內容：對方出錯，可以再試
+    assert (response.json()["error_code"], response.json()["retryable"]) == ("ANKI_UPSTREAM", True)
 
 
 # ---------------------------------------------------------------------------

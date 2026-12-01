@@ -17,6 +17,9 @@ CLASSIFIED: list[tuple[str, str]] = [
     ("infrastructure/llm", "LLMServiceError"),
     ("infrastructure/audio_evaluator", "LLMServiceError"),
     ("infrastructure/stt", "STTServiceError"),
+    ("infrastructure/anki", "AnkiConnectError"),
+    ("services", "AnkiConnectError"),
+    ("services", "AnkiServiceError"),
 ]
 
 #: 可以直接建立服務錯誤（不經 ``.of()``）的地方：(檔案, 原因)
@@ -31,7 +34,10 @@ def _python_files(folder: str) -> list[Path]:
 
 @pytest.mark.parametrize(("folder", "error"), CLASSIFIED)
 def test_service_errors_are_raised_with_a_kind(folder, error):
-    """服務錯誤一律用 ``.of(kind, …)`` 建立：直接 ``raise XxxServiceError("…")`` 會掉到後備代碼，呼叫端分不出是哪一種。"""
+    """服務錯誤一律帶著類型：用 ``.of(kind, …)`` 建立，或補脈絡時以 ``kind=`` 沿用原本錯誤的類型。
+
+    直接 ``raise XxxServiceError("…")`` 會掉到後備代碼，呼叫端分不出是哪一種。
+    """
     plain = re.compile(rf"\b{error}\((?!\s*\))")
     offenders = []
     for path in _python_files(folder):
@@ -40,9 +46,9 @@ def test_service_errors_are_raised_with_a_kind(folder, error):
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]
-            if plain.search(code) and "class " not in code:
+            if plain.search(code) and "class " not in code and "kind=" not in code:
                 offenders.append(f"{relative}:{number}: {line.strip()}")
-    assert offenders == [], "這些地方的錯誤沒有失敗類型，請改用 .of(FailureKind.X, …)：\n" + "\n".join(offenders)
+    assert offenders == [], "這些地方的錯誤沒有失敗類型，請改用 .of(FailureKind.X, …) 或 kind=：\n" + "\n".join(offenders)
 
 
 @pytest.mark.parametrize(("folder", "_error"), CLASSIFIED)

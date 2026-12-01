@@ -661,3 +661,44 @@ CLI 與建構時的錯誤對到的類型：
 測試：`backend/tests/test_audio_eval_network.py`（新）。OpenAI 與中轉站評分器用同一組測試跑兩遍；Gemini 評分器另外測 429、看狀態碼不看字、連線類例外有被包起來；Whisper 測每種失敗的代碼、嘗試次數與提示。
 
 TG 錄音評分回什麼訊息（`bot/handlers/voice.py`）還是用字串判斷，留到 P5 和其他呼叫端一起改。
+
+### P4 AnkiConnect
+
+| 改了什麼 | 位置 |
+|---|---|
+| 動作表與 `safe_to_resend(action, params)`：讀取、做兩次結果一樣、只能做一次三組；沒列的動作當成不能重送 | `backend/app/infrastructure/anki/resend.py`（新） |
+| 客戶端改用共用的 httpx 設定：傳輸層不重試、連線逾時 5 秒；多一個不重用連線的客戶端給不能重送的動作用 | `backend/app/infrastructure/anki/client.py` |
+| `_invoke` 改走 `call()`：3 次嘗試、等 0.5 秒再等 1 秒；會重試的是「連不上」與「送出後中斷或 5xx」（後者只限可以重送的動作）；等不到回應不重試 | 同上 |
+| 回應不是 AnkiConnect 的 JSON 時拋 `ANKI_UPSTREAM`，不再讓解析錯誤原樣漏出去 | 同上 |
+| 服務層替 Anki 錯誤補脈絡時沿用原本的類型（`kind=e.kind`） | `card_service.py`、`person_profile_fill.py`、`anki_model_manager.py`、`card_browse_service.py`、`media_commit.py` |
+
+行為的改變：
+
+| 情況 | 原本 | 現在 |
+|---|---|---|
+| Anki 沒開（連線被拒） | 自己 3 次 × 傳輸層 4 次 = 12 次連線，約 5.5 秒 | 3 次，約 1.5 秒；`ANKI_UNREACHABLE` |
+| 主機或網路不通（連線逾時） | 傳輸層重試成 4 × 30 秒（`sync` 是 4 × 60 秒） | 3 次 × 5 秒；`ANKI_UNREACHABLE` |
+| `addNote` 等不能重送的動作，送出後中斷、逾時或回 5xx | 中斷會重送（可能其實已經建好卡，重送後 Anki 回「重複」）；逾時是 `AnkiConnectTimeoutError` | 不重送；`ANKI_OUTCOME_UNKNOWN`，訊息請使用者先到 Anki 確認 |
+| 可以重送的動作，送出後中斷或回 5xx | 中斷重送 3 次；5xx 不重試 | 都重試，共 3 次 |
+| 等不到回應（可以重送的動作） | 不重試，`AnkiConnectTimeoutError` | 不變；代碼是 `ANKI_TIMEOUT` |
+| HTTP 401／403／404／被轉址 | 「AnkiConnect HTTP 錯誤」 | `ANKI_CONFIG`，訊息指向 `ANKI_CONNECT_URL` 與 Cloudflare Access 的憑證 |
+| 回應不是 AnkiConnect 的 JSON | 解析錯誤漏出去，變成 500 | `ANKI_UPSTREAM`（502） |
+| Anki 回報動作錯誤 | `ANKI_SERVICE_ERROR` | `ANKI_REJECTED`（P1 起） |
+
+和設計書寫的不同或補充的地方：
+
+- **`storeMediaFile` 不是無條件可重送**：只有在會蓋掉同名檔案時（`deleteExisting`，預設值）才算；不蓋掉的話 Anki 會替第二次寫入另取檔名，多出一個檔案。
+- **`multi` 看它包的動作**：每個子動作都可以重送才可以重送；巢狀的 `multi`、空的、格式不對的都當成不能。儀表板的 `multi` 全是讀取，所以照常重試。
+- **不能重送的動作等不到回應時是 `ANKI_OUTCOME_UNKNOWN`，不是 `ANKI_TIMEOUT`**：兩者對使用者的意思不同（前者要先確認，後者可以直接再試）。所以這種情況拋的是 `AnkiConnectError`，不是 `AnkiConnectTimeoutError`。
+- **HTTP 4xx（401／403／404 以外）對到 `rejected`，類別因此是 `AnkiActionError`**：例如代理因為檔案太大回 413。
+- **告警（`bot/alerts.py`）沒有改用共用的 httpx 設定**：它只送一次、不重試，P0 已經把它的 log 處理好；現在的寫法沒有問題，就不動它。
+- **儀表板與同步紀錄的分類不變**：`sync_failure_kind` 與儀表板的 `ANKI_UNREACHABLE`／`ANKI_ERROR`／`TIMEOUT` 仍依例外類別判斷。
+
+守門測試的清單加了 `infrastructure/anki` 與 `services` 裡的 Anki 錯誤；補脈絡時用 `kind=` 沿用類型的寫法算合格。
+
+測試：`backend/tests/test_anki_client_network.py`（新）。`_invoke` 的網路層以前沒有測試（既有測試都把 `_invoke` 整個換掉）。涵蓋：
+
+- 客戶端送出的每個動作都列在動作表裡（從原始碼掃出動作名稱比對）。
+- 可以重送的動作走連線池、不能重送的走新連線。
+- 連不上：任何動作都重試。送出後中斷：可以重送的重試；不能重送的只送一次、報「結果不確定」。
+- 逾時不重試；各種 HTTP 狀態碼的代碼；回應不是 JSON；`multi` 依子動作決定；`sync_issue` 仍然認得出來。

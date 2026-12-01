@@ -36,7 +36,7 @@ import logging
 from pathlib import Path
 
 from app.infrastructure.anki.search import field_term, note_type_term
-from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
+from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError
 from app.schemas.anki import (
     AnkiModelInfo,
     AnkiNote,
@@ -325,7 +325,9 @@ class AnkiModelManager:
                 detailed = await self._lookup_duplicate_location(note)
                 if detailed:
                     logger.error(detailed)
-                    raise AnkiConnectError(detailed)
+                    # Anki 有回應、拒絕了這張卡：維持「動作被拒」的類型
+                    # Anki answered and refused this note: keep the "rejected" kind.
+                    raise AnkiActionError(detailed) from e
             raise
 
         if result is None:

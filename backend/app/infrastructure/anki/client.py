@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import httpx
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.schemas.anki import (
@@ -51,6 +52,10 @@ from app.schemas.anki import (
 
 from app.core.exceptions.infrastructure import AnkiServiceError
 from app.core.exceptions.outbound import FailureKind
+from app.infrastructure.anki.resend import safe_to_resend
+from app.infrastructure.outbound import Failure, RetryPolicy, Target, call, default_message
+from app.infrastructure.outbound.http import CONNECT_TIMEOUT, new_async_client
+from app.infrastructure.outbound.httpx_errors import classify_httpx
 
 logger = logging.getLogger(__name__)
 
@@ -297,6 +302,16 @@ class AnkiClient:
     # AnkiConnect API 版本，固定使用 v6
     API_VERSION = 6
 
+    # 一個請求怎麼重試：共 3 次嘗試、等 0.5 秒再等 1 秒。連不上會重試（請求沒送到）；送出後中斷或 5xx 只有可以重送的
+    # 動作才重試；等不到回應不重試（Anki 忙碌或卡在對話框時，再送一次只會再等滿一輪）。
+    # How one request is retried: 3 attempts, waiting 0.5 then 1 second. An unreachable server is retried (the
+    # request never arrived); a break after sending or a 5xx is retried only for actions that are safe to send
+    # again; no answer in time is not retried (when Anki is busy or stuck on a dialog, another try just waits
+    # the whole timeout again).
+    REQUEST_POLICY = RetryPolicy(
+        attempts=3, base_delay=0.5, retry_on=frozenset({FailureKind.UNREACHABLE, FailureKind.UPSTREAM})
+    )
+
     # HTTP 請求預設超時秒數
     DEFAULT_TIMEOUT = 30.0
 
@@ -314,10 +329,10 @@ class AnkiClient:
         初始化非同步 AnkiConnect 客戶端。
 
         Values passed as arguments take precedence; missing ones are read from Settings. Cloudflare Access headers
-        are added when both credentials are set, and the transport retries failed connections 3 times.
+        are added when both credentials are set.
 
         優先使用參數傳入的值，若未提供則從 Settings 讀取。兩個 Cloudflare Access 憑證都有設定時會加上對應的
-        header，傳輸層對連線失敗自動重試 3 次。
+        header。
 
         Args:
             url: the AnkiConnect endpoint URL; read from Settings when ``None`` or empty
@@ -337,15 +352,15 @@ class AnkiClient:
             headers["CF-Access-Client-Id"] = settings.CF_ACCESS_CLIENT_ID
             headers["CF-Access-Client-Secret"] = settings.CF_ACCESS_CLIENT_SECRET
 
-        # 建立 httpx.AsyncClient 以支援連線池復用，並設定重試機制
-        # AnkiConnect 在長時間的 sync 之後可能會斷開 keep-alive 連線，
-        # 加上 retries=3 讓 httpx 在遇到 ReadError/BrokenResourceError 時自動重試。
-        transport = httpx.AsyncHTTPTransport(retries=3)
-        self._client = httpx.AsyncClient(
-            transport=transport,
-            headers=headers,
-            timeout=self._timeout
-        )
+        # Two clients from the shared httpx setup (no transport retries; retries happen only in the shared call
+        # layer). Actions that are safe to send again reuse pooled connections. Actions that are not get a new
+        # connection each time: a failure then cannot be a stale idle connection, so it means the request broke
+        # after it was sent, and it is reported as "outcome unknown" instead of being sent again.
+        # 兩個客戶端都用共用的 httpx 設定（傳輸層不重試；重試只在共用呼叫層做）。可以重送的動作重用連線池。不能
+        # 重送的動作每次都開新連線：這樣失敗就不可能是閒置連線過期，一定是送出之後才中斷，會回報「結果不確定」而
+        # 不是再送一次。
+        self._client = new_async_client(timeout=self._timeout, headers=headers)
+        self._fresh_client = new_async_client(timeout=self._timeout, headers=headers, reuse_connections=False)
         self._last_sync_time = 0.0
         self._last_sync: SyncRecord | None = None
 
@@ -361,7 +376,46 @@ class AnkiClient:
         應在應用程式關閉時呼叫，釋放所有 HTTP 連線資源。
         """
         await self._client.aclose()
+        await self._fresh_client.aclose()
         logger.info("AnkiConnect 客戶端連線已關閉。")
+
+    def _describe_failure(self, failure: Failure, attempts_made: int, action: str, timeout: float) -> str:
+        """Word a failed request, saying what to check for the kinds a person can fix.
+
+        把失敗的請求寫成訊息；使用者能處理的類型說明該檢查什麼。
+
+        Args:
+            failure: the final failure
+                最後一次失敗
+            attempts_made: how many attempts were made
+                一共試了幾次
+            action: the AnkiConnect action
+                AnkiConnect 動作
+            timeout: the response timeout of this request, in seconds
+                這個請求等回應的秒數上限
+
+        Returns:
+            the error message
+            錯誤訊息
+        """
+        kind = failure.kind
+        if kind is FailureKind.UNREACHABLE:
+            return (
+                f"無法連接到 AnkiConnect 伺服器 ({self._url})：{failure.detail}。"
+                "請確認 Anki 已啟動且 AnkiConnect 插件已安裝。"
+            )
+        if kind is FailureKind.TIMEOUT:
+            return f"AnkiConnect 請求超時（{timeout:g}秒），action: {action}"
+        if kind is FailureKind.OUTCOME_UNKNOWN:
+            return (
+                f"AnkiConnect 在送出 {action} 之後中斷（{failure.detail}），不確定有沒有執行："
+                "請先到 Anki 確認結果，再決定要不要重做。"
+            )
+        if kind is FailureKind.CONFIG:
+            return (
+                f"AnkiConnect 拒絕連線（{failure.detail}）：請檢查 ANKI_CONNECT_URL 與 Cloudflare Access 的憑證設定。"
+            )
+        return default_message("AnkiConnect", failure, attempts_made)
 
     # ========================================================================
     # 核心方法（Core）
@@ -375,12 +429,17 @@ class AnkiClient:
         向 AnkiConnect 發送 API 請求的底層方法。
 
         Builds the JSON-RPC request body, sends an async HTTP POST to the AnkiConnect server, and parses the
-        response. Every public API method is built on this one. Connection errors and other network errors are
-        retried up to 3 attempts in total, 0.5 seconds apart; timeouts and HTTP status errors are not retried.
+        response. Every public API method is built on this one. The request goes through the shared call layer
+        (``app.infrastructure.outbound.call``) with ``REQUEST_POLICY``: an unreachable server is retried; a break
+        after sending or a 5xx is retried only when the action is safe to send again
+        (:func:`~app.infrastructure.anki.resend.safe_to_resend`), and otherwise raised as "outcome unknown"; a
+        timeout is never retried.
 
         組裝 JSON-RPC 請求體，發送非同步 HTTP POST 請求至 AnkiConnect
-        伺服器，並解析回應結果。此方法是所有公開 API 方法的基礎。連線錯誤與其他網路錯誤最多嘗試 3 次、
-        間隔 0.5 秒；逾時與 HTTP 狀態碼錯誤不重試。
+        伺服器，並解析回應結果。此方法是所有公開 API 方法的基礎。請求經共用呼叫層
+        （``app.infrastructure.outbound.call``）依 ``REQUEST_POLICY`` 送出：連不上會重試；送出後中斷或 5xx 只有在
+        動作可以重送時才重試（:func:`~app.infrastructure.anki.resend.safe_to_resend`），否則以「結果不確定」拋出；
+        逾時一律不重試。
 
         S011 fix: actions needing a longer timeout (for example sync) pass ``_timeout``
         for that single request instead of mutating the shared client's
@@ -407,10 +466,18 @@ class AnkiClient:
             API 回應中的 ``result`` 欄位值，型別取決於具體的 API 動作
 
         Raises:
-            AnkiActionError: if AnkiConnect returns a non-null ``error`` field
-                若 AnkiConnect 回傳的 ``error`` 欄位不為 null
-            AnkiConnectError: if the server is unreachable, the request times out, or an HTTP or network error occurs
-                若無法連接伺服器、請求超時，或發生 HTTP 或網路錯誤
+            AnkiActionError: if AnkiConnect returns a non-null ``error`` field (``ANKI_REJECTED``)
+                若 AnkiConnect 回傳的 ``error`` 欄位不為 null（``ANKI_REJECTED``）
+            AnkiConnectTimeoutError: if an action that is safe to send again gets no answer in time
+                (``ANKI_TIMEOUT``)
+                若可以重送的動作等不到回應（``ANKI_TIMEOUT``）
+            AnkiConnectError: with a failure kind for every other failure: ``ANKI_UNREACHABLE``,
+                ``ANKI_OUTCOME_UNKNOWN`` (an action that is not safe to send again timed out or broke after it
+                was sent), ``ANKI_CONFIG`` (401, 403, 404, a redirect), ``ANKI_UPSTREAM`` (5xx, a reply that is
+                not AnkiConnect's JSON)
+                其他失敗都帶著失敗類型：``ANKI_UNREACHABLE``、``ANKI_OUTCOME_UNKNOWN``（不能重送的動作逾時，或
+                送出後中斷）、``ANKI_CONFIG``（401、403、404、被轉址）、``ANKI_UPSTREAM``（5xx、回的不是
+                AnkiConnect 的 JSON）
         """
         # 組裝請求 payload
         req = AnkiActionRequest(
@@ -426,59 +493,46 @@ class AnkiClient:
             logged_params = [item.get("action") for item in params.get("actions", [])]  # type: ignore[union-attr]
         logger.debug("發送 AnkiConnect 請求 -> action: %s, params: %s", action, logged_params)
 
-        import asyncio
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                response = await self._client.post(
-                    self._url,
-                    json=req.model_dump(exclude_none=True),
-                    # 單次請求覆寫，不動共享 client 狀態（S011）
-                    # Per-request override; shared client state untouched.
-                    timeout=_timeout if _timeout is not None else self._timeout,
-                )
-                response.raise_for_status()
-                break  # 成功，跳出重試迴圈
-            except httpx.ConnectTimeout:
-                # A timeout while connecting means the host or the network is down: "unreachable", like a refused
-                # connection, not Anki being stuck. Not retried, since each try can take the whole timeout.
-                # 連線階段的逾時代表主機或網路不通：和連線被拒一樣是「連不上」，不是 Anki 卡住。
-                # 不重試，因為每一次都可能等滿整個逾時。
-                logger.error("連線 AnkiConnect 逾時: %s", self._url)
-                raise AnkiConnectError(f"連線 AnkiConnect 逾時（{self._url}），主機或網路可能沒有連上。")
-            except httpx.ConnectError:
-                if attempt < max_retries - 1:
-                    logger.warning("無法連接到 AnkiConnect，正在重試 (%d/%d)...", attempt + 1, max_retries)
-                    await asyncio.sleep(0.5)
-                    continue
-                logger.error("無法連接到 AnkiConnect 伺服器: %s", self._url)
-                raise AnkiConnectError(
-                    f"無法連接到 AnkiConnect 伺服器 ({self._url})。"
-                    f"請確認 Anki 已啟動且 AnkiConnect 插件已安裝。"
-                )
-            except httpx.TimeoutException:
-                # 超時通常不需要立即重試
-                effective_timeout = _timeout if _timeout is not None else self._timeout
-                logger.error("AnkiConnect 請求超時: action=%s", action)
-                raise AnkiConnectTimeoutError(
-                    f"AnkiConnect 請求超時（{effective_timeout}秒），action: {action}"
-                )
-            except httpx.HTTPStatusError as e:
-                # HTTP 狀態碼錯誤（如 400, 500），伺服器已正常回應，不重試
-                logger.error("AnkiConnect HTTP 錯誤: %s", e)
-                raise AnkiConnectError(f"AnkiConnect HTTP 錯誤: {e}")
-            except httpx.RequestError as e:
-                # 捕捉其他網路層級錯誤 (如 httpx.ReadError, BrokenResourceError 等)
-                # 這些通常是 keep-alive 斷開或伺服器繁忙，可以重試
-                if attempt < max_retries - 1:
-                    logger.warning("AnkiConnect 網路請求異常 (可能為 keep-alive 斷開)，正在重試 (%d/%d): %s", attempt + 1, max_retries, e)
-                    await asyncio.sleep(0.5)
-                    continue
-                logger.error("AnkiConnect 網路請求異常: %s", e)
-                raise AnkiConnectError(f"AnkiConnect 網路請求異常: {e}")
+        effective_timeout = _timeout if _timeout is not None else self._timeout
+        safe = safe_to_resend(action, params)
+        client = self._client if safe else self._fresh_client
 
-        # 解析回應
-        resp = AnkiActionResponse(**response.json())
+        async def send() -> httpx.Response:
+            response = await client.post(
+                self._url,
+                json=req.model_dump(exclude_none=True),
+                # 單次請求覆寫，不動共享 client 狀態（S011）；連線逾時維持短的，主機不通幾秒內就知道
+                # Per-request override, shared client state untouched; the connect timeout stays short.
+                timeout=httpx.Timeout(effective_timeout, connect=CONNECT_TIMEOUT),
+            )
+            response.raise_for_status()
+            return response
+
+        response = await call(
+            send,
+            target=Target(
+                error=AnkiConnectError,
+                label="AnkiConnect",
+                describe=lambda failure, attempts: self._describe_failure(failure, attempts, action, effective_timeout),
+            ),
+            action=action,
+            classify=classify_httpx,
+            policy=self.REQUEST_POLICY,
+            safe_to_resend=safe,
+        )
+
+        # 解析回應。回的不是 AnkiConnect 的 JSON（例如代理或 Cloudflare 自己的頁面）時，不能讓解析錯誤原樣漏出去
+        # Parse the reply. When it is not AnkiConnect's JSON (a proxy's or Cloudflare's own page, for example) the
+        # parse error must not leak out as it is.
+        try:
+            resp = AnkiActionResponse(**response.json())
+        except (ValueError, TypeError, ValidationError) as error:
+            logger.error("AnkiConnect 的回應無法解讀 (action: %s): %s", action, type(error).__name__)
+            raise AnkiConnectError.of(
+                FailureKind.UPSTREAM,
+                f"AnkiConnect 的回應無法解讀（HTTP {response.status_code}，不是 AnkiConnect 的 JSON），"
+                "可能是代理或 Cloudflare 回了自己的頁面。",
+            ) from error
 
         if resp.error is not None:
             logger.error(

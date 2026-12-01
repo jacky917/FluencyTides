@@ -35,7 +35,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from app.core.exceptions import MediaUploadExpiredError
+from app.core.exceptions import FailureKind, MediaUploadExpiredError
 from app.infrastructure.anki.client import AnkiConnectError
 from app.infrastructure.anki.search import contains_term
 from app.schemas.anki import AnkiStoreMediaParams
@@ -136,8 +136,9 @@ async def committed_media(
             if result != name:
                 # 不該發生（AnkiConnect 預設先刪同名檔再寫）；改過的名字和欄位裡填的對不上，不能繼續寫筆記
                 logger.error("Anki 存檔用的檔名和要求的不同：要求 %s，實際 %r", name, result)
-                raise AnkiConnectError(
-                    f"Anki 存檔時改了檔名（要求 {name}，實際 {result!r}）；請再試一次，仍失敗請檢查 AnkiConnect 的版本"
+                raise AnkiConnectError.of(
+                    FailureKind.UPSTREAM,
+                    f"Anki 存檔時改了檔名（要求 {name}，實際 {result!r}）；請再試一次，仍失敗請檢查 AnkiConnect 的版本",
                 )
         yield
     except BaseException:
