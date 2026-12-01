@@ -135,6 +135,17 @@ class ErrorResponse(BaseModel):
         ...,
         description="使用者可讀的錯誤訊息",
     )
+    kind: str | None = Field(
+        default=None,
+        description=(
+            "對外服務失敗的類型：unreachable、timeout、outcome_unknown、rate_limited、quota、config、rejected、"
+            "upstream；不是對外服務的失敗時為 null"
+        ),
+    )
+    retryable: bool | None = Field(
+        default=None,
+        description="同樣的請求稍後再送有沒有機會成功；不知道時為 null",
+    )
     details: str | None = Field(
         default=None,
         description="除錯用的額外細節",

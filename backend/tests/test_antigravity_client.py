@@ -479,7 +479,7 @@ class FailureTriageTests(AntigravityClientTestBase):
         """基礎設施故障不能偽裝成「空內容」：那會讓腳本記成安全審查攔截。"""
         error, run_mock = self._run_error(*[_error_stream(_ELIGIBILITY_503)] * 3)
         self.assertIsInstance(error, LLMServiceUnavailableError)
-        self.assertEqual(error.error_code, "LLM_SERVICE_UNAVAILABLE")
+        self.assertEqual(error.error_code, "LLM_UPSTREAM")
         self.assertNotIn(_SKIP_IDENTIFIER, str(error))
         # 最後一次失敗之後不再退避
         self.assertEqual([call.args[0] for call in self.sleep_mock.await_args_list], [10.0, 30.0])

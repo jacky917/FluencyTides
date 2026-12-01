@@ -50,6 +50,7 @@ from app.schemas.anki import (
 )
 
 from app.core.exceptions.infrastructure import AnkiServiceError
+from app.core.exceptions.outbound import FailureKind
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ class AnkiConnectError(AnkiServiceError):
             AnkiWeb）；其他情況為 ``None``。任何動作的錯誤提到這些都會設定，但只有同步會讀它。
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, kind: FailureKind | None = None) -> None:
         """Initialize AnkiConnectError.
 
         初始化 AnkiConnectError。
@@ -126,6 +127,8 @@ class AnkiConnectError(AnkiServiceError):
         Args:
             message: the error message returned by the AnkiConnect API
                 AnkiConnect API 回傳的錯誤訊息
+            kind: the failure kind; ``None`` uses the class's default
+                失敗類型；``None`` 用類別的預設
         """
         # AnkiConnect raises "Sync status N not one of ..." when a full sync or a conflict needs a decision, and
         # "sync: auth not configured" when AnkiWeb is not logged in; both need someone at Anki.
@@ -139,7 +142,7 @@ class AnkiConnectError(AnkiServiceError):
             self.sync_issue = "not_logged_in"
             message = "Anki 沒有登入 AnkiWeb，請打開電腦版 Anki 登入後再同步。"
 
-        super().__init__(message)
+        super().__init__(message, kind=kind)
 
 
 class AnkiConnectTimeoutError(AnkiConnectError):
@@ -155,6 +158,9 @@ class AnkiConnectTimeoutError(AnkiConnectError):
     或主機、網路不通而在連線階段逾時）仍是一般的 ``AnkiConnectError``。
     """
 
+    kinds = frozenset({FailureKind.TIMEOUT})
+    default_kind = FailureKind.TIMEOUT
+
 
 class AnkiActionError(AnkiConnectError):
     """An error reported by the action itself although AnkiConnect answered.
@@ -167,6 +173,9 @@ class AnkiActionError(AnkiConnectError):
     用來區分呼叫端的錯誤與傳輸失敗；後者是一般的 ``AnkiConnectError``（逾時沒有回應時是
     ``AnkiConnectTimeoutError``）。
     """
+
+    kinds = frozenset({FailureKind.REJECTED})
+    default_kind = FailureKind.REJECTED
 
 
 @dataclass(frozen=True)

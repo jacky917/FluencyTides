@@ -1,30 +1,46 @@
 """Exception definitions for the infrastructure layer.
 
 基礎設施層 (Infrastructure Layer) 的異常定義。
+
+The errors of outbound services (LLM, AnkiConnect, STT) are :class:`~.outbound.OutboundError` subclasses: each
+carries a failure kind, and its code is ``{service}_{KIND}`` when the kind is known. The ``*_SERVICE_ERROR``
+codes below are only the fallback for a failure that was not classified.
+
+對外服務（LLM、AnkiConnect、STT）的錯誤是 :class:`~.outbound.OutboundError` 的子類別：各自帶著失敗類型，知道類型
+時代碼是 ``{service}_{KIND}``。下面的 ``*_SERVICE_ERROR`` 只是沒有分類時的後備代碼。
 """
 
-from .base import FluencyTidesError
+from .base import InfrastructureBaseError
+from .outbound import FailureKind, OutboundError
+
+__all__ = [
+    "InfrastructureBaseError",
+    "LLMServiceError",
+    "LLMRetryExhaustedError",
+    "LLMQuotaError",
+    "LLMRefusalError",
+    "LLMServiceUnavailableError",
+    "AnkiServiceError",
+    "AnkiFieldCorruptedError",
+    "STTServiceError",
+    "AudioEvaluatorUnavailableError",
+    "StorageServiceError",
+]
 
 
-class InfrastructureBaseError(FluencyTidesError):
-    """The base error for the infrastructure layer.
-
-    基礎設施層的基礎錯誤。
-    """
-    error_code = "INFRASTRUCTURE_ERROR"
-    status_code = 502
-
-
-class LLMServiceError(InfrastructureBaseError):
+class LLMServiceError(OutboundError):
     """An LLM service error.
 
     LLM 服務異常。
 
     Raised when an LLM API request fails, returns empty content, or
-    structured-output parsing fails.
+    structured-output parsing fails. A failed request carries a failure kind (``LLM_UNREACHABLE``,
+    ``LLM_CONFIG`` and so on); the content problems are the subclasses without a kind.
 
-    當 LLM API 請求失敗、回傳空內容、或結構化輸出解析失敗時拋出。
+    當 LLM API 請求失敗、回傳空內容、或結構化輸出解析失敗時拋出。請求失敗時帶著失敗類型
+    （``LLM_UNREACHABLE``、``LLM_CONFIG`` 等）；內容問題是沒有類型的那幾個子類別。
     """
+    service = "LLM"
     error_code = "LLM_SERVICE_ERROR"
 
 
@@ -43,6 +59,9 @@ class LLMRetryExhaustedError(LLMServiceError):
     機器可讀版本，供腳本日後改讀 ``ErrorResponse.error_code``。
     """
     error_code = "LLM_RETRY_EXHAUSTED"
+    # 內容問題，沒有失敗類型；再生成一次有機會合格
+    # A content problem with no failure kind; generating again may give a valid result.
+    content_retryable = True
 
 
 class LLMQuotaError(LLMServiceError):
@@ -51,11 +70,15 @@ class LLMQuotaError(LLMServiceError):
     LLM 額度耗盡或速率限制（429 / usage limit）。
 
     The message must contain ``"Quota"``: the generation scripts use it to take the "pause for 60
-    seconds" path.
+    seconds" path. The kind is ``QUOTA`` (the default) or ``RATE_LIMITED``, so the code is ``LLM_QUOTA`` or
+    ``LLM_RATE_LIMITED``.
 
-    訊息須含 ``"Quota"``：生成腳本據此走「暫停 60 秒」路徑。
+    訊息須含 ``"Quota"``：生成腳本據此走「暫停 60 秒」路徑。類型是 ``QUOTA``（預設）或 ``RATE_LIMITED``，所以代碼是
+    ``LLM_QUOTA`` 或 ``LLM_RATE_LIMITED``。
     """
     error_code = "LLM_QUOTA"
+    kinds = frozenset({FailureKind.QUOTA, FailureKind.RATE_LIMITED})
+    default_kind = FailureKind.QUOTA
 
 
 class LLMRefusalError(LLMServiceError):
@@ -71,6 +94,9 @@ class LLMRefusalError(LLMServiceError):
     ``"LLM API 在所有重試後仍回傳空內容"``，讓既有分級表視同跳句。
     """
     error_code = "LLM_REFUSAL"
+    # 內容問題，沒有失敗類型；同樣的內容再送一次還是會被拒
+    # A content problem with no failure kind; the same content will be refused again.
+    content_retryable = False
 
 
 class LLMServiceUnavailableError(LLMServiceError):
@@ -88,10 +114,12 @@ class LLMServiceUnavailableError(LLMServiceError):
     跳句識別字串，基礎設施故障不該被生成腳本記成「安全審查攔截」。腳本目前仍會把它當一般
     5xx 記失敗；改讀 ``error_code`` 後可改為暫停（計畫 §8）。
     """
-    error_code = "LLM_SERVICE_UNAVAILABLE"
+    error_code = "LLM_UPSTREAM"
+    kinds = frozenset({FailureKind.UPSTREAM})
+    default_kind = FailureKind.UPSTREAM
 
 
-class AnkiServiceError(InfrastructureBaseError):
+class AnkiServiceError(OutboundError):
     """An Anki service error.
 
     Anki 服務異常。
@@ -101,6 +129,7 @@ class AnkiServiceError(InfrastructureBaseError):
 
     當 AnkiConnect API 請求失敗（非重複卡片、非牌組不存在）時拋出。
     """
+    service = "ANKI"
     error_code = "ANKI_SERVICE_ERROR"
 
 
@@ -119,7 +148,7 @@ class AnkiFieldCorruptedError(InfrastructureBaseError):
     error_code = "ANKI_FIELD_CORRUPTED"
 
 
-class STTServiceError(InfrastructureBaseError):
+class STTServiceError(OutboundError):
     """A self-hosted STT (Whisper/Speaches) service error.
 
     自架 STT (Whisper/Speaches) 服務異常。
@@ -129,10 +158,11 @@ class STTServiceError(InfrastructureBaseError):
 
     當 STT 服務連線失敗、逾時、模型未安裝或轉錄請求失敗時拋出。
     """
+    service = "STT"
     error_code = "STT_SERVICE_ERROR"
 
 
-class AudioEvaluatorUnavailableError(InfrastructureBaseError):
+class AudioEvaluatorUnavailableError(OutboundError):
     """The error raised when no audio evaluator can be built from the current capability route settings.
 
     依目前的能力路由設定建不出錄音評分器。
@@ -146,6 +176,9 @@ class AudioEvaluatorUnavailableError(InfrastructureBaseError):
     """
     error_code = "AUDIO_EVALUATOR_UNAVAILABLE"
     status_code = 503
+    # 沒有 service：不論類型都用自己的代碼；類型固定是設定問題
+    # No service, so it keeps its own code; the kind is always a settings problem.
+    default_kind = FailureKind.CONFIG
 
 
 class StorageServiceError(InfrastructureBaseError):

@@ -8,6 +8,7 @@ Re-exports all custom exceptions in one place for convenient imports.
 """
 
 from .base import FluencyTidesError
+from .outbound import FailureKind, OutboundError
 from .infrastructure import (
     InfrastructureBaseError,
     LLMServiceError,
@@ -81,6 +82,8 @@ from .services import (
 
 __all__ = [
     "FluencyTidesError",
+    "FailureKind",
+    "OutboundError",
     "InfrastructureBaseError",
     "LLMServiceError",
     "LLMRetryExhaustedError",

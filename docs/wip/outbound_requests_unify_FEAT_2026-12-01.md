@@ -4,8 +4,8 @@
 |---|---|
 | **創建日期** | 2026-12-01 |
 | **性質** | 底層重構＋行為修正（不改卡片；API 的錯誤回應多兩個欄位） |
-| **狀態** | 🚧 §9 已確認（2026-12-01，全部照建議）；P0 實作中 |
-| **分支** | P0：`fix/outbound-p0-small-fixes`（獨立 PR）；P1～P6 之後另開 |
+| **狀態** | 🚧 §9 已確認（2026-12-01，全部照建議）；P0 已合併（PR #79）；P1～P6 實作中 |
+| **分支** | P0：`fix/outbound-p0-small-fixes`（PR #79，已合併）；P1～P6：`feat/outbound-unify` |
 | **程式碼基準** | `origin/main` `5db90b7` |
 | **取代** | 同日的 `llm_retry_unify_FIX`（重試計畫書）與 `outbound_requests_AUDIT`（調查報告）。兩份的內容都重新審過、併進這一份，舊檔已刪 |
 | **後續** | AI 語音（TTS）引擎、把 LLM 切成獨立服務，都建立在這一份完成之後（§8） |
@@ -557,3 +557,39 @@ cd backend
 python -m pytest tests -q
 python -m ruff check app tests
 ```
+
+### P1 核心（分支 `feat/outbound-unify`）
+
+還沒有任何客戶端改用共用層；這一階段只放進零件，並讓現有的錯誤帶上類型。
+
+| 零件 | 位置 | 內容 |
+|---|---|---|
+| 失敗類型與基礎錯誤 | `backend/app/core/exceptions/outbound.py` | `FailureKind`（8 種，`retryable`）；`OutboundError`：`service`、`kind`、`retryable`、`of(kind, message)` |
+| 服務的錯誤類別 | `backend/app/core/exceptions/infrastructure.py`、`backend/app/infrastructure/anki/client.py` | `LLMServiceError`、`AnkiServiceError`、`STTServiceError` 改成 `OutboundError` 的子類別；既有的子類別宣告自己代表的類型 |
+| 錯誤回應 | `backend/app/schemas/card.py`、`backend/app/main.py` | `ErrorResponse` 多 `kind`、`retryable` |
+| 共用呼叫層 | `backend/app/infrastructure/outbound/calls.py` | `call()`、`Target`、`RetryNotice`、`default_message()` |
+| 失敗描述與政策 | `backend/app/infrastructure/outbound/failure.py` | `Failure`、`Classifier`、`RetryPolicy`、`scrub_urls()`、`describe_exception()` |
+| httpx 分類器 | `backend/app/infrastructure/outbound/httpx_errors.py` | `classify_httpx()`、`parse_retry_after()` |
+| 共用 httpx 設定 | `backend/app/infrastructure/outbound/http.py` | `new_async_client()`：傳輸層不重試、連線逾時 5 秒、可以要求不重用連線 |
+
+和設計書寫的不同或補充的地方：
+
+- **`error_code` 的做法**：類別上的 `error_code` 保留成後備代碼；有類型時在建構時設成實例屬性（`{service}_{KIND}`）。這樣類別層級讀 `error_code` 仍是字串，既有的寫法不受影響。
+- **類別代表哪些類型**：`LLMQuotaError`＝`quota`、`rate_limited`；`LLMServiceUnavailableError`＝`upstream`；`AnkiConnectTimeoutError`＝`timeout`；`AnkiActionError`＝`rejected`。這些類別不給類型時用各自的預設，所以現有的 `AnkiActionError("…")`、`AnkiConnectTimeoutError("…")` 這一階段就有新代碼（`ANKI_REJECTED`、`ANKI_TIMEOUT`）；`LLM_SERVICE_UNAVAILABLE` 改名成 `LLM_UPSTREAM`。
+- **`InfrastructureBaseError` 搬到 `exceptions/base.py`**：`outbound.py` 與 `infrastructure.py` 都要用它，放在 `infrastructure.py` 會循環 import。匯出的位置不變。
+- **`AudioEvaluatorUnavailableError`**：沒有服務前綴，代碼與 503 都不變，只多了 `kind=config`。
+- **模組名是 `calls.py` 不是 `call.py`**：套件匯出函式 `call`，模組同名的話 `import …outbound.call` 會拿到函式而不是模組。
+- **`call()` 的細節**：
+  - 單次逾時由這一層計時；operation 自己拋的 `TimeoutError` 交給分類器，不當成這一層的逾時。
+  - 有總時限時，單次時限取「單次逾時」和「總時限剩下的時間」比較短的那個；下一次等待會超過總時限就不再試。
+  - 被限速只重試一次；其他類型如果對方有指定等待秒數，照對方的，但不超過 `max_delay`。
+  - 分類器不認得的例外原樣往外拋；取消（`CancelledError`）不會被攔。
+  - `on_retry` 自己出錯只記 log，不影響請求。
+- **分類器產生的說明不含網址的路徑與查詢字串**：`describe_exception()` 把例外文字裡的網址截到主機名。
+
+測試（`backend/tests/`）：
+
+- `test_outbound_errors.py`：每個服務 × 每種類型的代碼、`retryable`、挑到的類別；不給類型時的代碼；錯誤回應的 `kind`、`retryable`。
+- `test_outbound_calls.py`：重試與不重試、等待的加倍與上限、限速、單次逾時、總時限、重送安不安全、訊息、進度回報、log、取消、政策的檢查。
+- `test_outbound_httpx.py`：每種 httpx 例外與狀態碼的分類、`Retry-After`、說明不含網址、共用客戶端的設定。
+- 更新了三個因代碼改名而變的舊斷言（`test_antigravity_client.py`、`test_llm_exceptions.py`、`test_card_browse_api.py`）。

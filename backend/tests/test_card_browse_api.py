@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from app.api.cards import router
 from app.core.config import settings
 from app.core.dependencies import get_anki_client
-from app.core.exceptions import FluencyTidesError
+from app.core.exceptions import FailureKind, FluencyTidesError
 from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError
 from app.schemas.anki import AnkiNoteInfo
 from app.services.card_browse_service import (
@@ -254,14 +254,21 @@ def test_rejected_user_search_is_a_400(client, anki):
 
 
 def test_anki_errors_without_user_search_stay_502(client, anki):
-    """沒有使用者語句時，Anki 回報的錯誤與連不上一樣是 502。"""
-    for error in (AnkiActionError("collection is not available"), AnkiConnectError("無法連接到 AnkiConnect")):
+    """沒有使用者語句時，Anki 回報的錯誤與連不上一樣是 502；代碼與類型說得出是哪一種。"""
+    cases = [
+        (AnkiActionError("collection is not available"), "ANKI_REJECTED", "rejected", False),
+        (AnkiConnectError.of(FailureKind.UNREACHABLE, "無法連接到 AnkiConnect"), "ANKI_UNREACHABLE", "unreachable", True),
+        # 沒有分類的錯誤用後備代碼，類型是 null
+        (AnkiConnectError("AnkiConnect 網路請求異常"), "ANKI_SERVICE_ERROR", None, None),
+    ]
+    for error, code, kind, retryable in cases:
         anki.fail_with = error
 
         response = client.get("/api/v1/cards", params={"deck": "日本語"})
 
         assert response.status_code == 502
-        assert response.json()["error_code"] == "ANKI_SERVICE_ERROR"
+        body = response.json()
+        assert (body["error_code"], body["kind"], body["retryable"]) == (code, kind, retryable)
 
 
 def test_list_cards_validates_paging(client):

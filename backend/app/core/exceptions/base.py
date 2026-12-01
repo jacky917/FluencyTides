@@ -37,3 +37,12 @@ class FluencyTidesError(Exception):
         """
         super().__init__(message)
         self.message = message
+
+
+class InfrastructureBaseError(FluencyTidesError):
+    """The base error for the infrastructure layer.
+
+    基礎設施層的基礎錯誤。
+    """
+    error_code = "INFRASTRUCTURE_ERROR"
+    status_code = 502
