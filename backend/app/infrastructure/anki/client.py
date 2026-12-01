@@ -168,15 +168,18 @@ class AnkiConnectTimeoutError(AnkiConnectError):
 
 
 class AnkiActionError(AnkiConnectError):
-    """An error reported by the action itself although AnkiConnect answered.
+    """The request was answered and refused: by the action itself, or by a proxy in front of AnkiConnect.
 
-    AnkiConnect 有回應，但這個動作回報錯誤（例如搜尋語法錯誤、筆記不存在）。
+    請求有得到回應、但被拒絕：動作自己回報錯誤，或 AnkiConnect 前面的代理拒絕。
 
-    Examples are invalid search syntax or a missing note. Distinguishes caller errors from transport failures,
-    which are a plain ``AnkiConnectError`` (or ``AnkiConnectTimeoutError`` when there was no answer in time).
+    Usually AnkiConnect answered and the action reported an error (invalid search syntax, a missing note, a
+    duplicate). An HTTP 4xx that is neither a settings problem (401, 403, 404, 407) nor rate limiting (429) is
+    this class too, for example a proxy's 413. Distinguishes a refused request from transport failures, which
+    are a plain ``AnkiConnectError`` (or ``AnkiConnectTimeoutError`` when there was no answer in time).
 
-    用來區分呼叫端的錯誤與傳輸失敗；後者是一般的 ``AnkiConnectError``（逾時沒有回應時是
-    ``AnkiConnectTimeoutError``）。
+    通常是 AnkiConnect 有回應、而這個動作回報錯誤（搜尋語法錯誤、筆記不存在、重複）。不是設定問題（401、403、
+    404、407）也不是被限速（429）的 HTTP 4xx 也是這個類別，例如代理回的 413。用來區分「請求被拒」與傳輸失敗；
+    後者是一般的 ``AnkiConnectError``（逾時沒有回應時是 ``AnkiConnectTimeoutError``）。
     """
 
     kinds = frozenset({FailureKind.REJECTED})
@@ -232,12 +235,13 @@ class SyncRecord:
         ok: whether the sync succeeded
             同步是否成功
         kind: why it failed: ``full_sync`` and ``not_logged_in`` need someone at Anki; ``unreachable`` means
-            AnkiConnect could not be reached (no connection, or a transport or HTTP error such as a proxy's 502);
-            ``timeout`` means it did not answer in time; ``failed`` is anything else, for example AnkiWeb
-            rejecting the sync; ``ok`` when it succeeded
+            AnkiConnect could not be reached (no connection, a transport error, a 5xx such as a proxy's 502, or
+            a settings problem such as a 403); ``timeout`` means it did not answer in time; ``failed`` is
+            anything else: AnkiWeb rejecting the sync, or the request being refused with another 4xx; ``ok``
+            when it succeeded
             失敗的原因：``full_sync``、``not_logged_in`` 要有人到 Anki 處理；``unreachable`` 是連不上 AnkiConnect
-            （連線建立不起來，或傳輸、HTTP 錯誤，例如代理回 502）；``timeout`` 是沒有在時間內回應；``failed``
-            是其他原因，例如 AnkiWeb 拒絕；成功時為 ``ok``
+            （連線建立不起來、傳輸錯誤、5xx 例如代理回 502，或設定問題例如 403）；``timeout`` 是沒有在時間內
+            回應；``failed`` 是其他原因：AnkiWeb 拒絕，或請求被其他 4xx 拒絕；成功時為 ``ok``
         error: the error message when it failed; ``None`` when it succeeded
             失敗時的錯誤訊息；成功時為 ``None``
     """
@@ -266,15 +270,16 @@ def sync_failure_kind(exc: BaseException) -> SyncFailureKind:
     判斷同步失敗的原因。
 
     The checks run in this order: an error that needs someone at Anki (``sync_issue``) first, whatever its
-    class; then no answer in time (``AnkiConnectTimeoutError``); then an error the sync action reported although
-    AnkiConnect answered (``AnkiActionError``, usually AnkiWeb's side), which is ``failed``; then any other
-    ``AnkiConnectError`` (a transport or HTTP error), which is ``unreachable``. Exceptions that are not
+    class; then no answer in time (``AnkiConnectTimeoutError``); then a refused request (``AnkiActionError``:
+    the sync action reported an error although AnkiConnect answered, usually AnkiWeb's side, or a proxy
+    refused the request with a 4xx), which is ``failed``; then any other ``AnkiConnectError`` (no connection, a
+    transport error, a 5xx, a settings problem), which is ``unreachable``. Exceptions that are not
     ``AnkiConnectError`` are ``failed``.
 
     判斷順序：先看要不要有人到 Anki 處理（``sync_issue``），不論例外類別；再看是否逾時沒有回應
-    （``AnkiConnectTimeoutError``）；再看 AnkiConnect 有回應但同步動作回報錯誤（``AnkiActionError``，多半是
-    AnkiWeb 那一端），算 ``failed``；其他 ``AnkiConnectError``（傳輸或 HTTP 錯誤）算 ``unreachable``。
-    不是 ``AnkiConnectError`` 的例外算 ``failed``。
+    （``AnkiConnectTimeoutError``）；再看請求是不是被拒（``AnkiActionError``：AnkiConnect 有回應但同步動作回報
+    錯誤，多半是 AnkiWeb 那一端；或代理以 4xx 拒絕），算 ``failed``；其他 ``AnkiConnectError``（連不上、傳輸
+    錯誤、5xx、設定問題）算 ``unreachable``。不是 ``AnkiConnectError`` 的例外算 ``failed``。
 
     Args:
         exc: the exception the sync raised
@@ -301,10 +306,13 @@ class AnkiClient:
     非同步 AnkiConnect API v6 完整 CRUD 封裝客戶端。
 
     Provides async Python wrappers for every major AnkiConnect feature, reusing a connection pool through
-    httpx.AsyncClient to meet FastAPI's high-concurrency needs.
+    httpx.AsyncClient to meet FastAPI's high-concurrency needs. Actions that are not safe to send again (see
+    ``resend.py``) go through a second client that opens a new connection each time: a reused connection the
+    server has already closed would break the request after it was sent.
 
     提供對 AnkiConnect 所有主要功能的 Python 非同步封裝。
-    使用 httpx.AsyncClient 實現連線池復用，適配 FastAPI 的高併發需求。
+    使用 httpx.AsyncClient 實現連線池復用，適配 FastAPI 的高併發需求。不能重送的動作（見 ``resend.py``）走第二個
+    客戶端，每次開新連線：重用到伺服器已經關掉的連線，請求會在送出後才中斷。
 
     Most methods that write, plus ``find_notes`` and ``get_notes_info``, call ``sync`` first; that call is
     debounced to once per 10 seconds and its errors are suppressed (see ``sync``).
@@ -334,16 +342,19 @@ class AnkiClient:
     API_VERSION = 6
 
     # 一個請求怎麼重試：共 3 次嘗試、等 0.5 秒再等 1 秒。連不上會重試（請求沒送到）；送出後中斷或 5xx 只有可以重送的
-    # 動作才重試；等不到回應不重試（Anki 忙碌或卡在對話框時，再送一次只會再等滿一輪）。
+    # 動作才重試；等不到回應不重試（Anki 忙碌或卡在對話框時，再送一次只會再等滿一輪）。被限速（429）照共用的
+    # 規則：對方指定的等待不超過 20 秒才等完重試一次。
     # How one request is retried: 3 attempts, waiting 0.5 then 1 second. An unreachable server is retried (the
     # request never arrived); a break after sending or a 5xx is retried only for actions that are safe to send
     # again; no answer in time is not retried (when Anki is busy or stuck on a dialog, another try just waits
-    # the whole timeout again).
+    # the whole timeout again). Rate limiting (429) follows the shared rule: one retry, only when the wait the
+    # server names is at most 20 seconds.
     REQUEST_POLICY = RetryPolicy(
         attempts=3, base_delay=0.5, retry_on=frozenset({FailureKind.UNREACHABLE, FailureKind.UPSTREAM})
     )
 
-    # HTTP 請求預設超時秒數
+    # 等回應的秒數（預設）；連線逾時另外固定是 outbound.http 的 CONNECT_TIMEOUT
+    # How long to wait for a reply by default; the connect timeout is outbound.http's CONNECT_TIMEOUT.
     DEFAULT_TIMEOUT = 30.0
 
     # 同步操作超時秒數（sync 動作可能較慢）
@@ -504,17 +515,21 @@ class AnkiClient:
             API 回應中的 ``result`` 欄位值，型別取決於具體的 API 動作
 
         Raises:
-            AnkiActionError: if AnkiConnect returns a non-null ``error`` field (``ANKI_REJECTED``)
-                若 AnkiConnect 回傳的 ``error`` 欄位不為 null（``ANKI_REJECTED``）
-            AnkiConnectTimeoutError: if an action that is safe to send again gets no answer in time
-                (``ANKI_TIMEOUT``)
-                若可以重送的動作等不到回應（``ANKI_TIMEOUT``）
+            AnkiActionError: if AnkiConnect returns a non-null ``error`` field, or the HTTP status is a 4xx that
+                is neither a settings problem nor rate limiting (``ANKI_REJECTED``)
+                若 AnkiConnect 回傳的 ``error`` 欄位不為 null，或 HTTP 狀態碼是既非設定問題也非限速的 4xx
+                （``ANKI_REJECTED``）
+            AnkiConnectTimeoutError: if an action that is safe to send again gets no answer in time, or any
+                action times out waiting for a free connection, before anything was sent (``ANKI_TIMEOUT``)
+                若可以重送的動作等不到回應，或任何動作在送出前等不到連線池的空位（``ANKI_TIMEOUT``）
             AnkiConnectError: with a failure kind for every other failure: ``ANKI_UNREACHABLE``,
-                ``ANKI_OUTCOME_UNKNOWN`` (an action that is not safe to send again timed out or broke after it
-                was sent), ``ANKI_CONFIG`` (401, 403, 404, a redirect), ``ANKI_UPSTREAM`` (5xx, a reply that is
-                not AnkiConnect's JSON)
-                其他失敗都帶著失敗類型：``ANKI_UNREACHABLE``、``ANKI_OUTCOME_UNKNOWN``（不能重送的動作逾時，或
-                送出後中斷）、``ANKI_CONFIG``（401、403、404、被轉址）、``ANKI_UPSTREAM``（5xx、回的不是
+                ``ANKI_OUTCOME_UNKNOWN`` (an action that is not safe to send again timed out, broke after it
+                was sent, or got a reply that cannot be read), ``ANKI_CONFIG`` (401, 403, 404, 407, a
+                redirect), ``ANKI_RATE_LIMITED`` (429), ``ANKI_UPSTREAM`` (5xx; a reply to an action that is
+                safe to send again that is not AnkiConnect's JSON)
+                其他失敗都帶著失敗類型：``ANKI_UNREACHABLE``、``ANKI_OUTCOME_UNKNOWN``（不能重送的動作逾時、
+                送出後中斷，或得到看不懂的回應）、``ANKI_CONFIG``（401、403、404、407、被轉址）、
+                ``ANKI_RATE_LIMITED``（429）、``ANKI_UPSTREAM``（5xx；可以重送的動作得到的回應不是
                 AnkiConnect 的 JSON）
         """
         # 組裝請求 payload
@@ -775,8 +790,10 @@ class AnkiClient:
         Raises:
             AnkiActionError: if AnkiConnect rejects the note (for example, a duplicate)
                 若 AnkiConnect 拒絕這筆筆記（例如重複）
-            AnkiConnectError: if the API request fails
-                若 API 請求失敗
+            AnkiConnectError: if the API request fails. With kind ``OUTCOME_UNKNOWN`` when the request broke
+                after it was sent: the note may exist, so check Anki before creating it again
+                若 API 請求失敗。請求送出後才中斷時類型是 ``OUTCOME_UNKNOWN``：筆記可能已經建立，重建之前要先到
+                Anki 確認
 
         Example:
             >>> note = AnkiNote(
@@ -1795,7 +1812,7 @@ class AnkiClient:
             # 不是 AnkiConnectError 的意外錯誤（程式錯誤之類；回應無法解讀已經是 AnkiConnectError，走上面那一支）：
             # 照樣往外拋，但最後一次同步要記成失敗，儀表板才不會繼續顯示上一次的成功。
             # An unexpected error that is not an AnkiConnectError (a programming error, say; an unreadable reply is
-            # an AnkiConnectError now and takes the branch above) still propagates, but the last sync is recorded
+            # an AnkiConnectError and takes the branch above) still propagates, but the last sync is recorded
             # as failed.
             self._last_sync = SyncRecord(at=time.time(), ok=False, kind="failed", error=f"{type(e).__name__}: {e}")
             raise

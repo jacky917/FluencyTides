@@ -105,7 +105,8 @@ interface ValidationItem {
 }
 
 /**
- * 把 API client 丟出的錯誤整理成 `{status, message}`。
+ * 把 API client 丟出的錯誤整理成 `ApiErrorInfo`：狀態碼與訊息；後端錯誤另有 error_code、失敗類型與
+ * retryable（這個版本的網頁不認得的失敗類型當成沒有）。
  * 後端錯誤（`{error_code, message}`，攔截器附上 `status`；Blob 回應也已由攔截器先解析）原樣取 message；
  * FastAPI 的欄位驗證錯誤（`{detail}`）把每一項的欄位與訊息接起來；其他情況用 axios 的訊息。
  *
@@ -114,7 +115,7 @@ interface ValidationItem {
  * `field: msg`; anything else falls back to the axios message.
  *
  * @param error - 捕捉到的錯誤。The caught error.
- * @returns 狀態碼與訊息。Status and message.
+ * @returns 整理後的錯誤。The normalized error.
  */
 export function describeApiError(error: unknown): ApiErrorInfo {
   if (typeof error !== 'object' || error === null) {
@@ -199,7 +200,7 @@ export function failureTitle(status: number | undefined, action: string, kind?: 
 /**
  * 查詢的重試條件：只重試一次，而且只在可能是暫時性的錯誤（沒有回應或 5xx）時；4xx 是確定的
  * 結果（找不到、搜尋語法錯誤），重試只會延後顯示錯誤。後端明說再試也沒用（設定有誤、額度用完…）時不重試：
- * 後端自己已經重試到放棄，再查一次只是多等。
+ * 這些失敗再送一次也一樣，重試只會延後顯示錯誤。
  *
  * Query retry rule: one retry, only for possibly transient failures, and never
  * when the backend says trying again cannot help.

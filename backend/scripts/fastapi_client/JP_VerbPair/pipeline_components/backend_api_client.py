@@ -31,7 +31,8 @@ def _should_retry_error(exception: Exception) -> bool:
     """自訂判斷是否該重試的邏輯。
 
     Custom retry predicate. Resend when the request never reached the backend, or when the backend answered
-    502/503/504 without saying that trying again cannot help.
+    502/503/504 without saying that trying again cannot help. Other timeouts are not resent: the request creates
+    cards and the backend may still be working on it, so resending would generate once more.
 
     - 連不上後端（連線被拒、連線逾時）：請求沒送到，重送安全
     - HTTP 502／503／504：重送，除非後端明說再試也沒用（``retryable: false``：額度用完、設定有誤、內容被拒、

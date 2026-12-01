@@ -1,7 +1,8 @@
 """對外請求各型別守住的規則：錯誤的類別和類型對得上、失敗描述不自相矛盾、政策跑得了、數值不被悄悄改掉。
 
 Tests for the invariants of the outbound types: an error's class matches its kind, a failure description does not
-contradict itself, a policy can run, and the policy values are pinned (outbound_requests_unify plan §4.2–§4.4, §9).
+contradict itself, a policy can run, and the policy values are pinned (outbound_requests_unify plan §4.2–§4.4,
+§4.9, §9).
 """
 
 import gc

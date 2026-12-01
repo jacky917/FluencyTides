@@ -174,7 +174,8 @@ class GeminiNativeAudioEvaluator(BaseAudioEvaluator):
         ]
 
         # 重試、逾時與錯誤分類都在共用呼叫層（429 不重試、直接是額度錯誤；5xx、連線中斷、逾時會重試）
-        # Retries, the timeout and error classification live in the shared call layer.
+        # Retries, the timeout and error classification live in the shared call layer (a 429 is a quota error
+        # and is not retried; a 5xx, a dropped connection and a timeout are).
         response = await send_evaluation(
             lambda: self._client.aio.models.generate_content(
                 model=model_name,

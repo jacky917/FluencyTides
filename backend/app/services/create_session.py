@@ -420,7 +420,8 @@ class CreateSession:
             raise
         except FluencyTidesError as exc:
             logger.warning("草稿 %s（%s）生成失敗：%s %s", draft_id, handler_name, exc.error_code, exc.message)
-            # 對外服務的失敗帶著類型與能不能再試，網頁據此給下一步（outbound_requests_unify 計畫書 §4.10）
+            # 對外服務的失敗帶著類型與能不能再試，網頁據此給下一步（outbound_requests_unify 計畫書 §4.10；草稿存成
+            # 一個 error 物件，見 §10 收尾審查）
             error = _DraftFailure.from_error(exc)
         except Exception as exc:  # noqa: BLE001 - 背景工作沒有 HTTP 回應，失敗要存進草稿讓網頁看得到
             logger.exception("草稿 %s（%s）生成時發生未預期的錯誤", draft_id, handler_name)

@@ -18,9 +18,9 @@ Design decisions:
   capability route, see ``audio_evaluator/factory.py``); when a setting
   changes, the factory builds a new client.
 - No automatic model download: a 3-5 minute download on the production
-  path would blow the Telegram handler timeout; a missing model surfaces
-  as a server error, wrapped in STTServiceError that suggests a manual
-  install.
+  path would blow the Telegram handler timeout; a missing model is a 404
+  from the server, raised as STTServiceError (``STT_CONFIG``) whose message
+  says how to install it by hand.
 
 設計決策：
 - 語言參數必須明確傳入：實測顯示自動偵測會誤判（日文被判為韓文、
@@ -28,7 +28,7 @@ Design decisions:
 - 伺服器、金鑰與模型由呼叫端傳入（能力路由的 ``stt``，見
   ``audio_evaluator/factory.py``）；設定變更時由工廠建立新的客戶端。
 - 不做模型自動下載：生產路徑上 3-5 分鐘的下載會撞爆 TG handler
-  超時；模型缺失由伺服器回錯、包成 STTServiceError 提示手動安裝。
+  超時；模型缺失時伺服器回 404，包成 STTServiceError（``STT_CONFIG``），訊息說明怎麼手動安裝。
 """
 
 import logging
@@ -41,8 +41,9 @@ from app.infrastructure.outbound import Failure, RetryPolicy, Target, call, defa
 
 logger = logging.getLogger(__name__)
 
-# STT 呼叫的絕對超時秒數（區網服務較快，取 60s；各 LLM evaluator 慣例為 90s）
-# Absolute timeout for STT calls (LAN service is fast; evaluators use 90s).
+# 單次 STT 請求的上限秒數（區網服務較快，取 60s；各 LLM evaluator 慣例為 90s）。含重試的總時限見 _STT_POLICY
+# The limit of one STT request (the LAN service is fast; evaluators use 90s). _STT_POLICY holds the deadline
+# for all attempts together.
 _STT_TIMEOUT_SECONDS = 60.0
 
 # 一次轉錄請求：共 2 次嘗試、單次 60 秒、總共 90 秒（outbound_requests_unify 計畫書 §4.9）

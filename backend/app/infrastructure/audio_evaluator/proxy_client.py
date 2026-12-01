@@ -144,9 +144,11 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
             結構化評分結果，``evaluator_label`` 設為模型名稱
 
         Raises:
-            LLMServiceError: if the audio conversion fails, the API call fails, or the output format
-                is invalid (including a missing required field)
-                若音訊轉檔失敗、API 呼叫失敗或輸出格式不符（含缺少必填欄位）
+            LLMServiceError: if the audio conversion fails (``LLM_CONFIG`` when FFmpeg is missing or cannot
+                start, ``LLM_REJECTED`` when this audio cannot be converted), the API call fails, or the output
+                format is invalid (including a missing required field)
+                若音訊轉檔失敗（FFmpeg 沒裝或啟動不了是 ``LLM_CONFIG``，這段音訊轉不了是 ``LLM_REJECTED``）、
+                API 呼叫失敗或輸出格式不符（含缺少必填欄位）
         """
         from app.infrastructure.ffmpeg.client import FfmpegClient, FfmpegError
         
@@ -157,13 +159,15 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
                 mime_type = "audio/mp3"
             else:
                 mime_type = "audio/wav"
-        except FfmpegError as e:
+        except (FfmpegError, FileNotFoundError) as e:
             logger.error("Proxy Audio Evaluator 轉檔失敗: %s", e)
-            # FFmpeg 啟動不了（沒裝、路徑錯）是伺服器的設定問題，叫使用者重錄沒有用；其他情況是這段音檔轉不成
-            # 中轉站收的格式，重送同一段也一樣
-            # FFmpeg failing to start (not installed, wrong path) is a server setting, and recording again cannot
-            # help; otherwise this audio cannot be converted to what the relay accepts.
-            if isinstance(e.__cause__, OSError):
+            # FFmpeg 沒裝（FfmpegClient() 找不到執行檔，拋 FileNotFoundError）或啟動不了（FfmpegError 的原因是
+            # OSError）是伺服器的設定問題，叫使用者重錄沒有用；其他情況是這段音檔轉不成中轉站收的格式，重送同一段
+            # 也一樣
+            # FFmpeg not installed (FfmpegClient() cannot find the executable and raises FileNotFoundError) or
+            # failing to start (an FfmpegError caused by an OSError) is a server setting, and recording again
+            # cannot help; otherwise this audio cannot be converted to what the relay accepts.
+            if isinstance(e, FileNotFoundError) or isinstance(e.__cause__, OSError):
                 raise LLMServiceError.of(
                     FailureKind.CONFIG, "伺服器無法啟動 FFmpeg，沒辦法把音訊轉成中轉站收的格式。"
                 ) from e

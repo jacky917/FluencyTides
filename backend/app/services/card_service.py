@@ -157,8 +157,11 @@ class CardService:
             成功建立的 Note ID
 
         Raises:
-            AnkiServiceError: if the field list cannot be fetched or AnkiConnect fails while adding the note
-                若無法取得欄位清單，或新增時 AnkiConnect 失敗
+            AnkiServiceError: if the field list cannot be fetched or AnkiConnect fails while adding the note.
+                With kind ``OUTCOME_UNKNOWN`` (code ``ANKI_OUTCOME_UNKNOWN``) when the request broke after it was
+                sent: the note may exist, so check Anki before creating it again
+                若無法取得欄位清單，或新增時 AnkiConnect 失敗。請求送出後才中斷時類型是 ``OUTCOME_UNKNOWN``
+                （代碼 ``ANKI_OUTCOME_UNKNOWN``）：卡片可能已經建立，重建之前要先到 Anki 確認
             DuplicateCardError: if Anki rejects the note (likely a duplicate)
                 若 Anki 拒絕新增（可能是重複）
             FieldMismatchError: if a field does not exist on the model

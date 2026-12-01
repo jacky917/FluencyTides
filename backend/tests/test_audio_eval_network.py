@@ -301,6 +301,20 @@ def test_ffmpeg_that_cannot_start_is_a_server_setting():
     assert "無法啟動 FFmpeg" in error.message
 
 
+def test_ffmpeg_that_is_not_installed_is_a_server_setting():
+    """完全沒裝時 FfmpegClient() 自己就拋 FileNotFoundError（不是 FfmpegError）：一樣要變成設定問題，不能原樣漏出去。"""
+    from app.infrastructure.ffmpeg import client as ffmpeg_module
+
+    server = Server()
+    evaluator = _openai_evaluator(ProxyAudioEvaluator, server)
+    with mock.patch.object(ffmpeg_module.shutil, "which", return_value=None):
+        with pytest.raises(LLMServiceError) as raised:
+            asyncio.run(evaluator.evaluate_audio(b"audio", "a.ogg", "Say hello", "", ["hello"], "en-US"))
+    assert server.requests == 0
+    assert (raised.value.error_code, raised.value.retryable) == ("LLM_CONFIG", False)
+    assert "無法啟動 FFmpeg" in raised.value.message
+
+
 def test_audio_that_cannot_be_converted_is_rejected():
     error = _proxy_convert_failure(None)
     assert (error.error_code, error.retryable) == ("LLM_REJECTED", False)

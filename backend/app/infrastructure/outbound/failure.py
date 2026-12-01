@@ -124,8 +124,9 @@ class RetryPolicy:
             單次嘗試的秒數上限；``None`` 不設
         deadline: the limit of all attempts and waits together in seconds; ``None`` sets none
             所有嘗試加上等待的總秒數上限；``None`` 不設
-        retry_on: the kinds that are retried
-            會重試的類型
+        retry_on: the kinds retried with backoff. ``RATE_LIMITED`` is never listed here: it is retried by the
+            ``max_retry_after`` rule whatever this holds
+            以退避重試的類型。``RATE_LIMITED`` 不放這裡：不論這裡列了什麼，它都依 ``max_retry_after`` 的規則重試
         max_retry_after: a rate-limited request is retried (once) only when the service names a wait no longer
             than this many seconds
             被限速的請求只有在對方指定的等待不超過這個秒數時才（等完後）重試一次
@@ -145,9 +146,10 @@ class RetryPolicy:
         拒絕跑不了的政策。
 
         Raises:
-            ValueError: if ``attempts`` is below 1, a delay or limit is negative, or ``retry_on`` holds a kind
-                that backoff retries cannot help
-                若 ``attempts`` 小於 1、某個等待或上限是負數，或 ``retry_on`` 裡有退避重試幫不上忙的類型
+            ValueError: if ``attempts`` is below 1, a delay is negative, ``attempt_timeout`` or ``deadline`` is
+                not positive, or ``retry_on`` holds a kind that backoff retries cannot help
+                若 ``attempts`` 小於 1、某個等待秒數是負數、``attempt_timeout`` 或 ``deadline`` 不是正數，或
+                ``retry_on`` 裡有退避重試幫不上忙的類型
         """
         if self.attempts < 1:
             raise ValueError(f"attempts 至少要 1：{self.attempts}")

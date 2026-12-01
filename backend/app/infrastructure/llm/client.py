@@ -125,8 +125,9 @@ class LLMClient(BaseLLMClient):
             內容層的嘗試次數（空內容、壞 JSON、拒答）
         RETRY_DELAY_SECONDS: the fixed wait between content-level attempts, in seconds
             內容層嘗試之間的固定等待秒數
-        REQUEST_POLICY: how one request is retried at the transport level
-            一個請求在網路層怎麼重試
+        REQUEST_POLICY: how a request is retried at the transport level; its ``deadline`` covers one whole
+            generation, the content-level retries included
+            請求在網路層怎麼重試；``deadline`` 涵蓋一整次生成（含內容層的重試）
         _client: the asynchronous OpenAI API client instance
             非同步的 OpenAI API 客戶端實例
         _supports_safety_settings: whether safety_settings is attached for this endpoint
@@ -315,9 +316,11 @@ class LLMClient(BaseLLMClient):
 
         started = generation_started()
         for attempt in range(1, self.MAX_RETRIES + 1):
-            # 網路層的失敗（連不上、逾時、429、4xx、5xx）由共用呼叫層重試、分類、拋出，不進下面的內容層重試
-            # Transport failures are retried, classified and raised by the shared call layer; they never reach
-            # the content-level retries below.
+            # 網路層的失敗由共用呼叫層分類，該重試的重試（連不上、逾時、5xx；限速只在對方指定的等待夠短時），
+            # 其餘直接拋出；都不進下面的內容層重試
+            # The shared call layer classifies transport failures, retries the ones worth retrying (unreachable,
+            # timeout, 5xx; rate limiting only when the wait the service names is short) and raises the rest;
+            # none of them reaches the content-level retries below.
             response = await self._request(request, started)
 
             if isinstance(response, str):

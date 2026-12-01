@@ -1,4 +1,4 @@
-"""生成腳本怎麼讀後端的失敗回應、決定下一步（outbound_requests_unify 計畫書 P6）。
+"""生成腳本怎麼讀後端的失敗回應、決定下一步（outbound_requests_unify 計畫書 P6；分級表以 §10 收尾審查的為準）。
 
 Tests for how the generation scripts read a failed backend response and decide what to do.
 """

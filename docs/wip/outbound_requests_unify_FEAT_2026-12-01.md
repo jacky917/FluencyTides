@@ -882,4 +882,9 @@ P1～P6 的 6 個 commit 一起審：程式碼、靜默失敗、測試、型別�
 - `test_claude_code_client.py`、`test_antigravity_client.py`：既有的失敗測試多驗錯誤代碼（原本只驗訊息）。
 - `test_bot_replies.py`、`test_script_backend_errors.py`、`frontend/src/lib/apiError.test.ts`：上面各項的行為。
 
-後端 3552 個測試通過，前端 635 個通過。
+**註解審查（上面都修完之後）**
+
+- 中轉站評分器：FFmpeg 完全沒裝時，`FfmpegClient()` 拋的是 `FileNotFoundError`，原本沒有被接住、會原樣漏出去；現在和「啟動不了」一樣是 `LLM_CONFIG`。
+- 其餘是說明和程式對不上的地方，只改文字：`AnkiActionError` 也涵蓋代理回的 4xx（401／403／404／407／429 以外）；`_invoke` 會拋的代碼補上 `ANKI_RATE_LIMITED` 與 407；`RetryPolicy.retry_on` 不管限速；腳本現在先看 `error_code`、子字串只是後備；錯誤回應有五個欄位；LLM 的 `deadline` 涵蓋整次生成。
+
+後端 3553 個測試通過，前端 635 個通過。

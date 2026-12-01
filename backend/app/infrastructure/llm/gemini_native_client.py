@@ -150,9 +150,12 @@ class GeminiNativeLLMClient(BaseLLMClient):
             每次內容層嘗試內部的網路層瞬時錯誤重試次數
         TRANSIENT_BASE_DELAY_SECONDS: the first transport-level backoff in seconds, doubled each time
             網路層首次退避秒數，之後每次加倍
-        REQUEST_TIMEOUT_SECONDS: the absolute limit of a single request (including SDK-internal behavior), applied
-            with ``asyncio.timeout`` around the whole call
-            單次請求（含 SDK 內部行為）的絕對上限，以 ``asyncio.timeout`` 包住整次呼叫
+        REQUEST_TIMEOUT_SECONDS: the limit of a single request (including SDK-internal behavior), applied by the
+            shared call layer with ``asyncio.timeout`` around the whole call
+            單次請求（含 SDK 內部行為）的上限，由共用呼叫層以 ``asyncio.timeout`` 包住整次呼叫
+        REQUEST_DEADLINE_SECONDS: the limit of one whole generation: every request, the content-level retries
+            included, and the waits between them
+            一整次生成的上限：所有請求（含內容層重試的）加上中間的等待
         _client: the google-genai Client instance
             google-genai Client 實例
     """
@@ -174,9 +177,8 @@ class GeminiNativeLLMClient(BaseLLMClient):
 
     _TARGET: ClassVar = llm_target("Gemini API")
 
-    # 單次請求（含 SDK 內部行為）的絕對上限。數字取自 LLMClient 的 AsyncOpenAI
-    # timeout，但語義不同：那邊是 httpx 的分階段超時（connect / read 各自計時），
-    # 這裡以 asyncio.timeout 包住整次呼叫
+    # 單次請求（含 SDK 內部行為）的上限，由共用呼叫層以 asyncio.timeout 包住整次呼叫；總時限剩下的時間比它短時
+    # 以剩下的時間為準。和 LLMClient.REQUEST_POLICY 的 attempt_timeout 相同
     REQUEST_TIMEOUT_SECONDS = 120.0
 
     def __init__(
@@ -356,6 +358,14 @@ class GeminiNativeLLMClient(BaseLLMClient):
 
         經共用呼叫層送出一次請求；任何失敗都以 LLMServiceError 族拋出。
 
+        Args:
+            user_prompt: the user prompt to send
+                要送出的使用者提示詞
+            config: the generation config (system instruction, schema, safety settings)
+                生成設定（系統指示、schema、安全設定）
+            started: when this generation started (``generation_started()``); the deadline counts from it
+                這次生成開始的時刻（``generation_started()``）；總時限從它起算
+
         Returns:
             the SDK response
             SDK 回應
@@ -364,10 +374,11 @@ class GeminiNativeLLMClient(BaseLLMClient):
             LLMQuotaError: on 429 / RESOURCE_EXHAUSTED (not retried)
                 429 / RESOURCE_EXHAUSTED（不重試）
             LLMServiceError: with a failure kind when the request fails for good (retries exhausted, a timeout, a
-                4xx with a configuration hint); without one for an unexpected exception (the message carries the
-                type name, the log carries the traceback)
-                請求最終失敗時帶著失敗類型（重試耗盡、逾時、附設定提示的 4xx）；非預期例外則沒有類型（訊息帶
-                型別名，log 帶 traceback）
+                4xx with a configuration hint, or ``LLM_TIMEOUT`` without sending when the generation's deadline
+                has already passed); without one for an unexpected exception (the message carries the type name,
+                the log carries the traceback)
+                請求最終失敗時帶著失敗類型（重試耗盡、逾時、附設定提示的 4xx；這次生成的總時限已過時不送出、
+                直接是 ``LLM_TIMEOUT``）；非預期例外則沒有類型（訊息帶型別名，log 帶 traceback）
         """
         # 每次呼叫才組政策：測試或執行期改了類別上的數字，下一次呼叫即生效
         # The policy is built per call, so a changed class attribute takes effect on the next call.

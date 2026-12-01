@@ -468,8 +468,11 @@ async def process_answers(
             # 狀態會在 finally 清掉：不能只說「重試」，使用者再輸入只會落到兜底
             await status_msg.edit_text(f"❌ 建立失敗：可能是重複卡片。\n{NEWCARD_RESTART}")
     except AnkiServiceError as e:
-        # AnkiServiceError 涵蓋客戶端的錯誤與服務層補過脈絡的錯誤（後者不是 AnkiConnectError）
-        # AnkiServiceError covers the client's errors and the ones the service layer gave context to.
+        # 這裡直接呼叫客戶端，拋的是 AnkiConnectError 族。接它的父類別 AnkiServiceError：日後改走服務層時，補過
+        # 脈絡的錯誤可能是 AnkiServiceError 本身（連不上、送出後中斷），一樣接得住
+        # The client is called directly here and raises the AnkiConnectError family. Its parent is caught so
+        # that an error the service layer gives context to (possibly a plain AnkiServiceError) is caught too,
+        # should this ever go through the service layer.
         logger.warning("Workflow A 卡片建立失敗（%s）: %s", e.error_code, e.message)
         await status_msg.edit_text(create_failure_text(e))
     finally:

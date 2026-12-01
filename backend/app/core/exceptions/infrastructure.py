@@ -49,14 +49,13 @@ class LLMRetryExhaustedError(LLMServiceError):
 
     LLM 重試耗盡仍無合規輸出（空內容 / 壞 JSON / schema 不符）。
 
-    The message must contain ``"LLM API 在所有重試後仍回傳空內容"``: the generation scripts' error
-    classification table uses this substring to take the "record the failure and skip this sentence"
-    path. ``error_code`` is the machine-readable version of the same meaning, so the scripts can
-    later read ``ErrorResponse.error_code`` instead.
+    The generation scripts grade by ``error_code``: this one means "record the failure and skip this sentence"
+    (``scripts/common/backend_errors.py``). The message must still contain
+    ``"LLM API 在所有重試後仍回傳空內容"``: the scripts match that substring too, for a reply that reaches them
+    without an error code.
 
-    訊息須含 ``"LLM API 在所有重試後仍回傳空內容"``：生成腳本的錯誤分級表
-    以此子字串走「記錄失敗並跳過此句」路徑；``error_code`` 是同一語義的
-    機器可讀版本，供腳本日後改讀 ``ErrorResponse.error_code``。
+    生成腳本依 ``error_code`` 分級：這個代碼表示「記錄失敗並跳過此句」（``scripts/common/backend_errors.py``）。
+    訊息仍須含 ``"LLM API 在所有重試後仍回傳空內容"``：腳本也比對這個子字串，給沒有帶錯誤代碼就到它手上的回應用。
     """
     error_code = "LLM_RETRY_EXHAUSTED"
     # 內容問題，沒有失敗類型；再生成一次有機會合格
@@ -87,11 +86,12 @@ class LLMRefusalError(LLMServiceError):
     LLM 因安全政策拒答。
 
     Covers Gemini SAFETY / PROHIBITED_CONTENT and Anthropic refusals. The message must contain both
-    ``"PROHIBITED_CONTENT"`` and ``"LLM API 在所有重試後仍回傳空內容"``, so the existing
-    classification table treats it as a skipped sentence.
+    ``"PROHIBITED_CONTENT"`` and ``"LLM API 在所有重試後仍回傳空內容"``: the generation scripts skip the
+    sentence on this ``error_code``, and match those substrings for a reply without an error code.
 
     涵蓋 Gemini SAFETY / PROHIBITED_CONTENT、Anthropic refusal。訊息須同時含 ``"PROHIBITED_CONTENT"`` 與
-    ``"LLM API 在所有重試後仍回傳空內容"``，讓既有分級表視同跳句。
+    ``"LLM API 在所有重試後仍回傳空內容"``：生成腳本依這個 ``error_code`` 跳過此句，回應沒有錯誤代碼時則比對
+    這兩個子字串。
     """
     error_code = "LLM_REFUSAL"
     # 內容問題，沒有失敗類型；同樣的內容再送一次還是會被拒
@@ -107,12 +107,12 @@ class LLMServiceUnavailableError(LLMServiceError):
     For example the service is unavailable or the CLI exits midway. Kept separate from content
     problems (``LLMRetryExhaustedError``): the message **deliberately does not contain** the
     skip-sentence marker string, because an infrastructure failure should not be recorded by the
-    generation scripts as "blocked by safety review". The scripts read the kind (``upstream``) and record a
-    plain server failure for the sentence (``scripts/common/backend_errors.py``).
+    generation scripts as "blocked by safety review". To the scripts this is a 502 that is none of their
+    special cases, so they record a plain server failure for the sentence (``scripts/common/backend_errors.py``).
 
     例如服務端不可用、CLI 中途結束。與內容問題（``LLMRetryExhaustedError``）分開：訊息**刻意不含**
-    跳句識別字串，基礎設施故障不該被生成腳本記成「安全審查攔截」。腳本讀的是類型（``upstream``），把那一句記成
-    一般的伺服器失敗（``scripts/common/backend_errors.py``）。
+    跳句識別字串，基礎設施故障不該被生成腳本記成「安全審查攔截」。對腳本來說這是不屬於任何特殊情況的 502，
+    所以把那一句記成一般的伺服器失敗（``scripts/common/backend_errors.py``）。
     """
     error_code = "LLM_UPSTREAM"
     kinds = frozenset({FailureKind.UPSTREAM})

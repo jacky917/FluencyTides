@@ -256,7 +256,7 @@ def test_server_error_three_times_is_upstream(sleeps):
     ids=["html", "not-an-object", "wrong-shape"],
 )
 def test_a_reply_that_is_not_ankiconnects_json_is_upstream(sleeps, response):
-    """代理或 Cloudflare 回了自己的頁面：以前解析錯誤原樣漏出去變成 500。"""
+    """代理或 Cloudflare 回了自己的頁面：解析錯誤不能原樣漏出去（會變成 500）。"""
     with pytest.raises(AnkiConnectError) as raised:
         _invoke(_anki(pooled=Server(response)), "version")
     assert raised.value.error_code == "ANKI_UPSTREAM" and "無法解讀" in raised.value.message

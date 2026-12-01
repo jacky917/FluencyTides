@@ -29,8 +29,9 @@ class OutboundError(InfrastructureBaseError):
 
     There are three sorts of subclass, and the class and the kind of an error always agree:
 
-    - a **service root** (``LLMServiceError``, ``AnkiConnectError``) sets ``service`` and declares no ``kinds``. It
-      carries any kind that none of its subclasses stands for, or no kind at all (an unclassified failure).
+    - a **service root** (``LLMServiceError``, ``AnkiServiceError``) sets ``service`` and declares no ``kinds``. It
+      carries any kind that none of its subclasses stands for, or no kind at all (an unclassified failure). A
+      subclass that declares no ``kinds`` either (``AnkiConnectError``) is a service root too.
     - a **kind class** (``LLMQuotaError``, ``AnkiActionError``) declares the ``kinds`` it stands for and a
       ``default_kind`` among them. It carries only those kinds.
     - a **content class** (``LLMRefusalError``) sets ``content_retryable`` and never carries a kind: the request
@@ -42,8 +43,9 @@ class OutboundError(InfrastructureBaseError):
 
     子類別分三種，而一個錯誤的類別和類型一定對得上：
 
-    - **服務根類別**（``LLMServiceError``、``AnkiConnectError``）設定 ``service``，不宣告 ``kinds``。它帶的類型是
-      它的子類別都不代表的那些，或沒有類型（沒有分類的失敗）。
+    - **服務根類別**（``LLMServiceError``、``AnkiServiceError``）設定 ``service``，不宣告 ``kinds``。它帶的類型是
+      它的子類別都不代表的那些，或沒有類型（沒有分類的失敗）。同樣不宣告 ``kinds`` 的子類別
+      （``AnkiConnectError``）也是服務根類別。
     - **類型類別**（``LLMQuotaError``、``AnkiActionError``）宣告它代表的 ``kinds``，以及其中一個當
       ``default_kind``。它只帶這些類型。
     - **內容類別**（``LLMRefusalError``）設定 ``content_retryable``，永遠不帶類型：請求成功了，出問題的是內容。

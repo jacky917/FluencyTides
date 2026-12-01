@@ -24,7 +24,8 @@ raw dicts and ``typing.Any`` are strictly forbidden.
 Design decisions:
     - ``ErrorResponse`` follows the unified format required by
       03_Acceptance_Criteria.md §2, with the ``error_code``, ``message``, and
-      ``details`` fields.
+      ``details`` fields, plus ``kind`` and ``retryable`` when a service the
+      backend calls failed.
     - The model and deck fields of ``CardGenerateRequest``
       (``model_file_name``, ``model_name``, ``deck_name``, and so on) have
       no defaults, so the caller always knows which model and deck it is
@@ -34,7 +35,8 @@ Design decisions:
 
 設計決策：
     - ``ErrorResponse`` 遵循 03_Acceptance_Criteria.md §2 的統一格式要求，
-      包含 ``error_code``, ``message``, ``details`` 三個欄位。
+      包含 ``error_code``, ``message``, ``details``；後端呼叫的服務失敗時另有
+      ``kind`` 與 ``retryable``。
     - ``CardGenerateRequest`` 的模型與牌組欄位（``model_file_name``,
       ``model_name``, ``deck_name`` 等）不提供預設值，確保呼叫端明確知道
       自己在操作哪個模型與牌組。
@@ -122,11 +124,13 @@ class ErrorResponse(BaseModel):
     Meets 03_Acceptance_Criteria.md §2: a unified JSON response with
     ``error_code``, ``message``, and ``details``. Raw tracebacks must never be
     exposed directly to the frontend; ``details`` shows full information only
-    in development.
+    in development. ``kind`` and ``retryable`` are set when a service the backend
+    calls (Anki, an LLM, speech-to-text) failed, and are ``null`` otherwise.
 
     符合 03_Acceptance_Criteria.md §2 的要求：
     回傳統一格式的 JSON，包含 ``error_code``, ``message``, ``details``。
     不允許將原始 traceback 直接暴露給前端；``details`` 僅在開發環境顯示完整資訊。
+    後端呼叫的服務（Anki、LLM、語音轉文字）失敗時另有 ``kind`` 與 ``retryable``，其他情況為 ``null``。
     """
 
     error_code: str = Field(

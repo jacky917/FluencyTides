@@ -2,13 +2,16 @@
 
 LLM 請求失敗時怎麼寫成訊息、怎麼拋出；所有 LLM 客戶端共用。
 
-The generation scripts grade a failure by substrings of the error message, so the wording here is a contract:
+The generation scripts grade a failure by its ``kind`` and ``error_code``, and fall back to substrings of the
+message for a reply that has no error code (``scripts/common/backend_errors.py``). So the wording here is still a
+contract:
 
 - a quota or rate-limit message contains ``Quota`` (the scripts pause for 60 seconds);
 - no message built here contains the skip-sentence marker (``LLM API 在所有重試後仍回傳空內容``): a failed
   request must not be recorded as a content problem.
 
-生成腳本依錯誤訊息的子字串替失敗分級，所以這裡的措辭是約定：
+生成腳本依 ``kind`` 與 ``error_code`` 替失敗分級；回應沒有錯誤代碼時退回比對訊息的子字串
+（``scripts/common/backend_errors.py``）。所以這裡的措辭仍然是約定：
 
 - 額度與限速的訊息含 ``Quota``（腳本據此暫停 60 秒）；
 - 這裡組出的訊息都不含跳句識別字串（``LLM API 在所有重試後仍回傳空內容``）：請求失敗不能被記成內容問題。
