@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from app.core.config import settings
-from app.core.exceptions import LLMQuotaError, LLMServiceError
+from app.core.exceptions import FailureKind, LLMQuotaError, LLMServiceError
 from app.infrastructure.llm.base import EffortArg
 from app.infrastructure.llm.cli_base import (
     CliRuntime,
@@ -184,7 +184,8 @@ class ClaudeCodeLLMClient(HeadlessCliLLMClient):
         """
         token = (settings.LLM_CLAUDE_CODE_OAUTH_TOKEN or "").strip()
         if token and any(ch.isspace() for ch in token):
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 "LLM_CLAUDE_CODE_OAUTH_TOKEN 內含空白字元——通常是複製 "
                 "`claude setup-token` 輸出時被終端斷行切開。請重新完整複製"
                 "(token 應為一段連續字串)後重啟。"
@@ -303,13 +304,15 @@ class ClaudeCodeLLMClient(HeadlessCliLLMClient):
                 若模型名不被認得，或 JSON Schema 無效
         """
         if "unrecognized_model" in stderr_text:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"Claude Code CLI 不認識模型名 '{self._model_name}'。"
                 "請確認 LLM_MODEL_NAME 為有效別名（opus / sonnet / haiku / fable）或完整模型名。"
             )
 
         if "--json-schema is not valid JSON" in stderr_text:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.REJECTED,
                 "傳給 Claude Code CLI 的 JSON Schema 無效（展平後仍非合法 JSON）。"
             )
 
@@ -336,7 +339,8 @@ class ClaudeCodeLLMClient(HeadlessCliLLMClient):
         combined = f"{result_text} {errors_text} {stderr_text}".lower()
 
         if "not logged in" in combined or "oauth access token is invalid" in combined:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 "Claude Code CLI 未認證或憑證失效。請在終端執行 `claude auth login` 後重試"
                 "（可用 `claude auth status` 確認）。"
             )
@@ -345,7 +349,8 @@ class ClaudeCodeLLMClient(HeadlessCliLLMClient):
         # 不同：CLI 不會給 unrecognized_model，而是回一段 api_error 訊息。屬設定
         # 錯誤，重試無用，必須立即拋出而非浪費重試次數。
         if "may not have access to it" in combined:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"Claude Code CLI 無法使用模型 '{self._model_name}'："
                 "該模型不存在或本帳號無存取權。請確認 LLM_MODEL_NAME 為訂閱可用的模型"
                 "（別名 opus / sonnet / haiku / fable，或完整模型名）。"
@@ -389,16 +394,21 @@ class ClaudeCodeLLMClient(HeadlessCliLLMClient):
         """
         start = stdout_text.find("{")
         if start == -1:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.UPSTREAM,
                 f"Claude Code CLI 未回傳 JSON 信封。stderr: {stderr_text.strip()[:300]}"
             )
         try:
             envelope, _ = json.JSONDecoder().raw_decode(stdout_text[start:])
         except json.JSONDecodeError as decode_error:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.UPSTREAM,
                 f"無法解析 Claude Code CLI 的 JSON 信封: {decode_error}"
             ) from decode_error
 
         if not isinstance(envelope, dict):
-            raise LLMServiceError("Claude Code CLI 的 JSON 信封不是物件。")
+            raise LLMServiceError.of(
+                FailureKind.UPSTREAM,
+                "Claude Code CLI 的 JSON 信封不是物件。",
+            )
         return envelope

@@ -52,7 +52,7 @@ import logging
 from dataclasses import dataclass
 
 from app.core.config import settings
-from app.core.exceptions import LLMServiceError
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.llm.base import BaseLLMClient, EffortArg
 from app.infrastructure.llm.client import LLMClient
 from app.infrastructure.llm.endpoints import env_endpoint_id, env_endpoint_is_custom, get_endpoint, skip_reason
@@ -293,7 +293,7 @@ def _create_for_endpoint(
             if reason
             else "未在 .env 定義"
         )
-        raise LLMServiceError(f"LLM 端點 '{endpoint_id}' 不存在：{detail}。")
+        raise LLMServiceError.of(FailureKind.CONFIG, f"LLM 端點 '{endpoint_id}' 不存在：{detail}。")
     # openai 類不在註冊表，resolve_client_class 回 LLMClient
     client_cls = resolve_client_class(endpoint.type)
     logger.debug(

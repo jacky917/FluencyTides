@@ -197,7 +197,7 @@ provider 的獨立設定**——這正是設定前綴採 provider 全名（而�
 import logging
 from typing import ClassVar
 
-from app.core.exceptions import LLMServiceError
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.llm.base import OMIT_EFFORT, BaseLLMClient, EffortArg
 from app.infrastructure.llm.endpoints import TYPE_ANTHROPIC, Endpoint
 from app.schemas.llm.base import LLMGenerateResult
@@ -273,7 +273,7 @@ class AnthropicLLMClient(BaseLLMClient):
             if value is not None
         )
         suffix = f"（收到覆寫：{overrides}）" if overrides else ""
-        raise LLMServiceError(_NOT_IMPLEMENTED_MESSAGE + suffix)
+        raise LLMServiceError.of(FailureKind.CONFIG, _NOT_IMPLEMENTED_MESSAGE + suffix)
 
     async def generate_structured_data(
         self,
@@ -304,4 +304,4 @@ class AnthropicLLMClient(BaseLLMClient):
             LLMServiceError: always
                 一律拋出
         """
-        raise LLMServiceError(_NOT_IMPLEMENTED_MESSAGE)
+        raise LLMServiceError.of(FailureKind.CONFIG, _NOT_IMPLEMENTED_MESSAGE)

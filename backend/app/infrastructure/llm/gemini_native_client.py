@@ -18,11 +18,12 @@ Differences from the OpenAI-compatible :class:`~app.infrastructure.llm.client.LL
   ``response_schema`` × raw ``$defs`` / flattened) were all accepted, with output passing Pydantic validation;
   flattening is done to send the same schema as the other providers, ruling out ``$ref`` resolution differences
   as a variable
-- transport-level transient errors (5xx, dropped connections, transport-layer timeouts) use the exponential
-  backoff of ``BaseLLMClient._retry_transient`` (1 second, 2 seconds). The SDK's tenacity retry is off by
-  default, but when aiohttp is installed the SDK's async requests always go through aiohttp, and the aiohttp path
-  has its own built-in retry for connection errors (waiting a random 1–10 seconds first, which cannot be turned
-  off); this client's backoff stacks on top of it
+- transport-level retries (5xx, dropped connections, timeouts) are done by the shared call layer
+  (``app.infrastructure.outbound.call``) with the classifier in ``genai_errors``: 3 attempts, waiting 1 then 2
+  seconds, 120 seconds per attempt and 300 seconds in all. The SDK's tenacity retry is off by default, but when
+  aiohttp is installed the SDK's async requests always go through aiohttp, and the aiohttp path has its own
+  built-in retry for connection errors (waiting a random 1–10 seconds first, which cannot be turned off); the
+  shared layer's retries stack on top of it
 - 429 / RESOURCE_EXHAUSTED is **not** retried here and raises ``LLMQuotaError`` directly: when the quota or the
   per-minute rate is exhausted, second-level backoff cannot outlast the quota window, and the generation scripts'
   grading table pauses for 60 seconds
@@ -35,7 +36,7 @@ comments), which must be accounted for in the comparison.
 
 Dependencies:
     - google-genai: the native Gemini SDK (this module is loaded only when the factory selects it)
-    - aiohttp / httpx: the SDK's two transport layers, used to recognize connection-type transient errors
+    - aiohttp / httpx: the SDK's two transport layers; their errors are recognized in ``genai_errors``
 
 ``LLM_PROVIDER=google`` 走的是 Google 的 OpenAI 相容端點，該端點不認識
 ``safety_settings``（傳了直接 400），安全閾值永遠是 Google 預設——而 galgame
@@ -51,10 +52,10 @@ Dependencies:
   ``response_json_schema`` / ``response_schema`` × 原始 ``$defs`` / 展平——
   全數被接受且輸出通過 Pydantic 驗證；展平是為了與其他 provider 送出同一份
   schema，排除 ``$ref`` 解析差異這個變因
-- 網路層瞬時錯誤（5xx、連線中斷、傳輸層逾時）走 ``BaseLLMClient._retry_transient``
-  指數退避（1 秒、2 秒）。SDK 的 tenacity 重試預設關閉，但環境裝了 aiohttp 時
-  SDK 的非同步請求一律走 aiohttp，而 aiohttp 路徑對連線錯誤另有一次內建重試
-  （先等隨機 1–10 秒，無法關閉），本客戶端的退避疊在它之上
+- 網路層的重試（5xx、連線中斷、逾時）由共用呼叫層（``app.infrastructure.outbound.call``）負責，分類器在
+  ``genai_errors``：共 3 次嘗試、等 1 秒再等 2 秒、單次 120 秒、總共 300 秒。SDK 的 tenacity 重試預設關閉，
+  但環境裝了 aiohttp 時 SDK 的非同步請求一律走 aiohttp，而 aiohttp 路徑對連線錯誤另有一次內建重試
+  （先等隨機 1–10 秒，無法關閉），共用層的重試疊在它之上
 - 429 / RESOURCE_EXHAUSTED **不**在此重試，直接拋 ``LLMQuotaError``：額度或
   每分鐘速率耗盡時秒級退避撐不過配額窗口，生成腳本的分級表會暫停 60 秒
 
@@ -65,7 +66,7 @@ Dependencies:
 
 依賴：
     - google-genai：原生 Gemini SDK（本模組只在被工廠選中時才載入）
-    - aiohttp / httpx：SDK 的兩種傳輸層，用於辨識連線類瞬時錯誤
+    - aiohttp / httpx：SDK 的兩種傳輸層；它們的錯誤在 ``genai_errors`` 辨識
 """
 
 import asyncio
@@ -73,20 +74,21 @@ import json
 import logging
 from typing import ClassVar
 
-import aiohttp
-import httpx
 from google import genai
-from google.genai import errors, types
+from google.genai import types
 
 from app.core.config import settings
 from app.core.exceptions import (
-    LLMQuotaError,
+    FailureKind,
     LLMRefusalError,
     LLMRetryExhaustedError,
     LLMServiceError,
 )
 from app.infrastructure.llm.base import BaseLLMClient, EffortArg
 from app.infrastructure.llm.endpoints import TYPE_GEMINI_NATIVE, Endpoint
+from app.infrastructure.llm.failures import llm_target, unexpected_error
+from app.infrastructure.llm.genai_errors import classify_genai
+from app.infrastructure.outbound import RetryPolicy, call
 from app.infrastructure.llm.schema_utils import resolve_json_schema, strip_markdown_fences
 from app.schemas.llm.base import LLMGenerateResult
 
@@ -116,65 +118,8 @@ _REFUSAL_REASONS: frozenset[str] = frozenset(
     {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "JAILBREAK"}
 )
 
-# 網路層可重試的傳輸例外。SDK 有 aiohttp 時走 aiohttp（正式環境即此），否則走
-# httpx，兩者都要列。只收連線 / 讀寫 / 逾時類；代理設定錯、協定不支援等確定性
-# 錯誤不重試。內建 TimeoutError 涵蓋 SDK 或 socket 自己拋的逾時（aiohttp 的
-# ServerTimeoutError 同時是它與 ClientConnectionError 的子類）。
-# Retryable transport exceptions for both of the SDK's HTTP backends.
-_TRANSIENT_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
-    aiohttp.ClientConnectionError,
-    aiohttp.ClientPayloadError,
-    httpx.TimeoutException,
-    httpx.NetworkError,
-    httpx.RemoteProtocolError,
-    ConnectionError,
-    TimeoutError,
-)
-
-# 上一組的例外：同屬 aiohttp.ClientConnectionError，但是確定性錯誤，重試沒用。
-# 代理設定錯、SSL / 憑證驗證失敗（例如公司 MITM 代理）、憑證指紋不符（安全訊號，
-# 更不該被重試掉）。
-# Deterministic subclasses of the transient families above; never retried.
-_NON_TRANSIENT_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
-    aiohttp.ClientProxyConnectionError,
-    aiohttp.ClientSSLError,
-    aiohttp.ServerFingerprintMismatch,
-)
-
-# 確定性設定錯誤的提示：附在訊息裡，讓使用者知道該檢查哪個設定
-# Hints for deterministic configuration errors, appended to the message.
-_CLIENT_ERROR_HINTS: dict[int, str] = {
-    400: "請求被拒，多半是 schema 或參數不被接受",
-    401: "請檢查 LLM_API_KEY 是否有效",
-    403: "請檢查 LLM_API_KEY 的權限，或專案是否已啟用 Generative Language API",
-    404: "模型不存在，請檢查 LLM_MODEL_NAME",
-}
-
-# Gemini API 對無效 / 過期金鑰回 400 而非 401，要從 details 的 ErrorInfo.reason 認
-# Gemini reports bad keys as 400; recognize them by ErrorInfo.reason.
-_API_KEY_ERROR_REASONS: frozenset[str] = frozenset({"API_KEY_INVALID", "API_KEY_EXPIRED"})
-
 # 不可用回應寫進 log 的原始文字上限（截斷時可能上萬字）
 _LOG_TEXT_LIMIT = 2000
-
-# 例外訊息裡 API 錯誤說明的上限：代理回 HTML 錯誤頁時 message 是整頁內容
-_ERROR_MESSAGE_LIMIT = 500
-
-
-def _is_transient(error: BaseException) -> bool:
-    """Return whether an error is a transport-level transient error: 5xx or a connection / timeout exception.
-
-    回傳是否為網路層瞬時錯誤：5xx 與連線 / 逾時類傳輸例外。
-
-    429 is deliberately excluded (see the module docstring), and the deterministic subclasses in
-    ``_NON_TRANSIENT_TRANSPORT_ERRORS`` are never transient.
-
-    429 刻意不在此列（見模組說明）；``_NON_TRANSIENT_TRANSPORT_ERRORS`` 中的確定性子類一律不算瞬時。
-    """
-    if isinstance(error, _NON_TRANSIENT_TRANSPORT_ERRORS):
-        return False
-    return isinstance(error, (errors.ServerError, *_TRANSIENT_TRANSPORT_ERRORS))
-
 
 def _reason_name(reason: object) -> str:
     """Convert an SDK enum to its upper-case name; ``None`` gives an empty string.
@@ -188,54 +133,6 @@ def _reason_name(reason: object) -> str:
     if reason is None:
         return ""
     return str(getattr(reason, "name", reason)).upper()
-
-
-def _api_error_summary(error: errors.APIError) -> str:
-    """Return a compact description of an APIError: status code, status name, and the human-readable message.
-
-    APIError 的精簡描述：狀態碼、狀態名、人看的訊息。
-
-    ``str(error)`` is deliberately not used: it embeds the whole response JSON, and the generation scripts grade by
-    substring matching (``"429"`` / ``"PROHIBITED_CONTENT"``), so these strings appearing by chance in the details
-    would cause misjudgments. The full content is written to the log separately. The message is truncated to
-    ``_ERROR_MESSAGE_LIMIT`` characters.
-
-    刻意不用 ``str(error)``：它會嵌入整包回應 JSON，而生成腳本以子字串比對
-    分級（``"429"`` / ``"PROHIBITED_CONTENT"``），details 裡碰巧出現這些字就會
-    誤判。完整內容另寫進 log。訊息截斷到 ``_ERROR_MESSAGE_LIMIT`` 字元。
-    """
-    message = (error.message or "（無訊息）")[:_ERROR_MESSAGE_LIMIT]
-    return f"{error.code} {error.status or 'UNKNOWN'}: {message}"
-
-
-def _describe_error(error: BaseException) -> str:
-    """Return the error description written into the message when transport-level retries are exhausted.
-
-    網路層重試耗盡時寫進訊息的錯誤描述（交給 ``_retry_transient``）。
-    """
-    if isinstance(error, errors.APIError):
-        return _api_error_summary(error)
-    return f"{type(error).__name__}: {error!r}"
-
-
-def _client_error_hint(error: errors.APIError) -> str | None:
-    """Return a configuration hint based on ErrorInfo.reason in the details (preferred) or the status code.
-
-    依 details 的 ErrorInfo.reason（優先）或狀態碼給出設定提示。
-
-    Returns ``None`` when there is no hint for the error.
-
-    沒有對應提示時回 None。
-    """
-    body = error.details if isinstance(error.details, dict) else {}
-    error_body = body.get("error")
-    details = error_body.get("details") if isinstance(error_body, dict) else None
-    reasons = {
-        item.get("reason") for item in (details if isinstance(details, list) else []) if isinstance(item, dict)
-    }
-    if reasons & _API_KEY_ERROR_REASONS:
-        return "LLM_API_KEY 無效或已過期"
-    return _CLIENT_ERROR_HINTS.get(error.code)
 
 
 class GeminiNativeLLMClient(BaseLLMClient):
@@ -267,9 +164,14 @@ class GeminiNativeLLMClient(BaseLLMClient):
     MAX_RETRIES = 3
     RETRY_DELAY_SECONDS = 2
 
-    # 網路層瞬時錯誤重試（每次內容層嘗試內部）：指數退避 1s → 2s
+    # 網路層重試（每次內容層嘗試內部）：共 3 次嘗試，指數退避 1s → 2s
     TRANSIENT_MAX_RETRIES = 3
     TRANSIENT_BASE_DELAY_SECONDS = 1.0
+
+    # 一次內容層嘗試裡，所有網路層嘗試加上等待的總上限（outbound_requests_unify 計畫書 §9 D3）
+    REQUEST_DEADLINE_SECONDS = 300.0
+
+    _TARGET: ClassVar = llm_target("Gemini API")
 
     # 單次請求（含 SDK 內部行為）的絕對上限。數字取自 LLMClient 的 AsyncOpenAI
     # timeout，但語義不同：那邊是 httpx 的分階段超時（connect / read 各自計時），
@@ -316,7 +218,7 @@ class GeminiNativeLLMClient(BaseLLMClient):
         # 檢查順序與 LLMClient 一致：effort → API 金鑰 → 模型名
         self._reject_unsupported_effort(effort)
         if not api_key:
-            raise LLMServiceError(f"{key_setting} 未設定，無法初始化 Gemini 原生客戶端。")
+            raise LLMServiceError.of(FailureKind.CONFIG, f"{key_setting} 未設定，無法初始化 Gemini 原生客戶端。")
         super().__init__(model=model, effort=effort, endpoint=endpoint)
 
         if endpoint is None and settings.LLM_BASE_URL:
@@ -326,7 +228,8 @@ class GeminiNativeLLMClient(BaseLLMClient):
             self._client = genai.Client(api_key=api_key)
         except Exception as error:  # noqa: BLE001 - 契約：建構失敗一律以 LLMServiceError 拋出
             logger.exception("google-genai Client 建立失敗")
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"無法初始化 Gemini 原生客戶端: {type(error).__name__}: {error!r}"
             ) from error
         logger.info("GeminiNativeLLMClient 初始化完成，目標模型: %s", self.model_label)
@@ -447,9 +350,9 @@ class GeminiNativeLLMClient(BaseLLMClient):
     async def _request(
         self, user_prompt: str, config: types.GenerateContentConfig
     ) -> types.GenerateContentResponse:
-        """Send one request (with transport-level transient retries), mapping SDK exceptions to LLMServiceError types.
+        """Send one request through the shared call layer; every failure leaves as an LLMServiceError.
 
-        送出一次請求（含網路層瞬時重試），把 SDK 例外映射成 LLMServiceError 族。
+        經共用呼叫層送出一次請求；任何失敗都以 LLMServiceError 族拋出。
 
         Returns:
             the SDK response
@@ -458,46 +361,40 @@ class GeminiNativeLLMClient(BaseLLMClient):
         Raises:
             LLMQuotaError: on 429 / RESOURCE_EXHAUSTED (not retried)
                 429 / RESOURCE_EXHAUSTED（不重試）
-            LLMServiceError: on exhausted transient retries, a timeout, other 4xx (with a configuration hint), or any
-                unexpected exception (the message carries the type name, the log carries the traceback)
-                瞬時錯誤重試耗盡、逾時、其他 4xx（附設定提示），
-                或任何非預期例外（訊息帶型別名，log 帶 traceback）
+            LLMServiceError: with a failure kind when the request fails for good (retries exhausted, a timeout, a
+                4xx with a configuration hint); without one for an unexpected exception (the message carries the
+                type name, the log carries the traceback)
+                請求最終失敗時帶著失敗類型（重試耗盡、逾時、附設定提示的 4xx）；非預期例外則沒有類型（訊息帶
+                型別名，log 帶 traceback）
         """
+        # 每次呼叫才組政策：測試或執行期改了類別上的數字，下一次呼叫即生效
+        # The policy is built per call, so a changed class attribute takes effect on the next call.
+        policy = RetryPolicy(
+            attempts=self.TRANSIENT_MAX_RETRIES,
+            base_delay=self.TRANSIENT_BASE_DELAY_SECONDS,
+            attempt_timeout=self.REQUEST_TIMEOUT_SECONDS,
+            deadline=self.REQUEST_DEADLINE_SECONDS,
+        )
         try:
-            return await self._retry_transient(
+            return await call(
                 lambda: self._client.aio.models.generate_content(
                     model=self._model_name,
                     contents=user_prompt,
                     config=config,
                 ),
-                is_transient=_is_transient,
-                max_retries=self.TRANSIENT_MAX_RETRIES,
-                base_delay=self.TRANSIENT_BASE_DELAY_SECONDS,
-                timeout=self.REQUEST_TIMEOUT_SECONDS,
-                describe_error=_describe_error,
+                target=self._TARGET,
+                action=f"generate_content model={self._model_name}",
+                classify=classify_genai,
+                policy=policy,
             )
         except LLMServiceError:
-            # _retry_transient 的重試耗盡 / 逾時已包成 LLMServiceError（訊息經
-            # _describe_error，不嵌回應 JSON），原樣上拋，不讓下方的 Exception 分支再包一層
+            # 共用呼叫層已經分類、記 log、帶上失敗類型；原樣上拋，不讓下方的 Exception 分支再包一層
+            # Already classified and logged by the shared call layer; re-raise as is.
             raise
-        except errors.APIError as error:
-            summary = _api_error_summary(error)
-            if error.code == 429:
-                # 429 是預期內的狀況（腳本會暫停後續跑），記 WARNING 免得淹沒真正的錯誤
-                logger.warning("Gemini API 額度或速率限制 (model=%s): %s", self._model_name, error)
-                # 訊息同時含 429 與 Quota：生成腳本分級表以任一子字串判斷暫停
-                raise LLMQuotaError(f"Gemini API 額度或速率限制（Quota）: {summary}") from error
-            logger.error("Gemini API 請求失敗 (model=%s): %s", self._model_name, error)
-            hint = _client_error_hint(error)
-            raise LLMServiceError(
-                f"Gemini API 請求失敗: {summary}" + (f"（{hint}）" if hint else "")
-            ) from error
         except Exception as error:  # noqa: BLE001 - 契約：任何失敗一律以 LLMServiceError 族拋出
             # 型別名與 repr 必帶：TimeoutError() 之類的例外 str 是空字串
             logger.exception("Gemini API 呼叫發生非預期錯誤 (model=%s)", self._model_name)
-            raise LLMServiceError(
-                f"Gemini API 呼叫發生非預期錯誤: {type(error).__name__}: {error!r}"
-            ) from error
+            raise unexpected_error("Gemini API", error) from error
 
     @staticmethod
     def _refusal_or_finish_reason(response: types.GenerateContentResponse) -> str:

@@ -56,7 +56,7 @@ from typing import ClassVar
 
 import jsonschema
 
-from app.core.exceptions import LLMRetryExhaustedError, LLMServiceError, LLMServiceUnavailableError
+from app.core.exceptions import FailureKind, LLMRetryExhaustedError, LLMServiceError, LLMServiceUnavailableError
 from app.infrastructure.llm.base import OMIT_EFFORT, BaseLLMClient, EffortArg
 from app.infrastructure.llm.endpoints import Endpoint
 from app.infrastructure.llm.schema_utils import resolve_json_schema, strip_markdown_fences
@@ -352,7 +352,8 @@ class HeadlessCliLLMClient(BaseLLMClient):
         origin = "effort 覆寫參數" if override is not None else f"{self.SETTINGS_PREFIX}_EFFORT"
         value = (source or "").strip().lower()
         if value not in self.VALID_EFFORTS:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"{origin} 值 '{source}' 無效。"
                 f"可用值：{', '.join(sorted(self.VALID_EFFORTS))}。"
                 "（注意：CLI 對非法值會靜默回退到預設力度而不報錯，"
@@ -391,7 +392,8 @@ class HeadlessCliLLMClient(BaseLLMClient):
         configured = (configured or "").strip()
         if configured:
             if not Path(configured).is_file():
-                raise LLMServiceError(
+                raise LLMServiceError.of(
+                    FailureKind.CONFIG,
                     f"{self.SETTINGS_PREFIX}_CLI_PATH 指向的檔案不存在: {configured}"
                 )
             return configured
@@ -408,7 +410,10 @@ class HeadlessCliLLMClient(BaseLLMClient):
             if candidate.is_file():
                 return str(candidate)
 
-        raise LLMServiceError(f"找不到 {self.BINARY_NAME} 執行檔。{self.INSTALL_HINT}")
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
+            f"找不到 {self.BINARY_NAME} 執行檔。{self.INSTALL_HINT}",
+        )
 
     def _resolve_workdir(self, configured: str) -> str:
         """Return (creating it if needed) the dedicated empty directory the CLI runs in.
@@ -612,12 +617,14 @@ class HeadlessCliLLMClient(BaseLLMClient):
             completed = await asyncio.to_thread(_run)
         except subprocess.TimeoutExpired as timeout_error:
             logger.error("%s 執行超時（%s 秒）。", self.DISPLAY_NAME, timeout)
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.TIMEOUT,
                 f"{self.DISPLAY_NAME} 執行超時（{timeout} 秒）。"
             ) from timeout_error
         except OSError as os_error:
             logger.error("無法啟動 %s: %s", self.DISPLAY_NAME, os_error)
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"無法啟動 {self.DISPLAY_NAME} ({self._cli_path}): {os_error}"
             ) from os_error
 

@@ -27,8 +27,10 @@ Design decisions:
 
 - temperature is 0.0 because this LLM's job is "filling JSON fields precisely", not "creative writing", so format
   consistency must be maximized and hallucinations reduced.
-- the retry interval is a fixed 2 seconds rather than exponential backoff, because LLM API errors are usually
-  transient (such as rate limits) and recover after a short wait.
+- there are two layers of retries, and they do not multiply. Transport failures (unreachable, timeout, 5xx) are
+  retried inside each request by the shared call layer (``app.infrastructure.outbound.call``, classifier in
+  ``openai_errors``); a request that fails for good raises at once. Content problems (empty content, bad JSON, a
+  refusal) are retried by this class's own loop, a fixed 2 seconds apart. The SDK's own retries are off.
 
 Dependencies:
     - openai: the AsyncOpenAI client
@@ -56,8 +58,9 @@ schema 工具搬到 ``schema_utils``（本類保留同名轉呼方法供既有�
 設計決策：
 - temperature 設為 0.0 是因為此 LLM 的職責是「精確填充 JSON 欄位」
   而非「創意寫作」，需要最大化格式一致性與減少幻覺。
-- 重試間隔使用固定 2 秒而非指數退避，是因為 LLM API 的錯誤
-  通常為瞬時性問題（如速率限制），短暫等待即可恢復。
+- 重試有兩層，不會相乘。網路層的失敗（連不上、逾時、5xx）在每個請求裡由共用呼叫層重試
+  （``app.infrastructure.outbound.call``，分類器在 ``openai_errors``）；請求最終失敗就直接拋出。內容問題
+  （空內容、壞 JSON、拒答）由本類別自己的迴圈重試，固定間隔 2 秒。SDK 自己的重試關閉。
 
 依賴：
     - openai：AsyncOpenAI 客戶端
@@ -67,23 +70,25 @@ schema 工具搬到 ``schema_utils``（本類保留同名轉呼方法供既有�
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import ClassVar
 
 from openai import AsyncOpenAI
-import openai
-import httpx
 from openai.types.chat import ChatCompletion, ChatCompletionMessageFunctionToolCall
 from openai.types.shared_params import ResponseFormatJSONSchema
 
 from app.core.config import settings
 from app.core.exceptions import (
-    LLMQuotaError,
+    FailureKind,
     LLMRefusalError,
     LLMRetryExhaustedError,
     LLMServiceError,
 )
 from app.infrastructure.llm.base import BaseLLMClient, EffortArg
 from app.infrastructure.llm.endpoints import NO_SAFETY_SETTINGS_IDS, TYPE_OPENAI, Endpoint
+from app.infrastructure.llm.failures import llm_target, unexpected_error
+from app.infrastructure.llm.openai_errors import classify_openai
+from app.infrastructure.outbound import RetryPolicy, call
 from app.infrastructure.llm.schema_utils import resolve_json_schema, strip_markdown_fences
 from app.schemas.llm.base import LLMGenerateResult
 
@@ -115,10 +120,12 @@ class LLMClient(BaseLLMClient):
     映射到 Anki 筆記的欄位中。
 
     Attributes:
-        MAX_RETRIES: the maximum number of attempts, for handling temporary API errors
-            最大重試次數，用於處理暫時性 API 錯誤
-        RETRY_DELAY_SECONDS: the retry interval in seconds
-            重試間隔秒數
+        MAX_RETRIES: the number of content-level attempts (empty content, bad JSON, a refusal)
+            內容層的嘗試次數（空內容、壞 JSON、拒答）
+        RETRY_DELAY_SECONDS: the fixed wait between content-level attempts, in seconds
+            內容層嘗試之間的固定等待秒數
+        REQUEST_POLICY: how one request is retried at the transport level
+            一個請求在網路層怎麼重試
         _client: the asynchronous OpenAI API client instance
             非同步的 OpenAI API 客戶端實例
         _supports_safety_settings: whether safety_settings is attached for this endpoint
@@ -130,11 +137,17 @@ class LLMClient(BaseLLMClient):
     PROVIDER_NAME: ClassVar[str] = "openai-compatible"
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset({TYPE_OPENAI})
 
-    # 最大重試次數，用於處理暫時性 API 錯誤
+    # 內容層重試（空內容 / 壞 JSON / 拒答 / 回傳格式不對）的總嘗試次數
     MAX_RETRIES = 3
 
-    # 重試間隔秒數
+    # 內容層嘗試之間的固定等待秒數
     RETRY_DELAY_SECONDS = 2
+
+    # 網路層（每次內容層嘗試內部）：共 3 次嘗試、等 1 秒再等 2 秒、單次 120 秒、總共 300 秒
+    # （outbound_requests_unify 計畫書 §4.9、§9 D3）。只有共用呼叫層會重試：SDK 自己的重試在建構時關掉
+    REQUEST_POLICY: ClassVar[RetryPolicy] = RetryPolicy(attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0)
+
+    _TARGET: ClassVar = llm_target("LLM API")
 
     def __init__(
         self,
@@ -172,15 +185,18 @@ class LLMClient(BaseLLMClient):
         # 檢查順序與層級化前一致：effort（原在工廠）→ API 金鑰 → 端點 → 模型名
         self._reject_unsupported_effort(effort)
         if not api_key:
-            raise LLMServiceError(f"{key_setting} 未設定，無法初始化 LLM 客戶端。")
+            raise LLMServiceError.of(FailureKind.CONFIG, f"{key_setting} 未設定，無法初始化 LLM 客戶端。")
         if not base_url:
-            raise LLMServiceError(f"{url_setting} 未設定，無法初始化 LLM 客戶端。")
+            raise LLMServiceError.of(FailureKind.CONFIG, f"{url_setting} 未設定，無法初始化 LLM 客戶端。")
         super().__init__(model=model, effort=effort, endpoint=endpoint)
 
         self._client = AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             timeout=120.0,  # 加入 120 秒的 Timeout，防止中轉站無回應時無限卡死
+            # SDK 預設會自己重試 2 次（連線錯誤、逾時、429、5xx）；和共用呼叫層疊起來就是 3 × 3 次
+            # The SDK retries twice by default; stacked on the shared call layer that would be 3 × 3 requests.
+            max_retries=0,
         )
         self._supports_safety_settings = (
             endpoint.send_safety_settings
@@ -221,15 +237,19 @@ class LLMClient(BaseLLMClient):
             ``LLMGenerateResult`` Pydantic 模型實例
 
         Raises:
-            LLMQuotaError: if rate limiting still fails after every retry
-                若速率限制在所有重試後仍失敗
+            LLMQuotaError: on a 429: the quota is used up (not retried), or the rate is limited (retried once,
+                and only when the service names a short wait)
+                429：額度用完（不重試），或被限速（對方指定的等待夠短時才重試一次）
             LLMRefusalError: if the content is still empty after every retry and the last ``finish_reason`` is a
                 safety refusal
                 若所有重試後仍為空內容，且最後一次的 finish_reason 為安全拒答
             LLMRetryExhaustedError: if empty content or invalid JSON is still returned after every retry
                 若多次重試後仍回傳空內容或非有效 JSON
-            LLMServiceError: if any other API request fails, or the API keeps returning an invalid format
-                若其他 API 請求失敗，或 API 持續回傳無效格式
+            LLMServiceError: with a failure kind if the request fails for good (``LLM_UNREACHABLE``,
+                ``LLM_TIMEOUT``, ``LLM_CONFIG``, ``LLM_REJECTED``, ``LLM_UPSTREAM``); without one if the API keeps
+                returning an invalid format
+                請求最終失敗時帶著失敗類型（``LLM_UNREACHABLE``、``LLM_TIMEOUT``、``LLM_CONFIG``、
+                ``LLM_REJECTED``、``LLM_UPSTREAM``）；API 持續回傳無效格式時沒有類型
         """
         logger.info(
             "LLM 結構化生成請求 -> model: %s, user_prompt 長度: %d 字元",
@@ -276,38 +296,29 @@ class LLMClient(BaseLLMClient):
             ]
         } if self._supports_safety_settings else None
 
+        async def request() -> ChatCompletion:
+            return await self._client.chat.completions.create(
+                model=self._model_name,
+                messages=[
+                    {"role": "system", "content": system_prompt_with_schema},
+                    {"role": "user", "content": user_prompt},
+                ],
+                response_format=structured_format,
+                # temperature=0.0 以追求最大的格式穩定性與減少幻覺
+                temperature=0.0,
+                extra_body=extra_body,
+            )
+
         for attempt in range(1, self.MAX_RETRIES + 1):
-            try:
-                response: ChatCompletion = (
-                    await self._client.chat.completions.create(
-                        model=self._model_name,
-                        messages=[
-                            {"role": "system", "content": system_prompt_with_schema},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        response_format=structured_format,
-                        # temperature=0.0 以追求最大的格式穩定性與減少幻覺
-                        temperature=0.0,
-                        extra_body=extra_body,
-                    )
-                )
-            except (openai.OpenAIError, httpx.RequestError) as e:
-                logger.error(
-                    "LLM API 請求失敗 (第 %d 次): %s", attempt, str(e)
-                )
-                if attempt == self.MAX_RETRIES:
-                    # 速率限制以子類標記，訊息不變（本身已含 429 字樣供腳本分級）
-                    error_cls = LLMQuotaError if isinstance(e, openai.RateLimitError) else LLMServiceError
-                    raise error_cls(
-                        f"LLM API 請求在 {self.MAX_RETRIES} 次重試後仍失敗: {e}"
-                    ) from e
-                await asyncio.sleep(self.RETRY_DELAY_SECONDS)
-                continue
+            # 網路層的失敗（連不上、逾時、429、4xx、5xx）由共用呼叫層重試、分類、拋出，不進下面的內容層重試
+            # Transport failures are retried, classified and raised by the shared call layer; they never reach
+            # the content-level retries below.
+            response = await self._request(request)
 
             if isinstance(response, str):
                 logger.error("LLM API 回傳了字串而非 ChatCompletion 物件: %s", response)
                 if attempt == self.MAX_RETRIES:
-                    raise LLMServiceError(f"LLM API 回傳無效格式: {response}")
+                    raise LLMServiceError.of(FailureKind.UPSTREAM, f"LLM API 回傳無效格式: {response}")
                 await asyncio.sleep(self.RETRY_DELAY_SECONDS)
                 continue
 
@@ -378,6 +389,40 @@ class LLMClient(BaseLLMClient):
 
         # 理論上不會執行到這裡，但為了型別安全加上保底
         raise LLMRetryExhaustedError("LLM 結構化輸出在所有重試後仍然失敗。")
+
+    async def _request(self, request: Callable[[], Awaitable[ChatCompletion]]) -> ChatCompletion:
+        """Send one request through the shared call layer; every failure leaves as an LLMServiceError.
+
+        經共用呼叫層送出一次請求；任何失敗都以 LLMServiceError 族拋出。
+
+        Args:
+            request: makes the SDK call; called anew for each attempt
+                發出 SDK 呼叫；每次嘗試都重新呼叫
+
+        Returns:
+            the SDK response
+            SDK 回應
+
+        Raises:
+            LLMQuotaError: on a 429, whether the quota is used up or the rate is limited
+                429：額度用完或被限速
+            LLMServiceError: with a failure kind when the request fails for good; without one for an unexpected
+                exception (the message carries the type name, the log carries the traceback)
+                請求最終失敗時帶著失敗類型；非預期例外則沒有類型（訊息帶型別名，log 帶 traceback）
+        """
+        try:
+            return await call(
+                request,
+                target=self._TARGET,
+                action=f"chat.completions model={self._model_name}",
+                classify=classify_openai,
+                policy=self.REQUEST_POLICY,
+            )
+        except LLMServiceError:
+            raise
+        except Exception as error:  # noqa: BLE001 - 契約：任何失敗一律以 LLMServiceError 族拋出
+            logger.exception("LLM API 呼叫發生非預期錯誤 (model=%s)", self._model_name)
+            raise unexpected_error("LLM API", error) from error
 
     # ------------------------------------------------------------------
     # 既有呼叫端相容的轉呼（Compatibility shim；計畫 §8 移除）

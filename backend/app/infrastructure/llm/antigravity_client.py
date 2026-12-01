@@ -84,7 +84,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from app.core.config import settings
-from app.core.exceptions import LLMQuotaError, LLMServiceError
+from app.core.exceptions import FailureKind, LLMQuotaError, LLMServiceError
 from app.infrastructure.llm.base import EffortArg
 from app.infrastructure.llm.cli_base import (
     CliRuntime,
@@ -388,7 +388,10 @@ class AntigravityLLMClient(HeadlessCliLLMClient):
         status = result.get("status")
         if status not in ("SUCCESS", "ERROR"):
             # 信封格式漂移（手動 agy update 後）：重試只會每句燒三次慢速呼叫
-            raise LLMServiceError(
+            # 版本不合是環境問題，重試也一樣：歸成設定問題，不是服務暫時出錯
+            # A version mismatch is an environment problem and will not go away by retrying.
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"Antigravity CLI 的 result 信封格式不符預期（status={status!r}，"
                 f"欄位={sorted(result)}）；可能是 agy 版本變更。"
             )
@@ -456,7 +459,8 @@ class AntigravityLLMClient(HeadlessCliLLMClient):
         try:
             home.mkdir(parents=True, exist_ok=True)
         except OSError as mkdir_error:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"無法建立 agy 專用 home 目錄 {home}: {mkdir_error}"
                 "（可設 LLM_ANTIGRAVITY_WORKDIR 換位置，或設 LLM_ANTIGRAVITY_ISOLATE_HOME=false）"
             ) from mkdir_error
@@ -508,7 +512,10 @@ class AntigravityLLMClient(HeadlessCliLLMClient):
         stderr_tail = stderr_text.strip()[-_SUMMARY_LIMIT:] or "（無）"
         if not seen_events and not undecodable:
             # 不論 exit code：基底不傳 returncode，且實測唯一的形態是用法錯誤
-            raise LLMServiceError(
+            # 用法錯誤是確定性的：歸成設定問題
+            # A usage error is deterministic: a settings problem.
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 "Antigravity CLI 沒有輸出任何事件（多為命令列用法錯誤）。"
                 f"stderr 尾端: {stderr_tail}"
             )
@@ -546,7 +553,8 @@ class AntigravityLLMClient(HeadlessCliLLMClient):
         context = f"conversation_id={result.get('conversation_id') or '（無）'}"
 
         if any(marker in lowered for marker in _INVALID_MODEL_MARKERS):
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"Antigravity CLI 拒絕模型選擇（model='{self._model_name}', effort='{self._effort}'）。"
                 "--model 要給基底名（如 gemini-3.8-flash，去掉 `agy models` 列出的 -<effort> 後綴），"
                 f"並確認該模型支援此 effort。（CLI 訊息：{detail}）"
@@ -573,7 +581,8 @@ class AntigravityLLMClient(HeadlessCliLLMClient):
                 if settings.LLM_ANTIGRAVITY_ISOLATE_HOME
                 else ""
             )
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"Antigravity CLI 未登入、憑證失效或無權限。請在終端執行 `agy` 完成登入後重試。"
                 f"{isolation_hint}（CLI 訊息：{detail}）"
             )
@@ -587,7 +596,8 @@ class AntigravityLLMClient(HeadlessCliLLMClient):
             and duration >= print_timeout - _TIMEOUT_DURATION_SLACK_SECONDS
         )
         if hit_print_timeout or any(marker in lowered for marker in _TIMEOUT_MARKERS):
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.TIMEOUT,
                 f"Antigravity CLI 自身逾時（--print-timeout={print_timeout}s，實耗 {duration}s，{context}）。"
                 f"可調高 LLM_ANTIGRAVITY_TIMEOUT_SECONDS。（CLI 訊息：{detail}）"
             )

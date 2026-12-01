@@ -593,3 +593,42 @@ python -m ruff check app tests
 - `test_outbound_calls.py`：重試與不重試、等待的加倍與上限、限速、單次逾時、總時限、重送安不安全、訊息、進度回報、log、取消、政策的檢查。
 - `test_outbound_httpx.py`：每種 httpx 例外與狀態碼的分類、`Retry-After`、說明不含網址、共用客戶端的設定。
 - 更新了三個因代碼改名而變的舊斷言（`test_antigravity_client.py`、`test_llm_exceptions.py`、`test_card_browse_api.py`）。
+
+### P2 LLM 文字客戶端
+
+| 改了什麼 | 位置 |
+|---|---|
+| OpenAI SDK 的分類器 `classify_openai`：`APIConnectionError` 依它的原因（`__cause__`）分出「沒送到」與「送到一半斷掉」；429 的錯誤碼或類型是 `insufficient_quota` 時算額度用完，否則算限速並讀 `retry-after-ms`／`retry-after`；401／403／404 附上該檢查什麼 | `backend/app/infrastructure/llm/openai_errors.py`（新） |
+| google-genai 的分類器 `classify_genai` 與 `api_error_summary`：從 Gemini 客戶端搬出來，判斷規則不變 | `backend/app/infrastructure/llm/genai_errors.py`（新） |
+| LLM 共用的對象與訊息：`llm_target(label)`（額度與限速的訊息含 `Quota`）、`unexpected_error()` | `backend/app/infrastructure/llm/failures.py`（新） |
+| OpenAI 相容客戶端：`AsyncOpenAI(max_retries=0)`；請求改走 `call()`（3 次、等 1 與 2 秒、單次 120 秒、總共 300 秒）；內容層的迴圈只剩空內容、壞 JSON、拒答、回傳格式不對 | `backend/app/infrastructure/llm/client.py` |
+| Gemini 原生客戶端：請求改走 `call()`，多了 300 秒的總時限；其餘行為不變 | `backend/app/infrastructure/llm/gemini_native_client.py` |
+| 刪掉 `BaseLLMClient._retry_transient` 與它的測試（邏輯已經在 `call()`） | `backend/app/infrastructure/llm/base.py`、`backend/tests/test_llm_base.py` |
+| CLI 客戶端與建構時的錯誤都帶上類型（見下表） | `cli_base.py`、`claude_code_client.py`、`antigravity_client.py`、`base.py`、`factory.py`、`routing.py`、`anthropic_client.py` |
+
+CLI 與建構時的錯誤對到的類型：
+
+| 情況 | 類型 |
+|---|---|
+| 金鑰、網址、模型名沒設定；端點不存在；端點類型不合；effort 值無效；provider 還沒實作 | `config` |
+| CLI 執行檔找不到、啟動不了、工作目錄建不出來；沒登入；帳號不能用這個模型；模型名不認得；套件沒裝 | `config` |
+| Antigravity 的輸出格式和預期不同（版本變了）、完全沒有輸出事件（用法錯誤） | `config`（確定性的，重試也一樣） |
+| 傳給 Claude Code 的 JSON Schema 無效 | `rejected` |
+| CLI 執行逾時、Antigravity 自己逾時 | `timeout` |
+| Claude Code 沒回 JSON 信封、信封解不開；OpenAI 相容端點一直回字串而不是物件 | `upstream` |
+| 用量上限（原本就是 `LLMQuotaError`） | `quota` |
+| 暫時性失敗用完次數（原本就是 `LLMServiceUnavailableError`） | `upstream` |
+
+和設計書寫的不同或補充的地方：
+
+- **對方的錯誤訊息留在說明裡，但不嵌整包回應**：OpenAI 相容端點取回應裡的 `message`，截到 300 字。中轉站把安全封鎖回成 400 時，生成腳本靠訊息裡的 `PROHIBITED_CONTENT` 分級，這個行為維持不變。
+- **Gemini 的訊息措辭變了**（代碼與腳本要比對的字串都不變）：例如「LLM API 瞬時錯誤在 3 次重試後仍失敗: …」變成「Gemini API 服務端出錯（…），共嘗試 3 次」。
+- **5xx 重試完仍失敗現在是 `LLMServiceUnavailableError`**（`LLM_UPSTREAM`）；原本 Gemini 拋的是沒有子類別的 `LLMServiceError`。
+- **代理設定錯、SSL 驗證失敗、協定不支援是 `config`**：原本 Gemini 把其中的 `UnsupportedProtocol` 當成「非預期錯誤」。
+- **守門測試**：`test_outbound_coverage.py` 掃 `app/infrastructure/llm/`，不准出現沒有類型的 `LLMServiceError(…)`，也不准有沒關重試的 `AsyncOpenAI(…)`。之後每接上一個資料夾就加進清單。
+
+測試（`backend/tests/`）：
+
+- `test_llm_client_network.py`（新）：OpenAI 相容客戶端的網路層以前完全沒有測試。用真的 `AsyncOpenAI` 加 `httpx.MockTransport`，涵蓋 §5 表裡 LLM 的每一列：不會好的錯誤只送一次、5xx 與傳輸錯誤送三次、額度用完不重試、限速只在對方指定短等待時重試一次、兩層重試不相乘。
+- `test_genai_errors.py`（新）：每種 API 錯誤與兩種傳輸層錯誤的分類。
+- `test_gemini_native_client.py`：既有 64 個測試只改了斷言（新的類別與代碼），行為的期待不變。

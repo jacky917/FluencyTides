@@ -7,14 +7,15 @@ The shared contract and shared logic of every text LLM provider:
 - ``generate_structured_data`` is the only public generation method (``@abstractmethod``)
 - unified ``model`` resolution (override > ``LLM_MODEL_NAME``) and effort-support checks
 - the public ``model_label`` property replaces cross-layer reads of ``_formatted_model_name``
-- ``_retry_transient()`` is the transient-error retry shared by HTTP-based providers
+- transport-level retries are not here: HTTP-based providers go through the shared call layer
+  (``app.infrastructure.outbound.call``)
 
 所有文字 LLM provider 的共同契約與共用邏輯：
 
 - ``generate_structured_data`` 為唯一公開生成方法（``@abstractmethod``）
 - 統一的 ``model`` 解析（覆寫 > ``LLM_MODEL_NAME``）與 effort 支援檢查
 - ``model_label`` 公開屬性取代跨層讀取 ``_formatted_model_name``
-- ``_retry_transient()`` 供 HTTP 類 provider 共用的瞬時錯誤重試
+- 網路層的重試不在這裡：HTTP 類 provider 走共用呼叫層（``app.infrastructure.outbound.call``）
 
 An ABC is chosen over a Protocol for the same reasons as ``audio_evaluator/base.py``: subclasses must be forced
 to implement, the base holds concrete shared logic, and the factory and the diagnostics service need
@@ -31,23 +32,18 @@ google-genai), so no provider's dependency becomes a startup prerequisite of ano
 """
 
 import abc
-import asyncio
 import enum
 import logging
-from collections.abc import Awaitable, Callable
-from typing import ClassVar, Final, TypeAlias, TypeVar
+from typing import ClassVar, Final, TypeAlias
 
 from app.core.config import settings
-from app.core.exceptions import LLMServiceError
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.call_record import record_subclass_method, text_llm_calls
 from app.infrastructure.llm.endpoints import Endpoint
 from app.infrastructure.llm.labels import build_model_label, normalize_provider
 from app.schemas.llm.base import LLMGenerateResult
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar("T")
-
 
 
 class EffortMode(enum.Enum):
@@ -159,7 +155,7 @@ class BaseLLMClient(abc.ABC):
 
         self._model_name = (model or settings.LLM_MODEL_NAME or "").strip()
         if not self._model_name:
-            raise LLMServiceError("模型名為空：LLM_MODEL_NAME 未設定且未提供覆寫。")
+            raise LLMServiceError.of(FailureKind.CONFIG, "模型名為空：LLM_MODEL_NAME 未設定且未提供覆寫。")
 
         # 支援 effort 的子類在自己的驗證後填入
         # Subclasses that support effort assign this after validation.
@@ -270,100 +266,6 @@ class BaseLLMClient(abc.ABC):
     # 共用 helper（Shared helpers）
     # ------------------------------------------------------------------
 
-    async def _retry_transient(
-        self,
-        operation: Callable[[], Awaitable[T]],
-        *,
-        is_transient: Callable[[BaseException], bool],
-        max_retries: int = 3,
-        base_delay: float = 1.0,
-        timeout: float | None = None,
-        describe_error: Callable[[BaseException], str] | None = None,
-    ) -> T:
-        """Retry an awaitable on transient errors with exponential backoff and an optional absolute timeout.
-
-        對瞬時錯誤做指數退避重試，並可加絕對超時。
-
-        Modeled on the retry loop in ``audio_evaluator/gemini_client.py``. Non-transient errors are re-raised
-        unchanged without retrying; exhausting the retries raises ``LLMServiceError``. An attempt whose own
-        timeout expires is always retried, regardless of ``is_transient``.
-
-        藍本為 ``audio_evaluator/gemini_client.py`` 的重試迴圈。非瞬時錯誤
-        原樣拋出、不重試；重試耗盡拋 ``LLMServiceError``。單次嘗試自己的超時到期時一律重試，不經 ``is_transient``。
-
-        Args:
-            operation: the awaitable factory, called anew for each attempt
-                每次嘗試都重新建立的 awaitable 工廠
-            is_transient: the predicate deciding whether an exception is worth retrying
-                判斷例外是否值得重試
-            max_retries: the maximum number of attempts
-                最大嘗試次數
-            base_delay: the first wait in seconds, doubled after each attempt
-                首次等待秒數，之後每次加倍
-            timeout: the absolute timeout of a single attempt in seconds; ``None`` sets none
-                單次嘗試的絕對超時秒數；None 不設
-            describe_error: how the last exception is written into the message when retries are exhausted;
-                ``None`` uses "type name: repr" (so exceptions with an empty str, such as ``TimeoutError()``,
-                stay identifiable). A provider may pass its own version, for example one that does not embed
-                the whole response JSON, because the message reaches the generation scripts, which grade it by
-                substring matching.
-                重試耗盡時把最後一個例外寫進訊息的方式；None 用
-                「型別名: repr」（``TimeoutError()`` 這類 str 為空的例外仍可
-                辨識）。provider 可傳入自己的版本，例如不嵌整包回應 JSON——
-                訊息會到生成腳本，而腳本以子字串比對分級。
-
-        Returns:
-            the result of ``operation``
-            ``operation`` 的結果
-
-        Raises:
-            LLMServiceError: if the retries are exhausted or the last attempt timed out
-                若重試耗盡或超時
-        """
-        for attempt in range(1, max_retries + 1):
-            scope: asyncio.Timeout | None = None
-            try:
-                if timeout is None:
-                    return await operation()
-                async with asyncio.timeout(timeout) as scope:
-                    return await operation()
-            except Exception as error:  # noqa: BLE001 - 由下方分流決定是否重試
-                # 只有本函式自己的超時範圍到期才算「逾時」；operation 自己拋出的
-                # TimeoutError（socket / SDK 的）與其他例外一樣交給 is_transient 裁決。
-                # Python ≥ 3.11 的 asyncio.TimeoutError 就是內建 TimeoutError，
-                # 不能靠例外型別區分，必須問 scope.expired()。
-                expired = (
-                    scope is not None
-                    and isinstance(error, TimeoutError)
-                    and scope.expired()
-                )
-                if expired:
-                    logger.error(
-                        "LLM API 回應超時 (第 %d/%d 次, %s 秒)。", attempt, max_retries, timeout
-                    )
-                    if attempt == max_retries:
-                        raise LLMServiceError(
-                            f"LLM API 逾時（{timeout} 秒）且在 {max_retries} 次重試後仍失敗。"
-                        ) from error
-                else:
-                    if not is_transient(error):
-                        raise
-                    logger.warning(
-                        "LLM API 瞬時錯誤 (第 %d/%d 次): %s", attempt, max_retries, error
-                    )
-                    if attempt == max_retries:
-                        description = (
-                            describe_error(error)
-                            if describe_error is not None
-                            else f"{type(error).__name__}: {error!r}"
-                        )
-                        raise LLMServiceError(
-                            f"LLM API 瞬時錯誤在 {max_retries} 次重試後仍失敗: {description}"
-                        ) from error
-            await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
-
-        raise LLMServiceError("LLM API 重試迴圈異常結束。")  # pragma: no cover - 型別保底
-
     @classmethod
     def _check_endpoint_type(cls, endpoint: Endpoint | None) -> None:
         """Raise when the endpoint's type is not in ``ENDPOINT_TYPES``.
@@ -383,7 +285,8 @@ class BaseLLMClient(abc.ABC):
                 若類型不符
         """
         if endpoint is not None and endpoint.type not in cls.ENDPOINT_TYPES:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"{cls.__name__} 不能使用 {endpoint.type} 類端點 '{endpoint.id}'"
                 f"（可接受：{', '.join(sorted(cls.ENDPOINT_TYPES)) or '無'}）。"
             )
@@ -424,6 +327,7 @@ class BaseLLMClient(abc.ABC):
 
         supported = ", ".join(providers_supporting_effort()) or "（無）"
         provider = normalize_provider(settings.LLM_PROVIDER)
-        raise LLMServiceError(
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
             f"effort 覆寫僅 {supported} provider 支援（目前 LLM_PROVIDER='{provider or 'google'}'）。"
         )

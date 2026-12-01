@@ -31,6 +31,7 @@ if str(_BACKEND_DIR) not in sys.path:
 from app.core.config import settings
 from app.core.exceptions import (
     LLMQuotaError,
+    LLMServiceUnavailableError,
     LLMRefusalError,
     LLMRetryExhaustedError,
     LLMServiceError,
@@ -408,20 +409,21 @@ _CONNECTION_KEY = SimpleNamespace(host="generativelanguage.googleapis.com", port
     ids=["httpx-unsupported-protocol", "aiohttp-proxy", "aiohttp-ssl", "aiohttp-fingerprint"],
 )
 def test_deterministic_transport_error_is_not_retried(env, no_sleep, error):
-    """代理 / 憑證 / 協定這類設定錯誤重試也沒用，且不該被說成「瞬時錯誤」。"""
+    """代理 / 憑證 / 協定這類設定錯誤重試也沒用：是設定問題（LLM_CONFIG）。"""
     client, fake = _client_with(error)
     with pytest.raises(LLMServiceError) as exc_info:
         _run(client)
-    assert "瞬時" not in str(exc_info.value)
+    assert exc_info.value.error_code == "LLM_CONFIG" and exc_info.value.retryable is False
     fake.assert_awaited_once()
 
 
-def test_server_error_exhausted_is_plain_service_error(env, no_sleep):
+def test_server_error_exhausted_is_an_upstream_failure(env, no_sleep):
+    """5xx 重試完仍失敗：服務端的問題（LLM_UPSTREAM），訊息不含跳句識別字串。"""
     client, fake = _client_with(*[_api_error(errors.ServerError, 500, "INTERNAL")] * 3)
-    with pytest.raises(LLMServiceError) as exc_info:
+    with pytest.raises(LLMServiceUnavailableError) as exc_info:
         _run(client)
-    assert type(exc_info.value) is LLMServiceError
-    assert exc_info.value.error_code == "LLM_SERVICE_ERROR"
+    assert exc_info.value.error_code == "LLM_UPSTREAM" and exc_info.value.retryable is True
+    assert _SKIP_IDENTIFIER not in str(exc_info.value)
     assert fake.await_count == 3
 
 
@@ -430,11 +432,12 @@ def test_server_error_exhausted_is_plain_service_error(env, no_sleep):
     [(TimeoutError(), "TimeoutError"), (aiohttp.ServerDisconnectedError(), "ServerDisconnectedError")],
 )
 def test_transient_exhaustion_message_names_the_error_type(env, no_sleep, error, type_name):
-    """耗盡訊息由基底 _retry_transient 產生；str 為空的例外也要能辨識。"""
+    """耗盡的訊息帶例外的類別名：str 為空的例外也要能辨識。"""
     client, fake = _client_with(*[error] * 3)
     with pytest.raises(LLMServiceError) as exc_info:
         _run(client)
-    assert type_name in str(exc_info.value)
+    assert type_name in str(exc_info.value) and "共嘗試 3 次" in str(exc_info.value)
+    assert exc_info.value.kind is not None and exc_info.value.retryable is True
     assert fake.await_count == 3
 
 
@@ -453,7 +456,7 @@ def test_request_timeout_is_enforced_per_attempt(env, no_sleep):
     with mock.patch.object(GeminiNativeLLMClient, "REQUEST_TIMEOUT_SECONDS", 0.01):
         with pytest.raises(LLMServiceError) as exc_info:
             _run(client)
-    assert "逾時" in str(exc_info.value)
+    assert "逾時" in str(exc_info.value) and exc_info.value.error_code == "LLM_TIMEOUT"
     assert fake.await_count == 3
 
 
@@ -473,6 +476,8 @@ def test_client_errors_are_not_retried_and_carry_config_hint(env, no_sleep, code
     message = str(exc_info.value)
     assert type(exc_info.value) is LLMServiceError
     assert f"{code} {status}" in message and hint in message
+    # 400 是這個請求被拒；401／403／404 是設定問題
+    assert exc_info.value.error_code == ("LLM_REJECTED" if code == 400 else "LLM_CONFIG")
     fake.assert_awaited_once()
 
 
@@ -489,6 +494,7 @@ def test_invalid_api_key_reported_as_400_points_to_key(env, no_sleep, reason):
     message = str(exc_info.value)
     assert "LLM_API_KEY 無效或已過期" in message
     assert "schema" not in message
+    assert exc_info.value.error_code == "LLM_CONFIG"
 
 
 _POISONED_DETAILS = [{"reason": "PROHIBITED_CONTENT", "quota": "429 Quota"}]
@@ -498,7 +504,7 @@ _POISONED_DETAILS = [{"reason": "PROHIBITED_CONTENT", "quota": "429 Quota"}]
     "errors_to_raise",
     [
         [_api_error(errors.ClientError, 400, "INVALID_ARGUMENT", message="bad request", details=_POISONED_DETAILS)],
-        # 5xx 耗盡走基底 _retry_transient 的訊息，也不能帶 details
+        # 5xx 耗盡的訊息也不能帶 details
         [_api_error(errors.ServerError, 503, "UNAVAILABLE", message="bad request", details=_POISONED_DETAILS)] * 3,
     ],
     ids=["400", "503-exhausted"],

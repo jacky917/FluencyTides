@@ -90,7 +90,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.config import settings
-from app.core.exceptions import LLMServiceError
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.llm import factory
 from app.infrastructure.llm.base import OMIT_EFFORT, BaseLLMClient
 from app.infrastructure.llm.capabilities import (
@@ -1185,7 +1185,7 @@ def client_from(resolved: ResolvedRoute) -> BaseLLMClient:
             "請補裝套件，或到管理介面改用其他端點。"
         )
         logger.error(context, exc_info=True)
-        raise LLMServiceError(context) from error
+        raise LLMServiceError.of(FailureKind.CONFIG, context) from error
     except OSError as error:
         # CLI 類客戶端建構時會建立工作目錄（cli_base），掛載或權限有誤時拋 OSError
         context = (
@@ -1193,4 +1193,4 @@ def client_from(resolved: ResolvedRoute) -> BaseLLMClient:
             f"無法建立客戶端：無法建立 CLI 工作目錄或檔案（{error}）；請檢查工作目錄的路徑與權限。"
         )
         logger.error(context, exc_info=True)
-        raise LLMServiceError(context) from error
+        raise LLMServiceError.of(FailureKind.CONFIG, context) from error

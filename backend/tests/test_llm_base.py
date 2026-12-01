@@ -3,7 +3,7 @@
 Unit tests for the ``BaseLLMClient`` abstract base.
 
 涵蓋：抽象方法強制、``SUPPORTS_EFFORT`` 檢查、model 覆寫優先序、
-``model_label`` 與過渡 alias、``_retry_transient`` 的三種路徑。
+``model_label`` 與過渡 alias。（網路層的重試在共用呼叫層，見 ``test_outbound_calls.py``。）
 """
 
 import asyncio
@@ -125,91 +125,6 @@ class LabelTests(BaseSettingsCase):
     def test_formatted_model_name_is_alias(self) -> None:
         client = _Concrete()
         self.assertEqual(client._formatted_model_name, client.model_label)
-
-
-class RetryTransientTests(BaseSettingsCase):
-    def _client(self) -> _Concrete:
-        return _Concrete()
-
-    def test_succeeds_after_transient_failures(self) -> None:
-        calls = {"n": 0}
-
-        async def op():
-            calls["n"] += 1
-            if calls["n"] < 3:
-                raise ConnectionError("503")
-            return "ok"
-
-        with mock.patch("app.infrastructure.llm.base.asyncio.sleep", new=mock.AsyncMock()) as sleep:
-            result = asyncio.run(
-                self._client()._retry_transient(
-                    op, is_transient=lambda e: isinstance(e, ConnectionError), max_retries=3
-                )
-            )
-        self.assertEqual(result, "ok")
-        self.assertEqual(calls["n"], 3)
-        # 指數退避：1s, 2s
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1.0, 2.0])
-
-    def test_non_transient_raises_immediately(self) -> None:
-        calls = {"n": 0}
-
-        async def op():
-            calls["n"] += 1
-            raise ValueError("fatal")
-
-        with self.assertRaises(ValueError):
-            asyncio.run(
-                self._client()._retry_transient(op, is_transient=lambda e: False, max_retries=3)
-            )
-        self.assertEqual(calls["n"], 1)
-
-    def test_exhausted_raises_service_error(self) -> None:
-        async def op():
-            raise ConnectionError("503")
-
-        with mock.patch("app.infrastructure.llm.base.asyncio.sleep", new=mock.AsyncMock()):
-            with self.assertRaises(LLMServiceError) as ctx:
-                asyncio.run(
-                    self._client()._retry_transient(
-                        op, is_transient=lambda e: True, max_retries=2
-                    )
-                )
-        self.assertIn("2 次重試", str(ctx.exception))
-
-    def test_operation_timeout_error_goes_through_is_transient(self) -> None:
-        """operation 自己拋的 TimeoutError 不是本函式的逾時：非瞬時就原樣重拋、不重試。
-
-        Python ≥ 3.11 的 asyncio.TimeoutError 即內建 TimeoutError，若靠型別分流會被
-        誤當成 wait_for 逾時而重試。
-        """
-        calls = {"n": 0}
-
-        async def op():
-            calls["n"] += 1
-            raise TimeoutError("socket read timed out")
-
-        with self.assertRaises(TimeoutError):
-            asyncio.run(
-                self._client()._retry_transient(
-                    op, is_transient=lambda e: False, max_retries=3, timeout=None
-                )
-            )
-        self.assertEqual(calls["n"], 1)
-
-    def test_timeout_is_retried_then_raised(self) -> None:
-        async def op():
-            # 永不 set 的 Event：不用 asyncio.sleep，以免被下方的退避 sleep patch 一起短路
-            await asyncio.Event().wait()
-
-        with mock.patch("app.infrastructure.llm.base.asyncio.sleep", new=mock.AsyncMock()):
-            with self.assertRaises(LLMServiceError) as ctx:
-                asyncio.run(
-                    self._client()._retry_transient(
-                        op, is_transient=lambda e: False, max_retries=2, timeout=0.01
-                    )
-                )
-        self.assertIn("逾時", str(ctx.exception))
 
 
 class RegistryConsistencyTests(unittest.TestCase):
