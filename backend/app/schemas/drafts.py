@@ -35,9 +35,14 @@ class DraftError(BaseModel):
     """
 
     error_code: str = Field(
-        description="沿用生成失敗時的錯誤碼，例如 LLM_SERVICE_ERROR；未預期的錯誤為 DRAFT_GENERATION_FAILED"
+        description="沿用生成失敗時的錯誤碼，例如 LLM_CONFIG、LLM_QUOTA；未預期的錯誤為 DRAFT_GENERATION_FAILED"
     )
     message: str
+    kind: str | None = Field(
+        default=None,
+        description="對外服務失敗時的失敗類型（unreachable、timeout、quota、config 等）；其他情況為 null",
+    )
+    retryable: bool | None = Field(default=None, description="再生成一次有沒有機會成功；不知道時為 null")
 
 
 class DraftOut(BaseModel):

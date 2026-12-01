@@ -477,7 +477,7 @@ function DeckNameInput({
         return
       }
       if (!isBackendError(err)) console.error('[DeckTreePanel] 新增牌組失敗', err)
-      toast.error(failureTitle(info.status, '新增牌組'), { description: info.message })
+      toast.error(failureTitle(info.status, '新增牌組', info.kind), { description: info.message })
       // 不是 400、409：牌組可能其實已經建好（例如建立後才斷線），重抓清單讓樹反映實際狀態
       if (placement === 'toast') queryClient.invalidateQueries({ queryKey: ['decks'] })
     },

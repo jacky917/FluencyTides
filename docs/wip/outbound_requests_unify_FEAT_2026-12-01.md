@@ -702,3 +702,39 @@ TG 錄音評分回什麼訊息（`bot/handlers/voice.py`）還是用字串判斷
 - 可以重送的動作走連線池、不能重送的走新連線。
 - 連不上：任何動作都重試。送出後中斷：可以重送的重試；不能重送的只送一次、報「結果不確定」。
 - 逾時不重試；各種 HTTP 狀態碼的代碼；回應不是 JSON；`multi` 依子動作決定；`sync_issue` 仍然認得出來。
+
+### P5 呼叫端改看失敗類型
+
+後端：
+
+| 改了什麼 | 位置 |
+|---|---|
+| TG 錄音評分失敗的訊息改依失敗類型（一張對照表），不再比對 `503`、`429`、`quota` 這些字；設定有誤時指向 `/setconfig` | `backend/app/bot/handlers/voice.py` |
+| TG 人脈卡 LLM 失敗的訊息多三種：設定有誤（叫使用者改設定，不是再按一次）、模型不接受這個請求、暫時連不上或沒有回應 | `backend/app/bot/handlers/person_profile.py` |
+| TG 建單字卡的提示改看失敗類型：連不上才說「確認 Anki 已開啟」，等不到回應說「是否卡在對話框」，其他類型不加提示（「結果不確定」的訊息自己會請使用者先到 Anki 確認） | `backend/app/bot/handlers/fsm/vocabulary_fsm.py` |
+| 建卡草稿的失敗多記 `kind`、`retryable` | `backend/app/services/create_session.py`、`backend/app/schemas/drafts.py` |
+
+前端：
+
+| 改了什麼 | 位置 |
+|---|---|
+| `describeApiError()` 帶出 `kind`、`retryable`；新增 `failureAdvice(kind)`：每種失敗類型的下一步 | `frontend/src/lib/apiError.ts` |
+| 查詢的重試條件：後端說再試也沒用（`retryable: false`）時不重試 | 同上（`retryTransient`） |
+| 寫入失敗的標題：後端說了失敗類型時以它為準。連不上、設定有誤、額度用完、被限速、被拒絕都是「無法○○」（確定沒寫入）；逾時、對方出錯、送出後中斷才是「結果未知」 | 同上（`failureTitle`），六個呼叫端多傳 `info.kind` |
+| 面板裡的錯誤提示多一行下一步 | `frontend/src/components/shared/ErrorNote.tsx` |
+| 建卡草稿生成失敗：有失敗類型時顯示該類型的下一步，不再一律寫「可以直接重試」 | `frontend/src/components/create/PreviewCreate.tsx` |
+| 人脈卡「AI 分析與話題」失敗的提示：模型設定有誤或不接受請求時叫使用者換模型；額度用完、暫時性的問題各有說法。原本用「是不是 502」猜是不是 LLM 的錯 | `frontend/src/components/notes/PersonTopicsDialog.tsx` |
+| 型別：`ErrorResponse` 與草稿的 `error` 多 `kind`、`retryable` | `frontend/src/types/api.ts` |
+
+和設計書寫的不同或補充的地方：
+
+- **TG 錄音評分的字串判斷整個拿掉了**，沒有留後備：三個評分器與 Whisper 在 P3 都已經改成帶類型的錯誤，沒有類型的錯誤就顯示通用訊息。
+- **`useNoteAction` 失敗後照樣重新讀筆記**：就算確定沒寫入也重讀，多讀一次無害，省得分情況。
+- **自動存檔失敗的分類（`classifySaveError`）沒有動**：存草稿狀態不經過對外服務。
+
+測試：
+
+- `backend/tests/test_bot_replies.py`：錄音評分每種失敗類型的訊息（含「訊息裡有 429、quota、503 也只看類型」）；建單字卡多了「結果不確定」與「設定有誤」。
+- `backend/tests/test_person_profile_topics.py`：LLM 失敗的訊息依類型。
+- `backend/tests/test_drafts.py`：草稿記下 `kind`、`retryable`。
+- `frontend/src/lib/apiError.test.ts`：`kind`、`retryable` 的整理；`retryable: false` 不重試；哪些類型算「確定沒寫入」；每種類型都有下一步。

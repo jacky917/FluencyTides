@@ -217,7 +217,7 @@ export function JsonFieldEditor({
       const mapped = info.status === 422 ? itemErrors(detail) : new Map<number, Map<string, string>>()
       setErrors(mapped)
       if (!isBackendError(err) && info.status !== 422) console.error(`[JsonFieldEditor] 儲存${spec.title}失敗`, err)
-      toast.error(failureTitle(info.status, `儲存${spec.title}`), {
+      toast.error(failureTitle(info.status, `儲存${spec.title}`, info.kind), {
         description: mapped.size > 0 ? '有幾筆格式不對，已標在欄位旁。' : info.message,
       })
     },

@@ -10,6 +10,9 @@ import pytest
 
 from app.core.exceptions import (
     CreateSessionBusyError,
+    FailureKind,
+    LLMRefusalError,
+    LLMServiceError,
     DraftBusyError,
     DraftNotFailedError,
     DraftNotFoundError,
@@ -92,7 +95,11 @@ class TestTransitions:
             await pending.pop()
             failed = session.snapshot()
             assert failed["status"] == "failed"
-            assert failed["error"] == {"error_code": "LLM_GENERATION_FAILED", "message": "模型 m 回傳的格式不對，請再試一次。"}
+            # 不是對外服務的失敗：類型與能不能再試都是 None
+            assert failed["error"] == {
+                "error_code": "LLM_GENERATION_FAILED", "message": "模型 m 回傳的格式不對，請再試一次。",
+                "kind": None, "retryable": None,
+            }
             retried = await session.retry(draft["id"], failed["version"], _ok, {"a": 2})
             assert retried["status"] == "generating"
             assert retried["error"] is None
@@ -376,6 +383,24 @@ def test_llm_failure_is_stored_in_draft(client, draft_slot):
         draft = start_draft(client, draft_slot)
     assert draft["status"] == "failed"
     assert "回傳的格式不對" in draft["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "kind", "retryable"),
+    [
+        (LLMServiceError.of(FailureKind.CONFIG, "金鑰有誤"), "LLM_CONFIG", "config", False),
+        (LLMServiceError.of(FailureKind.QUOTA, "額度用完（Quota）"), "LLM_QUOTA", "quota", False),
+        (LLMServiceError.of(FailureKind.UNREACHABLE, "連不上"), "LLM_UNREACHABLE", "unreachable", True),
+        (LLMRefusalError("拒答"), "LLM_REFUSAL", None, False),
+    ],
+)
+def test_outbound_failure_kind_is_stored_in_draft(client, draft_slot, failure, code, kind, retryable):
+    """生成因為對外服務失敗：草稿記下失敗類型與能不能再試，網頁才能分出「改設定」和「稍後再試」。"""
+    with mock.patch.object(generate_service, "generate", mock.AsyncMock(side_effect=failure)):
+        draft = start_draft(client, draft_slot)
+    assert draft["status"] == "failed"
+    error = draft["error"]
+    assert (error["error_code"], error["kind"], error["retryable"]) == (code, kind, retryable)
 
 
 def test_second_generation_is_busy_with_draft(client, draft_slot):

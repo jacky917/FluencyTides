@@ -11,7 +11,7 @@ import pytest
 
 from app.bot.handlers import commands, person_profile
 from app.bot.utils.deep_link_parser import DeepLinkParser
-from app.core.exceptions import LLMGenerationError, LLMQuotaError
+from app.core.exceptions import FailureKind, LLMGenerationError, LLMQuotaError, LLMServiceError
 from app.schemas.llm.person_profile import LLMPersonTopicsResult
 from app.schemas.person_profile import TEXT_UNMASKED_TAG
 from app.schemas.tg.deep_link import PersonLinkAction
@@ -274,6 +274,24 @@ class TestTopicsFlow:
         _assert_tg_html(text)
         assert "額度" in text and "人脈卡：分析與想話題" in text and "再按" in text
         assert status.edit_text.await_args.kwargs["reply_markup"] is not None
+
+    @pytest.mark.parametrize(
+        ("error", "fragment"),
+        [
+            (LLMServiceError.of(FailureKind.CONFIG, "HTTP 401 <key>"), "模型設定有誤"),
+            (LLMServiceError.of(FailureKind.REJECTED, "HTTP 400 <schema>"), "模型不接受這個請求"),
+            (LLMServiceError.of(FailureKind.UNREACHABLE, "連不上 <host>"), "暫時連不上或沒有回應"),
+            (LLMServiceError.of(FailureKind.UPSTREAM, "HTTP 503 <x>"), "暫時連不上或沒有回應"),
+            (LLMServiceError("沒有分類 <x>"), "分析失敗"),
+        ],
+    )
+    def test_llm_failure_message_follows_the_failure_kind(self, error, fragment):
+        """設定有誤時叫使用者改設定，不是叫他再按一次；暫時性的問題才說稍後再試。"""
+        with mock.patch.object(topics, "suggest", mock.AsyncMock(side_effect=error)):
+            _, status = _press("pp:topic:5", _card_service())
+        (text,) = _sent(status.edit_text)
+        _assert_tg_html(text)
+        assert fragment in text and "/setconfig" in text
 
     def test_card_link(self):
         action = DeepLinkParser.parse("ptopic-Display_Name-none-PP_20261024_123456_abcd")

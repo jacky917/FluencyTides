@@ -27,7 +27,13 @@ from app.bot.handlers.fsm.expression_fsm import ExpressionStates
 from app.bot.state import UserState, UserStateManager
 from app.bot.utils import texts
 from app.core.config import settings
-from app.core.exceptions import FluencyTidesError, AudioEvaluatorUnavailableError
+from app.core.exceptions import (
+    AudioEvaluatorUnavailableError,
+    FailureKind,
+    FluencyTidesError,
+    LLMServiceError,
+    STTServiceError,
+)
 from app.infrastructure.anki.client import AnkiActionError, AnkiConnectError, AnkiConnectTimeoutError
 from app.services import avatar_service
 from app.services.task_handlers.registry import handler_registry
@@ -911,14 +917,34 @@ def test_coach_card_scores_with_its_language_prompt_and_references():
     assert kwargs["reference_answers"] == ["よろしく"]
 
 
-def test_ai_busy_says_to_click_the_record_button_again():
-    """AI 忙碌：狀態已清，所以要說「回 Anki 重新點錄音按鈕」，不能只說「稍後再試」。"""
+@pytest.mark.parametrize(
+    ("error", "fragment"),
+    [
+        (LLMServiceError.of(FailureKind.UNREACHABLE, "連不上"), "AI 評分服務連不上"),
+        (LLMServiceError.of(FailureKind.TIMEOUT, "逾時"), "太久沒有回應"),
+        (LLMServiceError.of(FailureKind.UPSTREAM, "503 UNAVAILABLE"), "暫時有問題"),
+        (LLMServiceError.of(FailureKind.RATE_LIMITED, "429"), "太頻繁"),
+        (LLMServiceError.of(FailureKind.QUOTA, "429 Quota"), "額度已用完"),
+        (LLMServiceError.of(FailureKind.CONFIG, "401"), "/setconfig"),
+        (LLMServiceError.of(FailureKind.REJECTED, "400"), "不接受這段錄音"),
+        (STTServiceError.of(FailureKind.UNREACHABLE, "STT 連不上"), "AI 評分服務連不上"),
+        (STTServiceError.of(FailureKind.CONFIG, "模型沒裝"), "/setconfig"),
+        (AudioEvaluatorUnavailableError("金鑰未設定"), "/setconfig"),
+        # 看類型，不看字：訊息裡有 429、quota、503 也不會被當成額度或忙碌
+        (LLMServiceError.of(FailureKind.CONFIG, "429 quota 503 UNAVAILABLE"), "/setconfig"),
+        # 沒有類型的錯誤：通用訊息
+        (FluencyTidesError("503 UNAVAILABLE"), "詳見伺服器日誌"),
+    ],
+)
+def test_scoring_failure_message_follows_the_failure_kind(error, fragment):
+    """評分失敗：依失敗類型說明原因。狀態已清，所以每一種都要說「回 Anki 重新點錄音按鈕」，不能只說「稍後再試」。"""
     manager = _recording_state()
     evaluator = mock.MagicMock()
-    evaluator.evaluate_audio = mock.AsyncMock(side_effect=FluencyTidesError("503 UNAVAILABLE"))
+    evaluator.evaluate_audio = mock.AsyncMock(side_effect=error)
     _, status = _voice(manager, evaluator=evaluator)
     last = _sent(status.edit_text)[-1]
-    assert "重新點錄音按鈕" in last and "請稍後再試。" not in last
+    _assert_tg_html(last)
+    assert fragment in last and "重新點錄音按鈕" in last and "請稍後再試。" not in last
     assert manager.get_state(CHAT_ID) is None
 
 
@@ -1376,14 +1402,20 @@ def test_vocabulary_duplicate_word():
     ("error", "hint"),
     [
         # 訊息裡的 < 與 & 是為了一併驗證轉義
-        (AnkiConnectError("無法連接到 AnkiConnect 伺服器 <http://anki> & more"), "請確認電腦版 Anki 已開啟"),
-        (AnkiConnectTimeoutError("AnkiConnect 請求超時（30秒），action: <addNote>"), "是否卡在對話框"),
+        (
+            AnkiConnectError.of(FailureKind.UNREACHABLE, "無法連接到 AnkiConnect 伺服器 <http://anki> & more"),
+            "請確認電腦版 Anki 已開啟",
+        ),
+        (AnkiConnectTimeoutError("AnkiConnect 請求超時（30秒），action: <findNotes>"), "是否卡在對話框"),
         (AnkiActionError("model was not found: <x>"), None),
+        # 送出後中斷：訊息自己就說了要先到 Anki 確認，不能再叫使用者「確認 Anki 已開啟」
+        (AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷 <x>，不確定有沒有執行"), None),
+        (AnkiConnectError.of(FailureKind.CONFIG, "AnkiConnect 拒絕連線（HTTP 403）"), None),
     ],
-    ids=["unreachable", "no-answer", "anki-answered-with-an-error"],
+    ids=["unreachable", "no-answer", "anki-answered-with-an-error", "outcome-unknown", "config"],
 )
 def test_vocabulary_anki_failure(error, hint):
-    """提示依 Anki 的狀態：連不上才說「確認已開啟」；沒回應是開著但卡住；回報錯誤時不提示。流程已結束，都要說怎麼重來。"""
+    """提示依失敗類型：連不上才說「確認已開啟」；沒回應是開著但卡住；其他類型訊息自己就夠了。流程已結束，都要說怎麼重來。"""
     state = _fsm()
     _run(state.set_state(vocabulary_fsm.VocabularyStates.waiting_for_word))
     message, status = _message("allocate")

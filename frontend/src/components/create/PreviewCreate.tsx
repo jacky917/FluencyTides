@@ -397,7 +397,12 @@ function InputScreen({
           title="生成失敗"
           error={{
             error_code: failed.error?.error_code ?? 'DRAFT_GENERATION_FAILED',
-            message: `${failed.error?.message ?? '原因不明'}（可以直接重試，或改了輸入再試）`,
+            // 後端說了失敗類型時，下一步由 ErrorNote 依類型顯示（設定有誤就不該叫人直接重試）
+            message: failed.error?.kind
+              ? (failed.error.message ?? '原因不明')
+              : `${failed.error?.message ?? '原因不明'}（可以直接重試，或改了輸入再試）`,
+            kind: failed.error?.kind,
+            retryable: failed.error?.retryable,
           }}
         />
       )}
@@ -633,7 +638,7 @@ function ReadyPreview<S extends DraftStateBase>({
       setCreateError(null)
       if (!isBackendError(err)) console.error('[PreviewCreate] 建立失敗', err)
       const info = describeApiError(err)
-      toast.error(failureTitle(info.status, '建立'), { description: info.message })
+      toast.error(failureTitle(info.status, '建立', info.kind), { description: info.message })
     },
   })
 

@@ -62,7 +62,7 @@ from app.core.exceptions import FluencyTidesError
 
 from app.bot.state import UserStateManager
 from app.bot.utils.texts import CARD_NOT_FOUND, error_detail, state_minutes, sync_suffix
-from app.core.exceptions import AnkiFieldCorruptedError, AudioEvaluatorUnavailableError
+from app.core.exceptions import AnkiFieldCorruptedError, AudioEvaluatorUnavailableError, FailureKind
 from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.infrastructure.audio_evaluator.base import AudioNotScoredError, BaseAudioEvaluator
@@ -81,6 +81,42 @@ router = Router(name="voice_router")
 
 # 清掉狀態的失敗之後，重新進入的方式
 _RETRY_FROM_ANKI = "請回 Anki 卡片重新點按鈕。"
+
+# 評分失敗時狀態會被清掉：每一種訊息都要說「回 Anki 重新點錄音按鈕」，只說「稍後再試」的話，使用者再傳語音只會
+# 收到「沒有等待中的錄音」
+# The state is cleared when scoring fails, so every message says to click the record button in Anki again.
+_CLICK_RECORD_AGAIN = "回 Anki 重新點錄音按鈕"
+
+#: What to tell the user for each failure kind of the scoring services (the listening model, the STT server).
+#: 評分用的服務（聽音檔的模型、STT 伺服器）每一種失敗類型要告訴使用者什麼。
+_EVALUATION_FAILURE_TEXT: dict[FailureKind, str] = {
+    FailureKind.UNREACHABLE: f"❌ AI 評分服務連不上，這次沒有評分。請稍後{_CLICK_RECORD_AGAIN}。",
+    FailureKind.TIMEOUT: f"❌ AI 評分服務太久沒有回應，這次沒有評分。請稍後{_CLICK_RECORD_AGAIN}。",
+    FailureKind.UPSTREAM: f"❌ AI 評分服務暫時有問題，這次沒有評分。請稍後{_CLICK_RECORD_AGAIN}。",
+    FailureKind.RATE_LIMITED: f"❌ AI 評分的請求太頻繁，這次沒有評分。請稍等一下再{_CLICK_RECORD_AGAIN}。",
+    FailureKind.QUOTA: f"❌ AI 評分額度已用完，這次沒有評分。請稍後{_CLICK_RECORD_AGAIN}。",
+    FailureKind.CONFIG: (
+        f"❌ AI 評分的設定有誤，這次沒有評分。請用 /setconfig 檢查錄音評分的設定，再{_CLICK_RECORD_AGAIN}。"
+    ),
+    FailureKind.REJECTED: f"❌ AI 評分服務不接受這段錄音，這次沒有評分。請{_CLICK_RECORD_AGAIN}再錄一次。",
+}
+
+
+def _evaluation_failure_text(error: FluencyTidesError) -> str:
+    """Return what to tell the user when scoring fails, by the error's failure kind.
+
+    回傳評分失敗時要告訴使用者的話，依錯誤的失敗類型。
+
+    Args:
+        error: the error the evaluator raised
+            評分器拋出的錯誤
+
+    Returns:
+        the message; a generic one that points to the server log when the error has no failure kind
+        訊息；錯誤沒有失敗類型時是指向伺服器日誌的通用訊息
+    """
+    kind = getattr(error, "kind", None)
+    return _EVALUATION_FAILURE_TEXT.get(kind, f"❌ AI 評分失敗（詳見伺服器日誌）。請{_CLICK_RECORD_AGAIN}。")
 _NOT_RECORDABLE = "❌ 這種卡片不支援錄音評分。"
 
 
@@ -407,18 +443,8 @@ async def process_voice_handler(
             user_state_manager.clear_state(chat_id)
             return
         except FluencyTidesError as e:
-            logger.error("AI 評分失敗: %s", e)
-            error_str = str(e)
-            # 三種情況都會清掉狀態：要說「回 Anki 重新點錄音按鈕」，只說「稍後再試」的話
-            # 使用者再傳語音只會收到「沒有等待中的錄音」
-            if "503" in error_str or "UNAVAILABLE" in error_str or "high demand" in error_str:
-                user_msg = "❌ AI 評分服務忙碌，這次沒有評分。請稍後回 Anki 重新點錄音按鈕。"
-            elif "429" in error_str or "quota" in error_str.lower():
-                user_msg = "❌ AI 評分額度已用完，這次沒有評分。請稍後回 Anki 重新點錄音按鈕。"
-            else:
-                user_msg = "❌ AI 評分失敗（詳見伺服器日誌）。請回 Anki 重新點錄音按鈕。"
-
-            await status_msg.edit_text(user_msg)
+            logger.error("AI 評分失敗（%s）: %s", e.error_code, e)
+            await status_msg.edit_text(_evaluation_failure_text(e))
             user_state_manager.clear_state(chat_id)
             return
         except Exception as e:

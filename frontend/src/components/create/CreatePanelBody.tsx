@@ -399,7 +399,7 @@ function CreateForm({
       setErrors(null)
       if (!isBackendError(err)) console.error('[CreateForm] 建立失敗', err)
       const info = describeApiError(err)
-      toast.error(failureTitle(info.status, '建立'), { description: info.message })
+      toast.error(failureTitle(info.status, '建立', info.kind), { description: info.message })
     },
   })
 

@@ -7,6 +7,8 @@
  * Mirrors the backend Pydantic models.
  */
 
+import type { FailureKind } from '../lib/apiError';
+
 // ============================================================================
 // Handler 與能力（GET /handlers）
 // ============================================================================
@@ -303,8 +305,11 @@ export interface ServerDraft {
   result: DraftResult | null;
   /** 網頁的編輯狀態，第一次存檔前為 null。The web editing state. */
   state: Record<string, unknown> | null;
-  /** 只有 failed 時有值。Why the generation failed. */
-  error: { error_code: string; message: string } | null;
+  /**
+   * 只有 failed 時有值。對外服務失敗時帶 `kind` 與 `retryable`（見 ErrorResponse）。
+   * Why the generation failed.
+   */
+  error: { error_code: string; message: string; kind?: FailureKind | null; retryable?: boolean | null } | null;
   /** 每次轉換加一；修改、重試、建立時帶上。Bumped on every change. */
   version: number;
   created_at: string;
@@ -536,6 +541,10 @@ export interface MediaUploadResponse {
 export interface ErrorResponse {
   error_code: string;
   message: string;
+  /** 對外服務失敗的類型；不是這類失敗時為 null。The failure kind of an outbound failure. */
+  kind?: FailureKind | null;
+  /** 同樣的請求稍後再送有沒有機會成功；不知道時為 null。Whether trying again can succeed. */
+  retryable?: boolean | null;
   details?: unknown;
   /** HTTP 狀態碼（由 API client 的攔截器補上）。HTTP status, added by the API client interceptor. */
   status?: number;

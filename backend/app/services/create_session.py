@@ -36,7 +36,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from app.core.exceptions import (
     CreateSessionBusyError,
@@ -68,6 +68,33 @@ _FORM_CREATING_MESSAGE = "正在建立另一張卡片，請稍候"
 _OTHER_HANDLER_MESSAGE = "目前的草稿是另一種卡片的，請先建立或廢棄那一份"
 _GONE_MESSAGE = "這份草稿已不在（可能已建立、在其他地方廢棄，或伺服器重新啟動過）"
 _UNEXPECTED_MESSAGE = "生成時發生未預期的錯誤，已通知管理員；可以重試或廢棄"
+
+
+class _DraftFailure(NamedTuple):
+    """Why a draft's generation failed, as stored in the draft.
+
+    草稿生成失敗的原因（存在草稿裡的樣子）。
+
+    Attributes:
+        error_code: the error code
+            錯誤代碼
+        message: the error message
+            錯誤訊息
+        kind: the failure kind of an outbound service failure; ``None`` otherwise
+            對外服務失敗時的失敗類型；其他情況為 ``None``
+        retryable: whether generating again can succeed; ``None`` when unknown
+            再生成一次有沒有機會成功；不知道時為 ``None``
+    """
+
+    error_code: str
+    message: str
+    kind: str | None = None
+    retryable: bool | None = None
+
+
+#: An unexpected error: the details stay in the log, and trying again may or may not help.
+#: 未預期的錯誤：細節留在 log，再試有沒有用不知道。
+_UNEXPECTED_FAILURE = _DraftFailure("DRAFT_GENERATION_FAILED", _UNEXPECTED_MESSAGE)
 
 
 def _now() -> datetime:
@@ -112,6 +139,11 @@ class Draft:
             生成失敗時的錯誤碼
         error_message: the error message when generation failed
             生成失敗時的錯誤訊息
+        error_kind: the failure kind when an outbound service failed (``config``, ``quota``, ...); ``None``
+            otherwise
+            對外服務失敗時的失敗類型（``config``、``quota`` 等）；其他情況為 ``None``
+        error_retryable: whether generating again can succeed; ``None`` when unknown
+            再生成一次有沒有機會成功；不知道時為 ``None``
         version: incremented on every change
             每次變更加一
         created_at: the creation time, in UTC
@@ -129,6 +161,8 @@ class Draft:
     state: dict[str, object] | None = None
     error_code: str | None = None
     error_message: str | None = None
+    error_kind: str | None = None
+    error_retryable: bool | None = None
     version: int = 1
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: datetime = field(default_factory=_now)
@@ -143,6 +177,17 @@ class Draft:
         self.version += 1
         self.updated_at = _now()
 
+    def set_error(self, failure: _DraftFailure | None) -> None:
+        """Record why generation failed, or clear the record.
+
+        記下生成失敗的原因，或清掉紀錄。
+
+        Args:
+            failure: the failure; ``None`` clears all four error fields
+                失敗的原因；``None`` 清掉四個錯誤欄位
+        """
+        self.error_code, self.error_message, self.error_kind, self.error_retryable = failure or (None,) * 4
+
     def to_dict(self) -> dict[str, object]:
         """Return this draft in the API shape (§4.1).
 
@@ -153,7 +198,16 @@ class Draft:
             generation failed
             草稿字典；時間是以 ``Z`` 結尾的 ISO 8601 字串，``error`` 除生成失敗外為 ``None``
         """
-        error = {"error_code": self.error_code, "message": self.error_message} if self.error_code else None
+        error = (
+            {
+                "error_code": self.error_code,
+                "message": self.error_message,
+                "kind": self.error_kind,
+                "retryable": self.error_retryable,
+            }
+            if self.error_code
+            else None
+        )
         return {
             "id": self.id,
             "handler": self.handler_name,
@@ -307,7 +361,7 @@ class CreateSession:
             # 先啟動背景生成，成功了才改狀態：啟動失敗時草稿仍是失敗，可以再試或廢棄
             self._launch(draft, generate)
             draft.status = "generating"
-            draft.error_code = draft.error_message = None
+            draft.set_error(None)
             draft.generation_started_at = _now()
             draft.touch()
             return draft.to_dict()
@@ -337,7 +391,7 @@ class CreateSession:
         發 TG 警報（背景工作不經過 HTTP 的崩潰攔截），存成不透露內部細節的通用失敗。
         """
         result: dict[str, object] | None = None
-        error: tuple[str, str] | None = None
+        error: _DraftFailure | None = None
         try:
             result = await generate(parameters)
         except asyncio.CancelledError:
@@ -346,11 +400,15 @@ class CreateSession:
             raise
         except FluencyTidesError as exc:
             logger.warning("草稿 %s（%s）生成失敗：%s %s", draft_id, handler_name, exc.error_code, exc.message)
-            error = (exc.error_code, exc.message)
+            # 對外服務的失敗帶著類型與能不能再試，網頁據此給下一步（outbound_requests_unify 計畫書 §4.10）
+            kind = getattr(exc, "kind", None)
+            error = _DraftFailure(
+                exc.error_code, exc.message, kind.value if kind is not None else None, getattr(exc, "retryable", None)
+            )
         except Exception as exc:  # noqa: BLE001 - 背景工作沒有 HTTP 回應，失敗要存進草稿讓網頁看得到
             logger.exception("草稿 %s（%s）生成時發生未預期的錯誤", draft_id, handler_name)
             _alert(f"background:draft/{handler_name}/{draft_id}", repr(exc))
-            error = ("DRAFT_GENERATION_FAILED", _UNEXPECTED_MESSAGE)
+            error = _UNEXPECTED_FAILURE
         async with self._lock:
             self._task = None
             draft = self.current
@@ -363,7 +421,7 @@ class CreateSession:
                 draft.result = result
             else:
                 draft.status = "failed"
-                draft.error_code, draft.error_message = error
+                draft.set_error(error)
             draft.touch()
 
     def _on_task_done(self, task: asyncio.Task[None]) -> None:
@@ -383,7 +441,7 @@ class CreateSession:
         if draft is not None and draft.status == "generating":
             # 回呼在事件迴圈裡同步執行，鎖內的轉換都沒有 await，不會與它交錯
             draft.status = "failed"
-            draft.error_code, draft.error_message = "DRAFT_GENERATION_FAILED", _UNEXPECTED_MESSAGE
+            draft.set_error(_UNEXPECTED_FAILURE)
             draft.touch()
         if self._task is task:
             self._task = None

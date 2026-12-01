@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeApiError, failureTitle, isBackendError, readErrorBody, retryTransient } from './apiError'
+import { describeApiError, failureAdvice, failureTitle, isBackendError, readErrorBody, retryTransient } from './apiError'
 
 describe('describeApiError', () => {
   it('keeps the backend message verbatim with its status', () => {
@@ -76,5 +76,49 @@ describe('readErrorBody', () => {
     expect(await readErrorBody(html)).toBe(html)
     expect(await readErrorBody(broken)).toBe(broken)
     expect(await readErrorBody({ detail: 'x' })).toEqual({ detail: 'x' })
+  })
+})
+
+describe('failure kinds from the backend', () => {
+  const failed = (kind: string | null, retryable: boolean | null, status = 502) => ({
+    error_code: 'LLM_X', message: 'm', status, kind, retryable,
+  })
+
+  it('carries the kind and whether retrying can help', () => {
+    expect(describeApiError(failed('config', false))).toEqual({ status: 502, message: 'm', kind: 'config', retryable: false })
+    // 業務錯誤兩個欄位都是 null：整理後就是沒有
+    const info = describeApiError(failed(null, null, 409))
+    expect(info.kind).toBeUndefined()
+    expect(info.retryable).toBeUndefined()
+  })
+
+  it('does not retry a query when the backend says retrying cannot help', () => {
+    // 後端自己已經重試到放棄；設定有誤、額度用完再查一次只是多等
+    expect(retryTransient(0, failed('config', false))).toBe(false)
+    expect(retryTransient(0, failed('quota', false))).toBe(false)
+    expect(retryTransient(0, failed('outcome_unknown', false))).toBe(false)
+    expect(retryTransient(0, failed('unreachable', true))).toBe(true)
+    expect(retryTransient(1, failed('unreachable', true))).toBe(false)
+    // 沒說能不能再試：照舊看狀態碼
+    expect(retryTransient(0, failed(null, null))).toBe(true)
+  })
+
+  it.each(['unreachable', 'config', 'quota', 'rate_limited', 'rejected'] as const)(
+    'knows nothing was written after %s, even with a 5xx',
+    (kind) => {
+      expect(failureTitle(502, '儲存', kind)).toBe('無法儲存')
+    },
+  )
+
+  it.each(['timeout', 'upstream', 'outcome_unknown'] as const)('treats %s as an unknown outcome', (kind) => {
+    expect(failureTitle(502, '儲存', kind)).toBe('儲存未完成或結果未知，請重新整理查看')
+  })
+
+  it('gives a next step for every kind and none without a kind', () => {
+    const kinds = ['unreachable', 'timeout', 'outcome_unknown', 'rate_limited', 'quota', 'config', 'rejected', 'upstream'] as const
+    for (const kind of kinds) expect(failureAdvice(kind)).toBeTruthy()
+    expect(failureAdvice('config')).toContain('工具設定')
+    expect(failureAdvice('outcome_unknown')).toContain('不要直接重做')
+    expect(failureAdvice(undefined)).toBeNull()
   })
 })

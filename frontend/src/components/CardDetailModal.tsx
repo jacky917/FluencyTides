@@ -250,7 +250,7 @@ export function CardDetailModal({ isOpen, onClose, note, isLoading, error, onDel
   const reportError = (action: string, err: unknown) => {
     if (!isBackendError(err)) console.error(`[CardDetailModal] ${action}失敗`, err)
     const info = describeApiError(err)
-    toast.error(failureTitle(info.status, action), { description: info.message })
+    toast.error(failureTitle(info.status, action, info.kind), { description: info.message })
   }
 
   const updateMutation = useMutation({

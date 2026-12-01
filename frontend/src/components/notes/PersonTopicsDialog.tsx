@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Loader2, MessageCircle, RefreshCw } from 'lucide-react'
 import { FluencyTidesAPI } from '../../api/client'
-import { describeApiError, retryTransient } from '../../lib/apiError'
+import { describeApiError, failureAdvice, retryTransient, type FailureKind } from '../../lib/apiError'
 import { fieldValues } from '../../lib/cardFields'
 import { findToggle, insightSections } from '../../lib/noteActions'
 import { PERSON_FILL_HANDLER } from '../../lib/personFill'
@@ -22,12 +22,20 @@ interface PersonTopicsDialogProps {
  * What to do after a failed analysis.
  * @param code - 後端的 error_code（沒有時為 undefined）。The backend error code.
  * @param status - HTTP 狀態碼。The status.
+ * @param kind - 後端給的失敗類型（Anki 或 LLM 的失敗才有）。The failure kind, if any.
  * @returns 提示。The hint.
  */
-function errorHint(code: unknown, status: number | undefined): string {
+function errorHint(code: unknown, status: number | undefined, kind?: FailureKind): string {
   if (code === 'TEMPLATE_ENGINE_ERROR' || code === 'TEMPLATE_NOT_FOUND') return '系統錯誤（提示詞模板），重試也沒有用，請通知管理員。'
+  const model = '到工具設定替「人脈卡：分析與想話題」換一個模型'
+  const isLlm = typeof code === 'string' && code.startsWith('LLM_')
+  // 設定有誤、請求被拒、額度用完：再按一次也一樣，要換模型或改設定
+  if (isLlm && (kind === 'config' || kind === 'rejected')) return `模型的設定有誤或不接受這個請求，重試也一樣：請${model}，或檢查它的設定。`
+  if (isLlm && kind === 'quota') return `額度用完了：稍後再按「再想一次」，或${model}。`
+  const advice = failureAdvice(kind)
+  if (advice) return advice
   if (status !== undefined && status >= 500 && status !== 502) return '系統發生未預期的錯誤，可以稍後再試；一直失敗的話請通知管理員。'
-  return '可以按「再想一次」；一直失敗的話，到工具設定替「人脈卡：分析與想話題」換一個模型。'
+  return `可以按「再想一次」；一直失敗的話，${model}。`
 }
 
 /**
@@ -107,7 +115,7 @@ export function PersonTopicsDialog({ noteId, onClose }: PersonTopicsDialogProps)
               <p className="font-semibold text-destructive">分析失敗</p>
               <p className="[overflow-wrap:anywhere]">{error.message}</p>
               <p className="text-xs text-muted-foreground">
-                {errorHint(errorCode, error.status)}
+                {errorHint(errorCode, error.status, error.kind)}
               </p>
             </div>
           )}

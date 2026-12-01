@@ -66,6 +66,7 @@ from app.core import clock
 from app.core.config import settings
 from app.core.exceptions import (
     ActionContractError,
+    FailureKind,
     AnkiFieldCorruptedError,
     FluencyTidesError,
     InvalidNoteFieldsError,
@@ -2514,6 +2515,14 @@ def _llm_failure(error: LLMServiceError | LLMGenerationError, *, task: str, sett
         return f"❌ 模型拒絕處理這段內容：{detail}\n可以換個說法{retry}，或{change}。"
     if isinstance(error, LLMGenerationError):
         return f"❌ {task}失敗：{detail}\n直接{retry}一次即可。"
+    kind = getattr(error, "kind", None)
+    if kind is FailureKind.CONFIG:
+        # 金鑰、模型名、端點有誤：再試也一樣，要改設定
+        return f"❌ 「{setting}」的模型設定有誤：{detail}\n請{change}，或檢查它的設定。"
+    if kind is FailureKind.REJECTED:
+        return f"❌ 模型不接受這個請求：{detail}\n請{change}。"
+    if kind is not None and kind.retryable:
+        return f"❌ LLM 服務暫時連不上或沒有回應：{detail}\n請稍後{retry}；一直失敗的話，{change}。"
     return f"❌ {task}失敗：{detail}\n請{retry}一次；一直失敗的話，{change}或檢查它的設定。"
 
 

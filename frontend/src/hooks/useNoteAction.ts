@@ -53,10 +53,11 @@ export function useNoteAction(onDone?: (note: GenericNoteDetail, request: NoteAc
     onError: (err, request) => {
       const info = describeApiError(err)
       if (!isBackendError(err) && info.status !== 422) console.error(`[useNoteAction] ${request.action} 失敗`, err)
-      // 那一筆變了（409），或結果未知（5xx、沒有回應，可能其實寫入了）：重新讀筆記，免得照著舊內容再按一次
+      // 那一筆變了（409），或結果未知（5xx、沒有回應，可能其實寫入了）：重新讀筆記，免得照著舊內容再按一次。
+      // 後端說了失敗類型而且確定沒寫入時（連不上、設定有誤…）也照樣重讀：多讀一次無害
       const unknown = info.status === undefined || info.status >= 500
       if (info.status === 409 || unknown) queryClient.invalidateQueries({ queryKey: ['note', request.noteId] })
-      toast.error(failureTitle(info.status, request.label), {
+      toast.error(failureTitle(info.status, request.label, info.kind), {
         description: info.status === 409 ? `${info.message}（已重新讀取這張卡片）` : info.message,
       })
     },
