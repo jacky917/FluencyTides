@@ -123,9 +123,9 @@ Anki 的「自他動詞」與「核心動詞」底下多開一層遊戲，母卡
 | card ID／note ID | 1782225504030／1782225504030 | 相同 | 相同 |
 | 複習次數 reps／interval／ease／due／lapses | 8／8／2050／140／0 | 相同 | 相同 |
 | queue／type／暫停 | 2／2／[False] | 相同 | 相同 |
-| 標籤與全部欄位（含 `Master_Note_ID`、`Context_Note_ID`） | 與左欄相同 | 相同 | 相同 |
-| 母卡與 Context 卡（牌組、排程、標籤、欄位） | 與左欄相同 | 相同 | 相同 |
-| `card_gen_log`（1 筆）與 `rel_links`（25 筆，涉及這三個 note） | 與左欄相同 | 相同 | 相同 |
+| 標籤與全部欄位（含 `Master_Note_ID`、`Context_Note_ID`） | 比對基準 | 相同 | 相同 |
+| 母卡與 Context 卡（牌組、排程、標籤、欄位） | 比對基準 | 相同 | 相同 |
+| `card_gen_log`（1 筆）與 `rel_links`（25 筆，涉及這三個 note） | 比對基準 | 相同 | 相同 |
 | 母卡 JSON 裡指向這張卡的項目 | 1 筆 | 相同 | 相同 |
 
 唯一會變的是卡片的修改時間 `mod`（搬一次就更新一次），這是 AnkiWeb 同步會把它當成已修改的依據，預期如此。「推論：note ID、card ID、排程不變」因此成為**已驗證的事實**（至少對這張卡與 `changeDeck` 是如此）。
