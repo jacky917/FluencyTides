@@ -1230,16 +1230,38 @@ async def sync_warning(anki_client: AnkiClient) -> str | None:
             AnkiConnect 客戶端
 
     Returns:
-        the warning (a separate one for sync conflicts), or ``None`` if the sync succeeded
-        提醒文字（同步衝突另有一種）；同步成功時為 ``None``
+        the warning, or ``None`` if the sync succeeded. When someone has to act in desktop Anki (a full sync is
+        needed, or AnkiWeb is not logged in) the warning carries the client's own advice, because retrying will
+        not fix it; any other failure gets the generic "will retry" warning.
+        提醒文字；同步成功時為 ``None``。要有人到電腦版 Anki 處理時（需要全量同步、沒有登入 AnkiWeb），提醒帶上
+        客戶端給的處理說明，因為再試也不會好；其他失敗是一般的「下次會再試」。
+
+        The warning is plain text with no HTML special characters: TG appends it to an HTML reply without
+        escaping (``sync_suffix``). That holds because the client replaces the message with its own fixed advice
+        whenever ``sync_issue`` is set; AnkiConnect's original text never reaches the warning.
+        提醒是不含 HTML 特殊字元的純文字：TG 不轉義就把它接在 HTML 回覆後面（``sync_suffix``）。這一點成立，是因為
+        ``sync_issue`` 有值時客戶端已經把訊息換成它自己固定的說明；AnkiConnect 原本的文字不會進到提醒裡。
     """
     try:
         await anki_client.sync(raise_errors=True, force=True)
     except AnkiConnectError as exc:
-        logger.warning("Anki 同步失敗: %s", exc)
-        # 衝突時「上傳」會以電腦版覆蓋 AnkiWeb（手機上還沒同步的複習紀錄會遺失），不能寫成無副作用
-        if "衝突" in str(exc) or "背景同步" in str(exc):
-            return "⚠️ 已寫入 Anki，但同步衝突：請在電腦版 Anki 手動同步（選「上傳」會以電腦版覆蓋 AnkiWeb）。"
+        # The client has logged the failure itself; this line records what the user was told and why.
+        # 客戶端自己記過這次失敗；這一行記的是回給使用者什麼、依據是什麼。
+        logger.warning("寫入後同步失敗（sync_issue=%s），回提醒給使用者: %s", exc.sync_issue, exc)
+        # Read the client's verdict (sync_issue), not the message text. When it is set someone has to act in
+        # desktop Anki, so retrying will not help, and the client's message already says what to do (see
+        # ``AnkiConnectError`` in the client module).
+        # 看客戶端的判定（sync_issue），不比對訊息文字。有值表示要有人到電腦版 Anki 處理，再試也不會好；該怎麼做
+        # 客戶端的訊息已經寫了（見客戶端模組的 ``AnkiConnectError``）。
+        if exc.sync_issue is not None:
+            return f"⚠️ 已寫入 Anki，但沒有同步到 AnkiWeb：{exc.message}"
+        return "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
+    except Exception:  # noqa: BLE001 - 資料已經寫入：同步出任何錯都只能是提醒，不能讓呼叫端以為寫入失敗
+        # The client lets errors that are not AnkiConnectError through (a reply it cannot parse, for example). The
+        # write has already succeeded, so reporting a failure here would make the user create the card again.
+        # 客戶端會放行不是 AnkiConnectError 的錯誤（例如解讀不了的回應）。寫入已經成功，這裡回報失敗的話使用者會
+        # 再建一次卡。
+        logger.exception("寫入後同步發生未預期的錯誤，回一般的提醒給使用者")
         return "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
     return None
 

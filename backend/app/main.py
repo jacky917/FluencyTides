@@ -370,14 +370,8 @@ async def global_crash_middleware(request: Request, call_next) -> Response:
         logger.exception(f"系統發生未預期崩潰: {request.url.path}")
         
         # 觸發 TG 警報 (非同步背景執行，不阻塞當前回應)
-        from app.bot.alerts import send_crash_alert
-        asyncio.create_task(
-            send_crash_alert(
-                url=str(request.url),
-                method=request.method,
-                error_msg=repr(exc)
-            )
-        )
+        from app.bot.alerts import spawn_crash_alert
+        spawn_crash_alert(url=str(request.url), method=request.method, error_msg=repr(exc))
         
         # 回傳給前端，絕對不可暴露 Traceback
         error_response = ErrorResponse(

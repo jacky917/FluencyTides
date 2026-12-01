@@ -751,6 +751,15 @@ class Settings(BaseSettings):
             攔截標準 logging 訊息並導向 Loguru 的 handler。
             """
             def emit(self, record: logging.LogRecord) -> None:
+                # A record whose message cannot be built (a format string that does not match its arguments) must
+                # not raise into the code that logged it: report it the standard way and drop the record.
+                # 訊息組不出來的紀錄（格式字串和參數對不上）不能把錯誤拋進呼叫 log 的程式：照標準做法回報後丟掉。
+                try:
+                    message = record.getMessage()
+                except Exception:  # noqa: BLE001 - 和內建 handler 一樣交給 handleError
+                    self.handleError(record)
+                    return
+
                 # 標準層級回名稱，自訂層級（loguru 不認識）回數值
                 level: str | int
                 try:
@@ -764,9 +773,7 @@ class Settings(BaseSettings):
                     frame = frame.f_back
                     depth += 1
 
-                logger.opt(depth=depth, exception=record.exc_info).log(
-                    level, record.getMessage()
-                )
+                logger.opt(depth=depth, exception=record.exc_info).log(level, message)
 
         # 1. 移除 loguru 預設的 handler (預設是 stderr)
         logger.remove()
@@ -779,7 +786,12 @@ class Settings(BaseSettings):
             "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
             "<level>{message}</level>"
         )
-        logger.add(sys.stdout, level=level, format=log_format)
+        # diagnose=False on every sink: loguru's default prints the value of each variable under the traceback
+        # lines, and those values hold secrets. For example, when a Bot API request fails, aiogram's local
+        # ``url`` is the full URL with the bot token, and client objects hold API keys.
+        # 每個 sink 都設 diagnose=False：loguru 預設會在 traceback 每一行下面印出變數的值，而這些值裡有機密。
+        # 例如 Bot API 請求失敗時，aiogram 的區域變數 ``url`` 就是含 bot token 的完整網址；客戶端物件裡有 API 金鑰。
+        logger.add(sys.stdout, level=level, format=log_format, diagnose=False)
 
         # 3. 新增 File Handler (輸出到檔案，自動輪轉與壓縮)
         logger.add(
@@ -790,7 +802,8 @@ class Settings(BaseSettings):
             retention="30 days",   # 最多保留 30 天的日誌
             compression="zip",     # 舊的日誌自動壓縮成 .zip 節省空間
             enqueue=True,          # 在異步環境中保證執行緒安全 (重要!)
-            encoding="utf-8"
+            encoding="utf-8",
+            diagnose=False,
         )
 
         # 4. 將標準 logging 導向 Loguru
