@@ -23,7 +23,7 @@ from app.bot.utils.formatting import escape_tg
 from app.bot.utils.texts import NEWCARD_RESTART, error_detail, sync_suffix
 from app.core.exceptions import FluencyTidesError
 from app.services.note_service import NoteService
-from app.infrastructure.anki.client import AnkiConnectError
+from app.infrastructure.anki.client import AnkiActionError, AnkiConnectError, AnkiConnectTimeoutError
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +157,25 @@ async def process_word(
             f"牌組：<code>{DEFAULT_DECK}</code>{sync_warning}",
             parse_mode="HTML"
         )
+    except AnkiConnectError as e:
+        # AnkiConnectError is a FluencyTidesError too, so it has to be caught first. The hint follows what the
+        # error says about Anki: it answered with an error (AnkiActionError), so it is open and there is nothing
+        # to check; it accepted the connection but did not answer (AnkiConnectTimeoutError), so it is open but
+        # busy or stuck on a dialog; anything else is a failed connection, so it may not be open.
+        # AnkiConnectError 也是 FluencyTidesError，所以要先攔。提示依錯誤透露的 Anki 狀態決定：有回應但回報錯誤
+        # （AnkiActionError），它開著，沒有要檢查的；接受了連線但沒有回應（AnkiConnectTimeoutError），它開著，只是
+        # 忙碌或卡在對話框；其他是連線失敗，可能沒開。
+        logger.warning("Telegram Bot 建立單字卡時 AnkiConnect 失敗（%s）: %s", type(e).__name__, e.message)
+        if isinstance(e, AnkiActionError):
+            hint = ""
+        elif isinstance(e, AnkiConnectTimeoutError):
+            hint = "\nAnki 沒有回應：請看電腦版 Anki 是否卡在對話框（例如同步的確認）。"
+        else:
+            hint = "\n請確認電腦版 Anki 已開啟。"
+        await status_msg.edit_text(
+            f"❌ 建立失敗：{error_detail(e.message)}{hint}\n{NEWCARD_RESTART}",
+            parse_mode="HTML"
+        )
     except FluencyTidesError as e:
         logger.warning("Telegram Bot 卡片生成失敗 (業務異常): %s", e.message)
         if e.error_code == "DUPLICATE_CARD":
@@ -164,11 +183,5 @@ async def process_word(
         else:
             text = f"❌ 建立失敗：{error_detail(e.message)}\n{NEWCARD_RESTART}"
         await status_msg.edit_text(text, parse_mode="HTML")
-    except AnkiConnectError as e:
-        logger.exception("Telegram Bot 卡片生成發生未預期錯誤: %s", e)
-        await status_msg.edit_text(
-            f"❌ 建立失敗：{error_detail(e)}\n請確認電腦版 Anki 已開啟。",
-            parse_mode="HTML"
-        )
     finally:
         await state.clear()

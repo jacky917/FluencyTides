@@ -118,7 +118,7 @@
 
 | # | 問題 | 位置 | 嚴重度 |
 |---|---|---|---|
-| A | 崩潰告警送失敗時把例外印進 log；httpx 的狀態碼錯誤訊息含完整網址，網址裡有 bot token | `bot/alerts.py:52`、`:66` | 🔴 憑證寫進 log |
+| A | bot token 會寫進 log，有三條路：① httpx 自己會以 INFO 記每個請求的完整網址，網址裡有 bot token，所以 `LOG_LEVEL` 是 INFO（預設）或更低時，**每送一次告警、只要有收到回應就寫一次，成功的也算**（P0 實作時實測確認）；② 送失敗時把例外印進 log，httpx 的狀態碼錯誤訊息同樣含完整網址；③ 帶 traceback 的 log 會印出區域變數的值，Bot API 請求失敗時其中有含 token 的網址（P0 審查時發現） | `bot/alerts.py:52`、`:66`、`core/config.py` 的 `setup_logging` | 🔴 憑證寫進 log |
 | B | TG 用 `"衝突" in str(exc) or "背景同步" in str(exc)` 判斷同步衝突。「背景同步」在 `app/` 裡沒有任何地方產生；status 2／3／4 的全量同步訊息也不含「衝突」。所以大多數情況回的是一般訊息，沒有「請到電腦版手動同步」的提示。應該看 `exc.sync_issue` | `services/note_service.py:1241` | 🟡 |
 | C | `ActionContractError` 一模一樣地定義了兩次 | `core/exceptions/services.py:556`、`:569` | 🟢 |
 | D | `except AnkiConnectError` 永遠進不去，前一個 `except FluencyTidesError` 已經攔走；「請確認電腦版 Anki 已開啟」這句永遠不會出現 | `bot/handlers/fsm/vocabulary_fsm.py:160-167` | 🟢 |
@@ -503,3 +503,52 @@ npx tsc -b
 | D5 | AnkiConnect 不安全的動作 | 照 §4.6：用新連線送，中斷就報「結果不確定」、不重送 | 維持現在的重送：F6 的風險留著 |
 | D6 | 這一輪的範圍 | **P6（腳本）含**：F3 是疊乘最嚴重的一層。**P7（Telegram、MySQL）另開一輪**：和「統一底層」沒有共用的程式 | 都含；都不含 |
 | D7 | P0 四個小修 | **先獨立出一個 PR**：A 是憑證進 log，不該等整個重構 | 跟著這一輪一起 |
+
+---
+
+## 10. 實作紀錄
+
+### P0 獨立小修（分支 `fix/outbound-p0-small-fixes`）
+
+| # | 改了什麼 | 檔案 |
+|---|---|---|
+| A | bot token 不再進 log，三條路都擋：① 在 `httpx` 這個 logger 上加過濾器，把訊息裡的 `/bot<id>:<密鑰>` 換成 `/bot<redacted>`。過濾器掛在 logger 上，不論 logging 怎麼設定都會先執行；它自己保證不拋錯。② 告警送失敗時改記「狀態碼＋Telegram 回應內容的開頭」，其他例外記類別名與遮過的訊息，不再把例外原樣印出來；同時記下送給哪個 chat、原本要通知哪個請求。③ 兩個 log sink 都設 `diagnose=False` | `backend/app/bot/alerts.py`、`backend/app/core/config.py` |
+| B | 同步失敗的提醒改看 `exc.sync_issue`，不比對訊息文字。要人到電腦版 Anki 處理時（需要全量同步、沒登入 AnkiWeb），提醒直接帶上客戶端給的做法；其他失敗維持「下次操作會再試」。這一行 log 多記 `sync_issue` | `backend/app/services/note_service.py` |
+| C | 刪掉重複的那一份 `ActionContractError` | `backend/app/core/exceptions/services.py` |
+| D | `except AnkiConnectError` 移到 `except FluencyTidesError` 前面，提示依 Anki 的狀態分三種：連不上 →「請確認電腦版 Anki 已開啟」；接受連線但沒回應（逾時）→「請看電腦版 Anki 是否卡在對話框」；Anki 有回應、回報錯誤 → 不提示。三種都附上怎麼重新開始（流程在這裡結束） | `backend/app/bot/handlers/fsm/vocabulary_fsm.py` |
+
+和原本設計不同的地方：
+
+- **A 比審查時寫的嚴重**：不是只有送失敗才洩漏。`LOG_LEVEL` 是 INFO（預設）或更低時，httpx 對每個收到回應的請求都會記一行完整網址，成功的也算。所以光是不印例外不夠，要加過濾器。
+- **A 多了第三條路（實作後的審查發現，已重現）**：帶 traceback 的 log 會在每一行下面印出區域變數的值。Bot API 請求失敗時，aiogram 的區域變數 `url` 就是含 token 的完整網址。這條路不經過 httpx，過濾器擋不到；而且 Telegram 逾時比崩潰告警常見。關掉 `diagnose` 之後 traceback 還在，只是不再列出變數的值；LLM、STT 客戶端物件裡的 API 金鑰也一併不會被印出來。
+- **過濾器的範圍**：它在 `app.bot.alerts` 第一次被 import 時裝上（第一次發告警之前；用 httpx 帶 token 的只有這個模組），而且對整個行程所有 httpx 請求都有效。
+- **B 多處理了「沒登入 AnkiWeb」**：它和全量同步是同一個欄位（`sync_issue`），原本一樣被當成「下次會再試」，但再試也不會好。
+- **B 的提醒文字改了**：原本固定寫「同步衝突…選『上傳』會以電腦版覆蓋 AnkiWeb」。現在用客戶端依 AnkiConnect 的狀態給的說明，因為三種狀態要做的事不一樣（確認保留哪一邊、只能下載、只能上傳）。提醒是純文字、不含 HTML 特殊字元，這一點靠「`sync_issue` 有值時客戶端把訊息換成自己固定的說明」成立，已寫進 `sync_warning` 的 docstring。
+- **D 多分出逾時**：逾時代表 Anki 開著但忙碌或卡在對話框，叫使用者「確認 Anki 已開啟」方向不對。
+- **D 的 log 等級**：原本那段進不去的程式寫的是 `logger.exception`；現在是 WARNING、不帶 traceback，並記下例外類別。AnkiConnect 失敗是預期內的狀況。
+
+審查（`/multi-review`：程式碼、錯誤處理、測試、註解）沒有嚴重問題，提出的改善都已處理。這次沒動到、另外處理的既有問題：
+
+- `AnkiClient.sync()` 遇到不是 `AnkiConnectError` 的意外例外會往外拋，`sync_warning` 接不到：卡片已經寫入，呼叫端卻收到失敗。
+- 發告警的 `create_task` 沒有保留參照（`main.py:374`、`create_session.py:657`），任務可能在執行前被回收。
+- `main.py:370` 的 `logger.exception(f"…")` 用 f-string，路徑含 `{`、`}` 時 loguru 會把它當格式字串。
+- 建單字卡遇到不是 `FluencyTidesError` 的例外時，畫面會停在「⏳ 建立中…」。
+
+測試（都在 `backend/tests/`）：
+
+- `test_bot_replies.py`
+  - 告警送出、被 Telegram 拒絕、連不上、例外訊息本身帶網址四種情況，`httpx` 與告警模組的 log 裡都沒有 token；網址有進 log 時還在，只是 token 被遮掉；失敗的原因留在 log 裡。
+  - 送失敗的 log 有狀態碼、Telegram 的回應、送給誰、原本要通知哪個請求。
+  - 遮罩涵蓋下載檔案的網址，不會動到不是 Bot API 網址的文字。
+  - 過濾器掛在 `httpx` logger 上；遇到格式壞掉的紀錄不拋錯、原樣放行。
+  - 同步提醒：全量同步的各種訊息（三種狀態、不認得的狀態、沒有狀態）、沒登入、其他失敗；訊息裡碰巧有「衝突」不算。只檢查提醒有沒有帶出客戶端的說明，措辭由 `test_dashboard.py` 管。
+  - 單字卡：連不上、沒回應、Anki 回報錯誤各回對的提示。
+- `test_note_service.py`：全量同步與沒登入的提醒。
+- `test_logging_setup.py`（新）：每個 sink 都是 `diagnose=False`；另有對照組證明 `diagnose` 開著時變數的值真的會進 log。
+- 關鍵的新測試都確認過「把修正拿掉就會失敗」。
+
+```bash
+cd backend
+python -m pytest tests -q
+python -m ruff check app tests
+```

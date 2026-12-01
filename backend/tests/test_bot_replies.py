@@ -10,10 +10,12 @@ bot 預設 ``parse_mode=HTML``：每則回覆都以 :func:`_assert_tg_html` 檢�
 """
 
 import asyncio
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import httpx
 import pytest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
@@ -26,7 +28,7 @@ from app.bot.state import UserState, UserStateManager
 from app.bot.utils import texts
 from app.core.config import settings
 from app.core.exceptions import FluencyTidesError, AudioEvaluatorUnavailableError
-from app.infrastructure.anki.client import AnkiConnectError
+from app.infrastructure.anki.client import AnkiActionError, AnkiConnectError, AnkiConnectTimeoutError
 from app.services import avatar_service
 from app.services.task_handlers.registry import handler_registry
 
@@ -137,16 +139,35 @@ def test_field_label_and_upload_done_text_are_escaped():
 
 
 @pytest.mark.parametrize(
-    ("error", "fragment"),
-    [("偵測到同步衝突", "選「上傳」會以電腦版覆蓋 AnkiWeb"), ("timeout", "同步 AnkiWeb 失敗")],
-    ids=["conflict", "other"],
+    ("error", "needs_someone_at_anki"),
+    [
+        # AnkiConnect 實際的訊息；同步的錯誤是 Anki 有回應、動作回報錯誤（AnkiActionError）
+        (AnkiActionError("Sync status 2 not one of [0, 1]"), True),
+        (AnkiActionError("Sync status 3 not one of [0, 1]"), True),
+        (AnkiActionError("Sync status 4 not one of [0, 1]"), True),
+        (AnkiActionError("Sync status 5 not one of [0, 1]"), True),
+        (AnkiActionError("ChangesRequired"), True),
+        (AnkiActionError("sync: auth not configured"), True),
+        (AnkiConnectError("timeout"), False),
+        # 只看 sync_issue，不比對訊息文字：訊息裡碰巧有「衝突」不算全量同步
+        (AnkiConnectError("牌組名稱衝突"), False),
+    ],
+    ids=[
+        "both-changed", "download-only", "upload-only", "unknown-status", "no-status", "not-logged-in",
+        "other", "wording-is-not-a-verdict",
+    ],
 )
-def test_sync_warning_says_data_is_written(error, fragment):
-    """同步失敗時資料其實已寫進 Anki，要說清楚；衝突時「上傳」有副作用，不能寫成「即可解決」。"""
-    client = _anki(sync=mock.AsyncMock(side_effect=AnkiConnectError(error)))
+def test_sync_warning_says_data_is_written(error, needs_someone_at_anki):
+    """同步失敗時資料其實已寫進 Anki，要說清楚。要人到 Anki 處理時帶上客戶端給的做法（再試也不會好）；其他說會再試。
+
+    做法的措辭由客戶端決定（``test_dashboard`` 管），這裡只看提醒有沒有把它帶出來。
+    """
+    client = _anki(sync=mock.AsyncMock(side_effect=error))
     warning = _run(callbacks._sync_with_warning(client))
-    assert "已寫入 Anki" in warning and fragment in warning
-    assert "即可解決" not in warning
+    assert "已寫入 Anki" in warning and "即可解決" not in warning
+    assert (error.message in warning) is needs_someone_at_anki
+    assert ("下次操作會再試" in warning) is not needs_someone_at_anki
+    _assert_tg_html(warning)
 
 
 # ----------------------------------------------------------------------
@@ -321,7 +342,6 @@ def test_sync_command_reports_scanned_cards_and_escapes_errors():
     assert failed.startswith("❌ 清理失敗（連不上 Anki，未刪除任何關聯）：")
 
     # Anki 有回應但回報錯誤（例如收藏未載入）：不說成連不上
-    from app.infrastructure.anki.client import AnkiActionError
 
     message, status = _message("/sync")
     relations = mock.MagicMock(sync_with_anki=mock.AsyncMock(side_effect=AnkiActionError("collection is not available")))
@@ -556,6 +576,123 @@ def test_crash_alert_is_escaped_and_bounded():
     text = post.await_args.kwargs["json"]["text"]
     _assert_tg_html(text)
     assert len(text) < 4096
+
+
+class _Records(logging.Handler):
+    """收下 log 紀錄的 handler（直接掛在 logger 上，不受全域 logging 設定影響）。"""
+
+    def __init__(self) -> None:
+        super().__init__(level=0)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+def _send_crash_alert_through(respond, token: str) -> None:
+    """送一次崩潰警報：用真的 httpx 客戶端（它自己的 log 才會出現），回應由 ``respond`` 決定，不連網路。"""
+    from app.bot import alerts
+
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+    with (
+        mock.patch.object(settings, "TG_BOT_TOKEN", token),
+        mock.patch.object(settings, "TG_ADMIN_CHAT_ID", 1),
+        mock.patch.object(alerts.httpx, "AsyncClient", client),
+    ):
+        _run(alerts.send_crash_alert("https://x/api", "POST", "boom"))
+
+
+def _fails_naming_the_url(request: httpx.Request) -> httpx.Response:
+    """假的傳輸層錯誤，訊息裡有完整網址（含 token）：不是狀態碼錯誤的例外也可能帶網址。"""
+    raise RuntimeError(f"cannot send to {request.url}")
+
+
+@pytest.mark.parametrize(
+    ("respond", "url_is_logged", "failure"),
+    [
+        (lambda request: httpx.Response(200, json={"ok": True}), True, None),
+        (lambda request: httpx.Response(401, json={"ok": False, "description": "Unauthorized"}), True, "HTTP 401"),
+        # httpx 只在收到回應時記請求那一行；連不上時 log 裡沒有網址
+        (mock.Mock(side_effect=httpx.ConnectError("All connection attempts failed")), False, "ConnectError"),
+        (_fails_naming_the_url, True, "RuntimeError"),
+    ],
+    ids=["sent", "rejected", "unreachable", "error-text-has-the-url"],
+)
+def test_crash_alert_keeps_the_bot_token_out_of_the_logs(respond, url_is_logged, failure):
+    """bot token 在 Bot API 的網址裡：httpx 自己的請求 log、失敗時的錯誤訊息都不能把它寫進 log。"""
+    from app.bot import alerts
+
+    token = "123456789:AAFakeTokenFakeTokenFakeTokenFakeTok"
+    records = _Records()
+    watched = [logging.getLogger("httpx"), logging.getLogger(alerts.__name__)]
+    levels = [watched_logger.level for watched_logger in watched]
+    for watched_logger in watched:
+        watched_logger.addHandler(records)
+        watched_logger.setLevel(logging.DEBUG)
+    try:
+        _send_crash_alert_through(respond, token)
+    finally:
+        for watched_logger, level in zip(watched, levels):
+            watched_logger.removeHandler(records)
+            watched_logger.setLevel(level)
+
+    logged = " | ".join(records.messages)
+    assert logged, "這個測試要看得到 log 才有意義"
+    assert token not in logged and "AAFakeToken" not in logged
+    # 網址有進 log 的情況：網址還在，只是 token 被遮掉
+    assert ("api.telegram.org/bot<redacted>/sendMessage" in logged) is url_is_logged
+    if failure:
+        assert failure in logged, "失敗的原因要留在 log 裡"
+
+
+def test_crash_alert_failure_log_says_why_and_which_alert():
+    """送不出去時 log 要留得下原因（狀態碼與 Telegram 的回應）、送給誰、原本要通知哪個請求：這是沒通知到的唯一紀錄。"""
+    from app.bot import alerts
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"ok": False, "description": "Bad Request: chat not found"})
+
+    with mock.patch.object(alerts.logger, "error") as error:
+        _send_crash_alert_through(respond, "1:t")
+
+    message = error.call_args.args[0] % error.call_args.args[1:]
+    assert "HTTP 400" in message and "chat not found" in message
+    assert "chat_id=1" in message and "POST https://x/api" in message
+
+
+def test_redact_bot_token_leaves_other_text_alone():
+    from app.bot.alerts import redact_bot_token
+
+    assert redact_bot_token("POST https://api.telegram.org/bot1:Ab_-9/sendMessage 200") == (
+        "POST https://api.telegram.org/bot<redacted>/sendMessage 200"
+    )
+    # 下載檔案的網址（/file/bot…）也遮
+    assert redact_bot_token("https://api.telegram.org/file/bot1:Ab_-9/photos/x.jpg") == (
+        "https://api.telegram.org/file/bot<redacted>/photos/x.jpg"
+    )
+    # 不是 Bot API 網址的 /bot… 路徑不動（後面沒有 <數字>:<密鑰>）
+    assert redact_bot_token("GET http://anki/bots/1 and /bot-status") == "GET http://anki/bots/1 and /bot-status"
+
+
+def test_bot_token_filter_is_on_the_httpx_logger():
+    """過濾器要掛在 httpx 的 logger 上才擋得到 httpx 自己的請求 log；import 這個模組就要裝好。"""
+    from app.bot import alerts
+
+    assert any(isinstance(item, alerts._RedactBotToken) for item in logging.getLogger("httpx").filters)
+
+
+def test_bot_token_filter_never_raises():
+    """過濾器在呼叫端的 log 呼叫裡執行：訊息組不出來（格式和參數對不上）也不能拋錯，否則會打斷那個 httpx 請求。"""
+    from app.bot import alerts
+
+    broken = logging.LogRecord("httpx", logging.INFO, __file__, 1, "HTTP Request: %d %d", ("only-one",), None)
+    assert alerts._RedactBotToken().filter(broken) is True
+    # 原樣放行，交給 handler 回報格式錯誤
+    assert broken.msg == "HTTP Request: %d %d" and broken.args == ("only-one",)
 
 
 # ----------------------------------------------------------------------
@@ -1198,6 +1335,32 @@ def test_vocabulary_duplicate_word():
     service = _note_service(registry=handler_registry, create=mock.AsyncMock(side_effect=DuplicateCardError("dup")))
     _run(vocabulary_fsm.process_word(message, state, service))
     assert _sent(status.edit_text) == ["🔁 已有相同單字的卡片，未建立。"]
+    assert _run(state.get_state()) is None
+
+
+@pytest.mark.parametrize(
+    ("error", "hint"),
+    [
+        # 訊息裡的 < 與 & 是為了一併驗證轉義
+        (AnkiConnectError("無法連接到 AnkiConnect 伺服器 <http://anki> & more"), "請確認電腦版 Anki 已開啟"),
+        (AnkiConnectTimeoutError("AnkiConnect 請求超時（30秒），action: <addNote>"), "是否卡在對話框"),
+        (AnkiActionError("model was not found: <x>"), None),
+    ],
+    ids=["unreachable", "no-answer", "anki-answered-with-an-error"],
+)
+def test_vocabulary_anki_failure(error, hint):
+    """提示依 Anki 的狀態：連不上才說「確認已開啟」；沒回應是開著但卡住；回報錯誤時不提示。流程已結束，都要說怎麼重來。"""
+    state = _fsm()
+    _run(state.set_state(vocabulary_fsm.VocabularyStates.waiting_for_word))
+    message, status = _message("allocate")
+    service = _note_service(registry=handler_registry, create=mock.AsyncMock(side_effect=error))
+    _run(vocabulary_fsm.process_word(message, state, service))
+
+    [failed] = _sent(status.edit_text)
+    _assert_tg_html(failed)
+    assert failed.startswith("❌ 建立失敗：") and texts.NEWCARD_RESTART in failed
+    hints = ("請確認電腦版 Anki 已開啟", "是否卡在對話框")
+    assert [text for text in hints if text in failed] == ([hint] if hint else [])
     assert _run(state.get_state()) is None
 
 

@@ -566,19 +566,6 @@ class ActionContractError(InvalidNoteFieldsError):
     error_code = "ACTION_CONTRACT"
 
 
-class ActionContractError(InvalidNoteFieldsError):
-    """A named action's parameters do not match the contract with the backend.
-
-    具名動作的參數和後端的約定不一致。
-
-    Wrong keys or a wrong list name: a programming error in the caller, not something the user can
-    fix.
-
-    鍵不對、清單名不對：呼叫端的程式錯誤，不是使用者能修正的內容。
-    """
-    error_code = "ACTION_CONTRACT"
-
-
 class TagInvalidError(ServiceBaseError):
     """A tag added at creation is invalid: it contains whitespace, is a system tag, or is too long or too many.
 

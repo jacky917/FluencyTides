@@ -166,9 +166,20 @@ class TestCreate:
         assert result["sync_warning"] == "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
 
     def test_sync_conflict_warning(self):
-        anki = SyncingAnki(sync_error=AnkiConnectError("同步衝突"))
+        """需要全量同步時，提醒帶上要怎麼處理（AnkiConnect 實際的訊息是「Sync status N not one of …」）。"""
+        anki = SyncingAnki(sync_error=AnkiConnectError("Sync status 2 not one of [0, 1]"))
         result = _run(_service(anki).create("vocabulary_mining", "D", V2, {"Expression": "x"}))
-        assert "同步衝突" in result["sync_warning"] and "上傳" in result["sync_warning"]
+        assert result["note_ids"] == [9001]
+        # 做法的措辭由客戶端決定；這裡只看提醒有沒有把它帶出來
+        assert result["sync_warning"] == f"⚠️ 已寫入 Anki，但沒有同步到 AnkiWeb：{anki.sync_error.message}"
+        assert "下次操作會再試" not in result["sync_warning"]
+
+    def test_sync_not_logged_in_warning(self):
+        """沒登入 AnkiWeb 時再試也不會好，不能說「下次操作會再試」。"""
+        anki = SyncingAnki(sync_error=AnkiConnectError("sync: auth not configured"))
+        result = _run(_service(anki).create("vocabulary_mining", "D", V2, {"Expression": "x"}))
+        assert anki.sync_error.message in result["sync_warning"]
+        assert "下次操作會再試" not in result["sync_warning"]
 
     def test_params_model_validated_and_tg_bot_added(self):
         captured: list = []
