@@ -1256,6 +1256,13 @@ async def sync_warning(anki_client: AnkiClient) -> str | None:
         if exc.sync_issue is not None:
             return f"⚠️ 已寫入 Anki，但沒有同步到 AnkiWeb：{exc.message}"
         return "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
+    except Exception:  # noqa: BLE001 - 資料已經寫入：同步出任何錯都只能是提醒，不能讓呼叫端以為寫入失敗
+        # The client lets errors that are not AnkiConnectError through (a reply it cannot parse, for example). The
+        # write has already succeeded, so reporting a failure here would make the user create the card again.
+        # 客戶端會放行不是 AnkiConnectError 的錯誤（例如解讀不了的回應）。寫入已經成功，這裡回報失敗的話使用者會
+        # 再建一次卡。
+        logger.exception("寫入後同步發生未預期的錯誤，回一般的提醒給使用者")
+        return "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
     return None
 
 

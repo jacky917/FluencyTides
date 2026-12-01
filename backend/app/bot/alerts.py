@@ -25,6 +25,7 @@ Bot API 的 bot token 放在網址路徑裡，這個網址有三條路會進 log
 （``diagnose=False``）；那個設定要是改了，在這裡記 traceback（``logger.exception``）就不安全。
 """
 
+import asyncio
 import logging
 import re
 
@@ -47,6 +48,11 @@ _ERROR_BODY_LIMIT = 300
 #: How many characters of the failing request's URL go into the log when the alert cannot be sent.
 #: 警報送不出去時，出錯的那個請求的網址寫進 log 的字元數上限。
 _REQUEST_URL_LIMIT = 200
+
+#: Alerts being sent in the background. The event loop keeps only weak references to tasks, so a task nobody
+#: holds can be garbage-collected before it finishes; each one stays here until it is done.
+#: 背景發送中的警報。事件迴圈對 task 只有弱參照，沒有人持有的 task 可能在完成前被回收；每個 task 完成前都留在這裡。
+_pending_alerts: set[asyncio.Task[None]] = set()
 
 
 def redact_bot_token(text: str) -> str:
@@ -78,10 +84,12 @@ class _RedactBotToken(logging.Filter):
 
         A filter on a logger runs inside the caller's logging call, so an exception here would propagate into
         whatever httpx request was being logged. A record whose message cannot be built (a format string that does
-        not match its arguments) is therefore passed through untouched; the handler reports that problem.
+        not match its arguments) is therefore passed through untouched; the handler reports that problem (the
+        project's ``InterceptHandler`` and the built-in handlers both do, without raising).
 
         logger 上的過濾器是在呼叫端的 log 呼叫裡執行的，這裡拋錯會一路拋進正在被記錄的那個 httpx 請求。所以訊息
-        組不出來的紀錄（格式字串和參數對不上）原樣放行，那個問題由 handler 回報。
+        組不出來的紀錄（格式字串和參數對不上）原樣放行，那個問題由 handler 回報（專案的 ``InterceptHandler`` 與內建
+        handler 都會回報，而且不拋錯）。
 
         Args:
             record: the log record, changed in place when it contains a token
@@ -111,6 +119,32 @@ class _RedactBotToken(logging.Filter):
 # 在這裡安裝有兩個後果：它在本模組第一次被 import 時生效，也就是第一次發警報之前，而用 httpx 帶 token 的只有
 # 本模組；它對整個行程所有 httpx 請求都有效，不只警報的。
 logging.getLogger("httpx").addFilter(_RedactBotToken())
+
+
+def spawn_crash_alert(url: str, method: str, error_msg: str) -> None:
+    """Send a crash alert in the background, without waiting for it.
+
+    在背景發送崩潰警報，不等它完成。
+
+    The task is held until it finishes, so it cannot be garbage-collected halfway.
+
+    task 在完成前都有人持有，不會做到一半被回收。
+
+    Args:
+        url: the URL of the failing request, or where in the background work the error happened
+            發生錯誤的請求 URL，或背景工作出錯的位置
+        method: the HTTP method, or a label for background work
+            HTTP 方法，或背景工作的標記
+        error_msg: a short error summary or type
+            簡短的錯誤摘要或類型
+
+    Raises:
+        RuntimeError: if there is no running event loop
+            若沒有執行中的事件迴圈
+    """
+    task = asyncio.get_running_loop().create_task(send_crash_alert(url=url, method=method, error_msg=error_msg))
+    _pending_alerts.add(task)
+    task.add_done_callback(_pending_alerts.discard)
 
 
 async def send_crash_alert(url: str, method: str, error_msg: str) -> None:
@@ -159,8 +193,10 @@ async def send_crash_alert(url: str, method: str, error_msg: str) -> None:
     }
 
     # Which alert was lost: when it cannot be sent, this log line is the only trace that the admin was not told.
-    # 沒送到的是哪一則警報：送不出去時，這行 log 是「管理員沒被通知到」唯一的紀錄。
-    lost = f"chat_id={chat_id}，原本要通知 {method} {url[:_REQUEST_URL_LIMIT]}"
+    # Without the query string: the crash itself is logged by path only, and a query can hold search text or ids.
+    # 沒送到的是哪一則警報：送不出去時，這行 log 是「管理員沒被通知到」唯一的紀錄。不含查詢字串：崩潰本身的 log
+    # 只記路徑，而查詢字串裡可能有搜尋內容或 ID。
+    lost = f"chat_id={chat_id}，原本要通知 {method} {url.split('?', 1)[0][:_REQUEST_URL_LIMIT]}"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             response = await client.post(api_url, json=payload)

@@ -174,6 +174,13 @@ class TestCreate:
         assert result["sync_warning"] == f"⚠️ 已寫入 Anki，但沒有同步到 AnkiWeb：{anki.sync_error.message}"
         assert "下次操作會再試" not in result["sync_warning"]
 
+    def test_unexpected_sync_error_is_a_warning_too(self):
+        """卡片已經寫入：同步丟出不是 AnkiConnectError 的錯（例如回應解讀不了）也只能是提醒，否則使用者會再建一次。"""
+        anki = SyncingAnki(sync_error=ValueError("Expecting value: line 1 column 1 (char 0)"))
+        result = _run(_service(anki).create("vocabulary_mining", "D", V2, {"Expression": "x"}))
+        assert result["note_ids"] == [9001]
+        assert result["sync_warning"] == "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
+
     def test_sync_not_logged_in_warning(self):
         """沒登入 AnkiWeb 時再試也不會好，不能說「下次操作會再試」。"""
         anki = SyncingAnki(sync_error=AnkiConnectError("sync: auth not configured"))

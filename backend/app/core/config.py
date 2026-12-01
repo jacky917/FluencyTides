@@ -751,6 +751,15 @@ class Settings(BaseSettings):
             攔截標準 logging 訊息並導向 Loguru 的 handler。
             """
             def emit(self, record: logging.LogRecord) -> None:
+                # A record whose message cannot be built (a format string that does not match its arguments) must
+                # not raise into the code that logged it: report it the standard way and drop the record.
+                # 訊息組不出來的紀錄（格式字串和參數對不上）不能把錯誤拋進呼叫 log 的程式：照標準做法回報後丟掉。
+                try:
+                    message = record.getMessage()
+                except Exception:  # noqa: BLE001 - 和內建 handler 一樣交給 handleError
+                    self.handleError(record)
+                    return
+
                 # 標準層級回名稱，自訂層級（loguru 不認識）回數值
                 level: str | int
                 try:
@@ -764,9 +773,7 @@ class Settings(BaseSettings):
                     frame = frame.f_back
                     depth += 1
 
-                logger.opt(depth=depth, exception=record.exc_info).log(
-                    level, record.getMessage()
-                )
+                logger.opt(depth=depth, exception=record.exc_info).log(level, message)
 
         # 1. 移除 loguru 預設的 handler (預設是 stderr)
         logger.remove()

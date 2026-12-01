@@ -512,9 +512,10 @@ npx tsc -b
 
 | # | 改了什麼 | 檔案 |
 |---|---|---|
-| A | bot token 不再進 log，三條路都擋：① 在 `httpx` 這個 logger 上加過濾器，把訊息裡的 `/bot<id>:<密鑰>` 換成 `/bot<redacted>`。過濾器掛在 logger 上，不論 logging 怎麼設定都會先執行；它自己保證不拋錯。② 告警送失敗時改記「狀態碼＋Telegram 回應內容的開頭」，其他例外記類別名與遮過的訊息，不再把例外原樣印出來；同時記下送給哪個 chat、原本要通知哪個請求。③ 兩個 log sink 都設 `diagnose=False` | `backend/app/bot/alerts.py`、`backend/app/core/config.py` |
+| A | bot token 不再進 log，三條路都擋：① 在 `httpx` 這個 logger 上加過濾器，把訊息裡的 `/bot<id>:<密鑰>` 換成 `/bot<redacted>`。過濾器掛在 logger 上，不論 logging 怎麼設定都會先執行；它自己保證不拋錯。② 告警送失敗時改記「狀態碼＋Telegram 回應內容的開頭」，其他例外記類別名與遮過的訊息，不再把例外原樣印出來；同時記下送給哪個 chat、原本要通知哪個請求（只記到路徑，不含查詢字串）。③ 兩個 log sink 都設 `diagnose=False` | `backend/app/bot/alerts.py`、`backend/app/core/config.py` |
 | B | 同步失敗的提醒改看 `exc.sync_issue`，不比對訊息文字。要人到電腦版 Anki 處理時（需要全量同步、沒登入 AnkiWeb），提醒直接帶上客戶端給的做法；其他失敗維持「下次操作會再試」。這一行 log 多記 `sync_issue` | `backend/app/services/note_service.py` |
 | C | 刪掉重複的那一份 `ActionContractError` | `backend/app/core/exceptions/services.py` |
+| 另 | 第二輪審查（`/code-review`）確認後一起修的三個既有問題：① 專案的 log handler（`InterceptHandler`）遇到格式和參數對不上的紀錄會把錯誤拋回呼叫 log 的程式，改成照標準做法回報、不拋錯（否則 A 的過濾器「不打斷請求」的保證不成立）。② 背景發告警的 task 沒有人持有、可能做到一半被回收：新增 `spawn_crash_alert`，持有到完成，兩個呼叫端改用它。③ 寫入後同步丟出不是 `AnkiConnectError` 的錯時，`sync_warning` 接不到，卡片已經寫入卻回報失敗：改成也回一般的提醒並記 traceback | `backend/app/core/config.py`、`backend/app/bot/alerts.py`、`backend/app/main.py`、`backend/app/services/create_session.py`、`backend/app/services/note_service.py` |
 | D | `except AnkiConnectError` 移到 `except FluencyTidesError` 前面，提示依 Anki 的狀態分三種：連不上 →「請確認電腦版 Anki 已開啟」；接受連線但沒回應（逾時）→「請看電腦版 Anki 是否卡在對話框」；Anki 有回應、回報錯誤 → 不提示。三種都附上怎麼重新開始（流程在這裡結束） | `backend/app/bot/handlers/fsm/vocabulary_fsm.py` |
 
 和原本設計不同的地方：
@@ -527,12 +528,15 @@ npx tsc -b
 - **D 多分出逾時**：逾時代表 Anki 開著但忙碌或卡在對話框，叫使用者「確認 Anki 已開啟」方向不對。
 - **D 的 log 等級**：原本那段進不去的程式寫的是 `logger.exception`；現在是 WARNING、不帶 traceback，並記下例外類別。AnkiConnect 失敗是預期內的狀況。
 
-審查（`/multi-review`：程式碼、錯誤處理、測試、註解）沒有嚴重問題，提出的改善都已處理。這次沒動到、另外處理的既有問題：
+審查做了兩輪（`/multi-review`：程式碼、錯誤處理、測試、註解；`/code-review`），沒有嚴重問題，提出的改善都已處理。兩輪提到的既有問題逐一確認後：
 
-- `AnkiClient.sync()` 遇到不是 `AnkiConnectError` 的意外例外會往外拋，`sync_warning` 接不到：卡片已經寫入，呼叫端卻收到失敗。
-- 發告警的 `create_task` 沒有保留參照（`main.py:374`、`create_session.py:657`），任務可能在執行前被回收。
-- `main.py:370` 的 `logger.exception(f"…")` 用 f-string，路徑含 `{`、`}` 時 loguru 會把它當格式字串。
-- 建單字卡遇到不是 `FluencyTidesError` 的例外時，畫面會停在「⏳ 建立中…」。
+| 既有問題 | 確認結果 | 處理 |
+|---|---|---|
+| log handler 遇到格式壞掉的紀錄會拋錯 | 成立（實測：自訂 handler 的 `emit` 沒有 try，錯誤會拋回呼叫端） | 已修（上表「另」①） |
+| 發告警的 task 沒有保留參照 | 成立（事件迴圈只有弱參照，Python 文件明文要求保留）；實務上少見 | 已修（「另」②） |
+| 同步丟出意外錯誤時卡片已寫入卻回報失敗 | 成立；P4 把回應解析的錯誤包成 `AnkiConnectError` 之後會更少見 | 已修（「另」③） |
+| `main.py:370` 的 `logger.exception(f"…")` 遇到 `{`、`}` 會出錯 | **不成立**：那裡用的是標準 logging，訊息經 handler 轉給 loguru 時沒有帶參數，loguru 不會把它當格式字串（實測路徑含 `{id}` 正常） | 不用改 |
+| 建單字卡遇到不是 `FluencyTidesError` 的例外時，畫面停在「⏳ 建立中…」 | 部分成立：全域錯誤處理（`bot/handlers/errors.py`）會另外送一則「發生未預期的錯誤」，使用者有被通知，只是原本那則沒有更新 | 這次不改 |
 
 測試（都在 `backend/tests/`）：
 
@@ -544,7 +548,8 @@ npx tsc -b
   - 同步提醒：全量同步的各種訊息（三種狀態、不認得的狀態、沒有狀態）、沒登入、其他失敗；訊息裡碰巧有「衝突」不算。只檢查提醒有沒有帶出客戶端的說明，措辭由 `test_dashboard.py` 管。
   - 單字卡：連不上、沒回應、Anki 回報錯誤各回對的提示。
 - `test_note_service.py`：全量同步與沒登入的提醒。
-- `test_logging_setup.py`（新）：每個 sink 都是 `diagnose=False`；另有對照組證明 `diagnose` 開著時變數的值真的會進 log。
+- `test_logging_setup.py`（新）：每個 sink 都是 `diagnose=False`；另有對照組證明 `diagnose` 開著時變數的值真的會進 log；handler 遇到格式壞掉的紀錄走 `handleError`、不拋錯。
+- 另外：告警失敗的 log 不含查詢字串；背景告警的 task 持有到完成、沒有事件迴圈時拋 `RuntimeError`；同步丟出意外錯誤時仍回提醒。
 - 關鍵的新測試都確認過「把修正拿掉就會失敗」。
 
 ```bash

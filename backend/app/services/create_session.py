@@ -651,10 +651,10 @@ def _alert(where: str, error: str) -> None:
 
     HTTP 請求的由 ``global_crash_middleware`` 處理。沒有執行中的事件迴圈時只記 warning。
     """
-    from app.bot.alerts import send_crash_alert
+    from app.bot.alerts import spawn_crash_alert
 
     try:
-        asyncio.get_running_loop().create_task(send_crash_alert(url=where, method="TASK", error_msg=error))
+        spawn_crash_alert(url=where, method="TASK", error_msg=error)
     except RuntimeError:
         logger.warning("沒有事件迴圈，無法發送警報：%s %s", where, error)
 

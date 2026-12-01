@@ -589,7 +589,7 @@ class _Records(logging.Handler):
         self.messages.append(record.getMessage())
 
 
-def _send_crash_alert_through(respond, token: str) -> None:
+def _send_crash_alert_through(respond, token: str, url: str = "https://x/api") -> None:
     """送一次崩潰警報：用真的 httpx 客戶端（它自己的 log 才會出現），回應由 ``respond`` 決定，不連網路。"""
     from app.bot import alerts
 
@@ -603,7 +603,7 @@ def _send_crash_alert_through(respond, token: str) -> None:
         mock.patch.object(settings, "TG_ADMIN_CHAT_ID", 1),
         mock.patch.object(alerts.httpx, "AsyncClient", client),
     ):
-        _run(alerts.send_crash_alert("https://x/api", "POST", "boom"))
+        _run(alerts.send_crash_alert(url, "POST", "boom"))
 
 
 def _fails_naming_the_url(request: httpx.Request) -> httpx.Response:
@@ -657,11 +657,45 @@ def test_crash_alert_failure_log_says_why_and_which_alert():
         return httpx.Response(400, json={"ok": False, "description": "Bad Request: chat not found"})
 
     with mock.patch.object(alerts.logger, "error") as error:
-        _send_crash_alert_through(respond, "1:t")
+        _send_crash_alert_through(respond, "1:t", url="https://x/api?q=private-search")
 
     message = error.call_args.args[0] % error.call_args.args[1:]
     assert "HTTP 400" in message and "chat not found" in message
     assert "chat_id=1" in message and "POST https://x/api" in message
+    # 查詢字串不進 log（崩潰本身的 log 也只記路徑）
+    assert "private-search" not in message
+
+
+def test_spawned_crash_alert_is_held_until_it_finishes():
+    """背景發送的警報要有人持有到完成：事件迴圈對 task 只有弱參照，沒人持有的可能做到一半被回收。"""
+    from app.bot import alerts
+
+    async def scenario() -> tuple[int, int]:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_send(**kwargs) -> None:
+            started.set()
+            await release.wait()
+
+        with mock.patch.object(alerts, "send_crash_alert", slow_send):
+            alerts.spawn_crash_alert("https://x/api", "POST", "boom")
+            await started.wait()
+            held_while_running = len(alerts._pending_alerts)
+            release.set()
+            for _ in range(3):
+                await asyncio.sleep(0)
+        return held_while_running, len(alerts._pending_alerts)
+
+    assert _run(scenario()) == (1, 0)
+
+
+def test_spawning_a_crash_alert_needs_a_running_loop():
+    """沒有事件迴圈時拋 RuntimeError（呼叫端據此改記 log），而且不留下沒被 await 的 coroutine。"""
+    from app.bot import alerts
+
+    with mock.patch.object(alerts, "send_crash_alert") as send, pytest.raises(RuntimeError):
+        alerts.spawn_crash_alert("https://x/api", "POST", "boom")
+    send.assert_not_called()
 
 
 def test_redact_bot_token_leaves_other_text_alone():
