@@ -28,6 +28,7 @@ from app.bot.state import UserState, UserStateManager
 from app.bot.utils import texts
 from app.core.config import settings
 from app.core.exceptions import (
+    AnkiServiceError,
     AudioEvaluatorUnavailableError,
     FailureKind,
     FluencyTidesError,
@@ -1190,6 +1191,18 @@ def test_overwrite_keeps_old_cards_when_creation_fails():
     assert _run(state.get_state()) is None
 
 
+def test_overwrite_says_the_new_card_may_exist_when_the_outcome_is_unknown():
+    """覆蓋時建立新卡的請求送出後中斷：新卡可能已經寫入，不說「失敗」，請使用者先到 Anki 確認；舊卡一樣不動。"""
+    error = AnkiServiceError.of(FailureKind.OUTCOME_UNKNOWN, "建立卡片的結果不確定: 在送出 addNote 之後中斷 <x>")
+    sent, service, state, _, _ = _creation("overwrite", create=mock.AsyncMock(side_effect=error))
+
+    service.anki_client.delete_notes.assert_not_awaited()
+    _assert_tg_html(sent[-1])
+    assert sent[-1].startswith("⚠️ 卡片可能已經建立") and "失敗" not in sent[-1]
+    assert "請先到 Anki 搜尋確認" in sent[-1] and sent[-1].endswith("舊卡未變動。")
+    assert _run(state.get_state()) is None
+
+
 def test_overwrite_reports_failed_deletion_honestly():
     """新卡已建、但刪舊卡失敗：不寫「已刪除舊卡」，明說現在有兩張、請手動刪舊的。"""
     delete = mock.AsyncMock(side_effect=AnkiConnectError("locked"))
@@ -1353,6 +1366,30 @@ def test_speaking_card_created_message_is_escaped():
     assert done.startswith("✅ <b>對話卡已建立</b>")
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (AnkiConnectError.of(FailureKind.UNREACHABLE, "無法連接 <x>"), "❌ 建立失敗："),
+        (AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷 <x>"), "⚠️ 卡片可能已經建立"),
+    ],
+    ids=["unreachable", "outcome-unknown"],
+)
+def test_speaking_card_failure_follows_the_failure_kind(error, expected):
+    """對話卡建立失敗：和單字卡用同一套文案；送出後中斷時不說「建立失敗」。"""
+    state = _fsm()
+    _run(state.set_state(speaking_fsm.SpeakingStates.waiting_for_answers))
+    _run(state.update_data(deck="Deck", front="front", target_language="en-US"))
+    message, status = _message("answer one")
+    anki = _anki(add_note=mock.AsyncMock(side_effect=error))
+    _run(speaking_fsm.process_answers(message, state, anki))
+
+    [text] = _sent(status.edit_text)
+    _assert_tg_html(text)
+    assert text.startswith(expected) and "/newcard" in text
+    assert ("建立失敗" in text) == (expected == "❌ 建立失敗：")
+    assert _run(state.get_state()) is None
+
+
 def test_vocabulary_card_text_matches_what_happens():
     """單字卡：沒有呼叫 LLM，不說「查字典並生成」；單字轉義；不顯示易與 /models 混淆的「模型」。"""
     state = _fsm()
@@ -1408,11 +1445,11 @@ def test_vocabulary_duplicate_word():
         ),
         (AnkiConnectTimeoutError("AnkiConnect 請求超時（30秒），action: <findNotes>"), "是否卡在對話框"),
         (AnkiActionError("model was not found: <x>"), None),
-        # 送出後中斷：訊息自己就說了要先到 Anki 確認，不能再叫使用者「確認 Anki 已開啟」
-        (AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷 <x>，不確定有沒有執行"), None),
         (AnkiConnectError.of(FailureKind.CONFIG, "AnkiConnect 拒絕連線（HTTP 403）"), None),
+        # 服務層補過脈絡的錯誤不是 AnkiConnectError，類型還在，提示要一樣
+        (AnkiServiceError.of(FailureKind.UNREACHABLE, "建立卡片失敗: 無法連接 <x>"), "請確認電腦版 Anki 已開啟"),
     ],
-    ids=["unreachable", "no-answer", "anki-answered-with-an-error", "outcome-unknown", "config"],
+    ids=["unreachable", "no-answer", "anki-answered-with-an-error", "config", "rewrapped-unreachable"],
 )
 def test_vocabulary_anki_failure(error, hint):
     """提示依失敗類型：連不上才說「確認已開啟」；沒回應是開著但卡住；其他類型訊息自己就夠了。流程已結束，都要說怎麼重來。"""
@@ -1427,6 +1464,30 @@ def test_vocabulary_anki_failure(error, hint):
     assert failed.startswith("❌ 建立失敗：") and texts.NEWCARD_RESTART in failed
     hints = ("請確認電腦版 Anki 已開啟", "是否卡在對話框")
     assert [text for text in hints if text in failed] == ([hint] if hint else [])
+    assert _run(state.get_state()) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷 <x>，不確定有沒有執行"),
+        AnkiServiceError.of(FailureKind.OUTCOME_UNKNOWN, "建立卡片的結果不確定: 在送出 addNote 之後中斷 <x>"),
+    ],
+    ids=["from-the-client", "rewrapped-by-the-service"],
+)
+def test_vocabulary_outcome_unknown_is_not_worded_as_a_failure(error):
+    """送出後中斷時卡片可能已經建好：不能說「建立失敗」，要先請使用者到 Anki 確認，否則照著重來會建出重複的卡。"""
+    state = _fsm()
+    _run(state.set_state(vocabulary_fsm.VocabularyStates.waiting_for_word))
+    message, status = _message("allocate")
+    service = _note_service(registry=handler_registry, create=mock.AsyncMock(side_effect=error))
+    _run(vocabulary_fsm.process_word(message, state, service))
+
+    [text] = _sent(status.edit_text)
+    _assert_tg_html(text)
+    assert text.startswith("⚠️ 卡片可能已經建立") and "建立失敗" not in text
+    assert text.index("請先到 Anki 搜尋確認") < text.index("/newcard")
+    assert "請確認電腦版 Anki 已開啟" not in text
     assert _run(state.get_state()) is None
 
 

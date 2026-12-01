@@ -125,12 +125,16 @@ class WhisperClient:
         if failure.kind in (FailureKind.UNREACHABLE, FailureKind.TIMEOUT):
             return f"{message}。請確認 Speaches 服務狀態（{self._server_url}）。"
         if failure.kind is FailureKind.CONFIG:
-            # 模型沒裝時服務回 404；不做自動下載（見模組說明），所以告訴使用者怎麼手動安裝
-            # A missing model is a 404; there is no automatic download, so say how to install it by hand.
-            return (
-                f"{message}。請確認模型 '{self._model_name}' 已安裝"
-                f"（POST {self._server_url}/models/{self._model_name}）。"
-            )
+            if failure.status == 404:
+                # 模型沒裝時服務回 404；不做自動下載（見模組說明），所以告訴使用者怎麼手動安裝
+                # A missing model is a 404; there is no automatic download, so say how to install it by hand.
+                return (
+                    f"{message}。請確認模型 '{self._model_name}' 已安裝"
+                    f"（POST {self._server_url}/models/{self._model_name}）。"
+                )
+            # 金鑰、權限、網址：和模型有沒有裝無關
+            # A key, a permission or the URL: nothing to do with whether the model is installed.
+            return f"{message}。請檢查 STT_SERVER_URL 與 STT 的金鑰設定。"
         return message
 
     @staticmethod

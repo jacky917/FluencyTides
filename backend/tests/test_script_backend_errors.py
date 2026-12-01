@@ -14,7 +14,8 @@ from app.core.exceptions import (
     LLMServiceError,
 )
 from app.infrastructure.anki.client import AnkiConnectError
-from scripts.common.backend_errors import grade, read_failure, worth_resending
+from app.schemas.card import ErrorResponse
+from scripts.common.backend_errors import grade, read_failure, stop_reason, worth_resending
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.backend_api_client import _should_retry_error
 
 
@@ -26,12 +27,8 @@ def _response(status: int, body: object) -> httpx.Response:
 
 
 def _from_error(error) -> httpx.Response:
-    """後端全域錯誤處理對這個例外會回的內容。"""
-    kind = getattr(error, "kind", None)
-    return _response(error.status_code, {
-        "error_code": error.error_code, "message": error.message, "details": None,
-        "kind": kind.value if kind is not None else None, "retryable": getattr(error, "retryable", None),
-    })
+    """後端全域錯誤處理對這個例外會回的內容（和 ``app.main`` 用同一個建構方法，欄位改了這裡會跟著變）。"""
+    return _response(error.status_code, ErrorResponse.from_error(error).model_dump(mode="json"))
 
 
 def _status_error(response: httpx.Response) -> httpx.HTTPStatusError:
@@ -50,12 +47,15 @@ def _status_error(response: httpx.Response) -> httpx.HTTPStatusError:
         # 設定有誤：每一句都會一樣失敗，中止
         (LLMServiceError.of(FailureKind.CONFIG, "LLM API 設定有誤（HTTP 401）"), "stop", False),
         (AnkiConnectError.of(FailureKind.CONFIG, "AnkiConnect 拒絕連線（HTTP 403）"), "stop", False),
+        # Anki 沒開或卡住：每一句都會一樣失敗，而且不是句子的問題，中止（不能一句一句記成失敗）
+        (AnkiConnectError.of(FailureKind.UNREACHABLE, "無法連接到 AnkiConnect 伺服器"), "stop", True),
+        (AnkiConnectError.of(FailureKind.TIMEOUT, "AnkiConnect 逾時沒有回應"), "stop", True),
+        # 建卡送出後中斷：可能已經建好，不能重送、不能記成這一句的失敗、也不能接著做
+        (AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷"), "stop", False),
         # 其他失敗：記失敗、接著做；暫時性的才重送
         (LLMServiceError.of(FailureKind.UPSTREAM, "LLM API 服務端出錯（HTTP 503），共嘗試 3 次"), "server_error", True),
         (LLMServiceError.of(FailureKind.UNREACHABLE, "LLM API 連不上"), "server_error", True),
-        (AnkiConnectError.of(FailureKind.UNREACHABLE, "無法連接到 AnkiConnect 伺服器"), "server_error", True),
-        # 建卡送出後中斷：可能已經建好，不能重送
-        (AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷"), "server_error", False),
+        (AnkiConnectError.of(FailureKind.UPSTREAM, "AnkiConnect 服務端出錯（HTTP 500）"), "server_error", True),
         (LLMServiceError.of(FailureKind.REJECTED, "LLM API 拒絕了這個請求（HTTP 400: bad schema）"), "server_error", False),
     ],
 )
@@ -64,6 +64,24 @@ def test_backend_errors_are_graded_by_their_fields(error, verdict, resend):
     assert grade(read_failure(response)) == verdict
     assert worth_resending(response) is resend
     assert _should_retry_error(_status_error(response)) is resend
+
+
+@pytest.mark.parametrize(
+    ("error", "says"),
+    [
+        (AnkiConnectError.of(FailureKind.OUTCOME_UNKNOWN, "在送出 addNote 之後中斷"), "請先到 Anki 確認"),
+        (AnkiConnectError.of(FailureKind.UNREACHABLE, "無法連接到 AnkiConnect 伺服器"), "請確認電腦版 Anki 已開啟"),
+        (LLMServiceError.of(FailureKind.CONFIG, "LLM API 設定有誤（HTTP 401）"), "請修正設定"),
+    ],
+    ids=["outcome-unknown", "anki-down", "config"],
+)
+def test_the_stop_reason_says_what_to_do_first(error, says):
+    """中止的三種原因各有各的下一步：只有設定有誤才叫人改設定。"""
+    failure = read_failure(_from_error(error))
+    assert grade(failure) == "stop"
+    reason = stop_reason(failure)
+    assert says in reason
+    assert ("設定有誤" in reason) == (failure.kind == "config")
 
 
 def test_a_coded_error_is_not_paused_on_for_a_429_in_its_message():

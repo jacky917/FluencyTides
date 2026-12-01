@@ -45,6 +45,7 @@ from app.core.exceptions import (
     DraftNotFoundError,
     DraftStateTooLargeError,
     DraftVersionConflictError,
+    FailureKind,
     FluencyTidesError,
 )
 
@@ -88,8 +89,36 @@ class _DraftFailure(NamedTuple):
 
     error_code: str
     message: str
-    kind: str | None = None
+    kind: FailureKind | None = None
     retryable: bool | None = None
+
+    @classmethod
+    def from_error(cls, error: FluencyTidesError) -> _DraftFailure:
+        """Return the failure to store for a project error.
+
+        回傳一個專案錯誤要存成的失敗原因。
+
+        Args:
+            error: the error generation raised
+                生成拋出的錯誤
+
+        Returns:
+            the failure; ``kind`` and ``retryable`` are ``None`` unless a service the backend calls failed
+            失敗原因；除非是後端呼叫的服務失敗，否則 ``kind`` 與 ``retryable`` 為 ``None``
+        """
+        return cls(error.error_code, error.message, error.kind, error.retryable)
+
+    def to_dict(self) -> dict[str, object]:
+        """Return this failure in the API shape (``DraftError``).
+
+        回傳 API 的形狀（``DraftError``）。
+        """
+        return {
+            "error_code": self.error_code,
+            "message": self.message,
+            "kind": self.kind.value if self.kind is not None else None,
+            "retryable": self.retryable,
+        }
 
 
 #: An unexpected error: the details stay in the log, and trying again may or may not help.
@@ -135,15 +164,10 @@ class Draft:
             生成結果 ``{"params", "suggested_tags"}``
         state: the web editing state, not interpreted by the backend
             網頁的編輯狀態，後端不解讀
-        error_code: the error code when generation failed
-            生成失敗時的錯誤碼
-        error_message: the error message when generation failed
-            生成失敗時的錯誤訊息
-        error_kind: the failure kind when an outbound service failed (``config``, ``quota``, ...); ``None``
-            otherwise
-            對外服務失敗時的失敗類型（``config``、``quota`` 等）；其他情況為 ``None``
-        error_retryable: whether generating again can succeed; ``None`` when unknown
-            再生成一次有沒有機會成功；不知道時為 ``None``
+        error: why generation failed; set only while the status is ``failed`` (use :meth:`fail` and
+            :meth:`begin_generation`, which change the status and the error together)
+            生成失敗的原因；只有狀態是 ``failed`` 時有值（用 :meth:`fail` 與 :meth:`begin_generation`，它們會把
+            狀態和錯誤一起改）
         version: incremented on every change
             每次變更加一
         created_at: the creation time, in UTC
@@ -159,10 +183,7 @@ class Draft:
     input: dict[str, object] | None = None
     result: dict[str, object] | None = None
     state: dict[str, object] | None = None
-    error_code: str | None = None
-    error_message: str | None = None
-    error_kind: str | None = None
-    error_retryable: bool | None = None
+    error: _DraftFailure | None = None
     version: int = 1
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: datetime = field(default_factory=_now)
@@ -177,16 +198,26 @@ class Draft:
         self.version += 1
         self.updated_at = _now()
 
-    def set_error(self, failure: _DraftFailure | None) -> None:
-        """Record why generation failed, or clear the record.
+    def fail(self, failure: _DraftFailure) -> None:
+        """Mark the generation as failed, with the reason.
 
-        記下生成失敗的原因，或清掉紀錄。
+        把生成標成失敗，並記下原因。
 
         Args:
-            failure: the failure; ``None`` clears all four error fields
-                失敗的原因；``None`` 清掉四個錯誤欄位
+            failure: why it failed
+                失敗的原因
         """
-        self.error_code, self.error_message, self.error_kind, self.error_retryable = failure or (None,) * 4
+        self.status = "failed"
+        self.error = failure
+
+    def begin_generation(self) -> None:
+        """Mark the generation as running again: the earlier failure is cleared and the start time recorded.
+
+        把生成標成重新進行中：清掉先前的失敗，記下開始時間。
+        """
+        self.status = "generating"
+        self.error = None
+        self.generation_started_at = _now()
 
     def to_dict(self) -> dict[str, object]:
         """Return this draft in the API shape (§4.1).
@@ -198,16 +229,7 @@ class Draft:
             generation failed
             草稿字典；時間是以 ``Z`` 結尾的 ISO 8601 字串，``error`` 除生成失敗外為 ``None``
         """
-        error = (
-            {
-                "error_code": self.error_code,
-                "message": self.error_message,
-                "kind": self.error_kind,
-                "retryable": self.error_retryable,
-            }
-            if self.error_code
-            else None
-        )
+        error = self.error.to_dict() if self.error is not None else None
         return {
             "id": self.id,
             "handler": self.handler_name,
@@ -360,9 +382,7 @@ class CreateSession:
                 draft.input = dict(parameters)
             # 先啟動背景生成，成功了才改狀態：啟動失敗時草稿仍是失敗，可以再試或廢棄
             self._launch(draft, generate)
-            draft.status = "generating"
-            draft.set_error(None)
-            draft.generation_started_at = _now()
+            draft.begin_generation()
             draft.touch()
             return draft.to_dict()
 
@@ -401,10 +421,7 @@ class CreateSession:
         except FluencyTidesError as exc:
             logger.warning("草稿 %s（%s）生成失敗：%s %s", draft_id, handler_name, exc.error_code, exc.message)
             # 對外服務的失敗帶著類型與能不能再試，網頁據此給下一步（outbound_requests_unify 計畫書 §4.10）
-            kind = getattr(exc, "kind", None)
-            error = _DraftFailure(
-                exc.error_code, exc.message, kind.value if kind is not None else None, getattr(exc, "retryable", None)
-            )
+            error = _DraftFailure.from_error(exc)
         except Exception as exc:  # noqa: BLE001 - 背景工作沒有 HTTP 回應，失敗要存進草稿讓網頁看得到
             logger.exception("草稿 %s（%s）生成時發生未預期的錯誤", draft_id, handler_name)
             _alert(f"background:draft/{handler_name}/{draft_id}", repr(exc))
@@ -420,8 +437,7 @@ class CreateSession:
                 draft.status = "ready"
                 draft.result = result
             else:
-                draft.status = "failed"
-                draft.set_error(error)
+                draft.fail(error)
             draft.touch()
 
     def _on_task_done(self, task: asyncio.Task[None]) -> None:
@@ -440,8 +456,7 @@ class CreateSession:
         draft = self.current
         if draft is not None and draft.status == "generating":
             # 回呼在事件迴圈裡同步執行，鎖內的轉換都沒有 await，不會與它交錯
-            draft.status = "failed"
-            draft.set_error(_UNEXPECTED_FAILURE)
+            draft.fail(_UNEXPECTED_FAILURE)
             draft.touch()
         if self._task is task:
             self._task = None

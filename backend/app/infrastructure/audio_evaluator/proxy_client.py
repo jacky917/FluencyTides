@@ -159,8 +159,14 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
                 mime_type = "audio/wav"
         except FfmpegError as e:
             logger.error("Proxy Audio Evaluator 轉檔失敗: %s", e)
-            # 這段音檔轉不成中轉站收的格式：不是對外請求失敗，重送同一段音檔也一樣
-            # This audio cannot be converted to what the relay accepts; sending it again changes nothing.
+            # FFmpeg 啟動不了（沒裝、路徑錯）是伺服器的設定問題，叫使用者重錄沒有用；其他情況是這段音檔轉不成
+            # 中轉站收的格式，重送同一段也一樣
+            # FFmpeg failing to start (not installed, wrong path) is a server setting, and recording again cannot
+            # help; otherwise this audio cannot be converted to what the relay accepts.
+            if isinstance(e.__cause__, OSError):
+                raise LLMServiceError.of(
+                    FailureKind.CONFIG, "伺服器無法啟動 FFmpeg，沒辦法把音訊轉成中轉站收的格式。"
+                ) from e
             raise LLMServiceError.of(FailureKind.REJECTED, "音訊格式轉換失敗，無法發送給中轉站。") from e
 
         audio_b64 = base64.b64encode(audio_data).decode("utf-8")

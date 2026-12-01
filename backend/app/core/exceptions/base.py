@@ -3,6 +3,11 @@
 FluencyTides 統一異常類別基底模組。
 """
 
+from __future__ import annotations
+
+from .failure_kind import FailureKind
+
+
 class FluencyTidesError(Exception):
     """The top-level base exception for the FluencyTides project.
 
@@ -37,6 +42,34 @@ class FluencyTidesError(Exception):
         """
         super().__init__(message)
         self.message = message
+
+    @property
+    def kind(self) -> FailureKind | None:
+        """The failure kind when a service the backend calls failed; ``None`` for every other error.
+
+        後端呼叫的服務失敗時的失敗類型；其他錯誤一律是 ``None``。
+
+        Every project error answers this, so code that reports an error (the global handler, the create draft,
+        the bot's messages) reads it without checking the class first.
+        :class:`~app.core.exceptions.outbound.OutboundError` overrides it.
+
+        專案裡的每個錯誤都回答得出這個問題，所以回報錯誤的程式（全域 handler、建卡草稿、bot 的訊息）直接讀，
+        不必先看類別。:class:`~app.core.exceptions.outbound.OutboundError` 會覆寫它。
+        """
+        return None
+
+    @property
+    def retryable(self) -> bool | None:
+        """Whether sending the same request again later can succeed; ``None`` when unknown.
+
+        同樣的請求稍後再送有沒有機會成功；不知道時為 ``None``。
+
+        ``None`` for every error that is not an outbound failure.
+        :class:`~app.core.exceptions.outbound.OutboundError` overrides it.
+
+        不是對外請求失敗的錯誤一律是 ``None``。:class:`~app.core.exceptions.outbound.OutboundError` 會覆寫它。
+        """
+        return None
 
 
 class InfrastructureBaseError(FluencyTidesError):

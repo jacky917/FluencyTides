@@ -107,12 +107,12 @@ class LLMServiceUnavailableError(LLMServiceError):
     For example the service is unavailable or the CLI exits midway. Kept separate from content
     problems (``LLMRetryExhaustedError``): the message **deliberately does not contain** the
     skip-sentence marker string, because an infrastructure failure should not be recorded by the
-    generation scripts as "blocked by safety review". The scripts currently still record it as a
-    generic 5xx failure; once they read ``error_code`` they can pause instead (plan §8).
+    generation scripts as "blocked by safety review". The scripts read the kind (``upstream``) and record a
+    plain server failure for the sentence (``scripts/common/backend_errors.py``).
 
     例如服務端不可用、CLI 中途結束。與內容問題（``LLMRetryExhaustedError``）分開：訊息**刻意不含**
-    跳句識別字串，基礎設施故障不該被生成腳本記成「安全審查攔截」。腳本目前仍會把它當一般
-    5xx 記失敗；改讀 ``error_code`` 後可改為暫停（計畫 §8）。
+    跳句識別字串，基礎設施故障不該被生成腳本記成「安全審查攔截」。腳本讀的是類型（``upstream``），把那一句記成
+    一般的伺服器失敗（``scripts/common/backend_errors.py``）。
     """
     error_code = "LLM_UPSTREAM"
     kinds = frozenset({FailureKind.UPSTREAM})
@@ -178,6 +178,7 @@ class AudioEvaluatorUnavailableError(OutboundError):
     status_code = 503
     # 沒有 service：不論類型都用自己的代碼；類型固定是設定問題
     # No service, so it keeps its own code; the kind is always a settings problem.
+    kinds = frozenset({FailureKind.CONFIG})
     default_kind = FailureKind.CONFIG
 
 

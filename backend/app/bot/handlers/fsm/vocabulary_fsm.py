@@ -20,10 +20,9 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from app.bot.utils.callback_reply import answer_callback
 from app.bot.utils.formatting import escape_tg
-from app.bot.utils.texts import NEWCARD_RESTART, error_detail, sync_suffix
-from app.core.exceptions import FailureKind, FluencyTidesError
+from app.bot.utils.texts import create_failure_text, sync_suffix
+from app.core.exceptions import FluencyTidesError
 from app.services.note_service import NoteService
-from app.infrastructure.anki.client import AnkiConnectError
 
 logger = logging.getLogger(__name__)
 
@@ -157,32 +156,14 @@ async def process_word(
             f"牌組：<code>{DEFAULT_DECK}</code>{sync_warning}",
             parse_mode="HTML"
         )
-    except AnkiConnectError as e:
-        # AnkiConnectError is a FluencyTidesError too, so it has to be caught first. The hint follows the failure
-        # kind: unreachable, so Anki may not be open; no answer in time, so it is open but busy or stuck on a
-        # dialog. Every other kind needs no hint here: the message itself says what happened and what to do
-        # (Anki refused the note; the request broke after it was sent and the result must be checked in Anki; the
-        # connection settings are wrong).
-        # AnkiConnectError 也是 FluencyTidesError，所以要先攔。提示依失敗類型決定：連不上，Anki 可能沒開；等不到
-        # 回應，它開著，只是忙碌或卡在對話框。其他類型這裡不加提示：訊息本身已經說了發生什麼、該怎麼做（Anki 拒絕
-        # 這張卡；送出後中斷，要先到 Anki 確認結果；連線設定有誤）。
-        logger.warning("Telegram Bot 建立單字卡時 AnkiConnect 失敗（%s）: %s", e.error_code, e.message)
-        if e.kind is FailureKind.UNREACHABLE:
-            hint = "\n請確認電腦版 Anki 已開啟。"
-        elif e.kind is FailureKind.TIMEOUT:
-            hint = "\nAnki 沒有回應：請看電腦版 Anki 是否卡在對話框（例如同步的確認）。"
-        else:
-            hint = ""
-        await status_msg.edit_text(
-            f"❌ 建立失敗：{error_detail(e.message)}{hint}\n{NEWCARD_RESTART}",
-            parse_mode="HTML"
-        )
     except FluencyTidesError as e:
-        logger.warning("Telegram Bot 卡片生成失敗 (業務異常): %s", e.message)
+        logger.warning("Telegram Bot 建立單字卡失敗（%s）: %s", e.error_code, e.message)
         if e.error_code == "DUPLICATE_CARD":
             text = "🔁 已有相同單字的卡片，未建立。"
         else:
-            text = f"❌ 建立失敗：{error_detail(e.message)}\n{NEWCARD_RESTART}"
+            # 依失敗類型給下一步（連不上、Anki 卡住、送出後中斷…）；服務層補過脈絡的錯誤類型還在，一樣判斷得出來
+            # The next step follows the failure kind; an error the service layer gave context to keeps its kind.
+            text = create_failure_text(e)
         await status_msg.edit_text(text, parse_mode="HTML")
     finally:
         await state.clear()

@@ -372,6 +372,7 @@ class FailureTriageTests(ClaudeCodeClientTestBase):
                 self._run(client)
 
         self.assertIn("Quota", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_QUOTA")
 
     def test_structured_output_exhausted_retries_then_fails(self) -> None:
         """CLI 結構化重試耗盡 → 外層重試,全敗後訊息含腳本識別字串。"""
@@ -401,6 +402,7 @@ class FailureTriageTests(ClaudeCodeClientTestBase):
                 self._run(client)
 
         self.assertIn("超時", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_TIMEOUT")
 
     def test_missing_envelope_raises(self) -> None:
         """stdout 無 JSON 信封 → 明確報錯。"""
@@ -412,6 +414,7 @@ class FailureTriageTests(ClaudeCodeClientTestBase):
                 self._run(client)
 
         self.assertIn("未回傳 JSON 信封", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_UPSTREAM")
 
 
 class RepairRetryTests(ClaudeCodeClientTestBase):
@@ -460,6 +463,7 @@ class InitializationTests(ClaudeCodeClientTestBase):
                 ClaudeCodeLLMClient()
 
         self.assertIn("LLM_CLAUDE_CODE_EFFORT", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_CONFIG")
 
     def test_all_whitelisted_efforts_accepted(self) -> None:
         """白名單內的五個值皆可初始化。"""
@@ -475,6 +479,7 @@ class InitializationTests(ClaudeCodeClientTestBase):
                 ClaudeCodeLLMClient()
 
         self.assertIn("不存在", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_CONFIG")
 
     def test_probe_fails_with_install_hint(self) -> None:
         """全部探測失敗 → 報錯附安裝教學。"""
@@ -486,6 +491,7 @@ class InitializationTests(ClaudeCodeClientTestBase):
                 ClaudeCodeLLMClient()
 
         self.assertIn("找不到 claude 執行檔", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_CONFIG")
 
     def test_workdir_is_created(self) -> None:
         """工作目錄不存在時自動建立。"""
@@ -680,6 +686,7 @@ class BuildEnvTests(ClaudeCodeClientTestBase):
             with self.assertRaises(LLMServiceError) as ctx:
                 ClaudeCodeLLMClient()
         self.assertIn("空白字元", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_CONFIG")
 
     def test_whitespace_token_treated_as_unset(self) -> None:
         """空白字串視同未設定：仍走桌機剔除模式。"""

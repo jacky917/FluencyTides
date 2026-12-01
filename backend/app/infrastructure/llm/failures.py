@@ -16,10 +16,12 @@ The generation scripts grade a failure by substrings of the error message, so th
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from app.core.exceptions import FailureKind, LLMServiceError
-from app.infrastructure.outbound import Failure, Target, default_message
+from app.infrastructure.outbound import Failure, RetryPolicy, Target, default_message
 
 _LIMITED = frozenset({FailureKind.QUOTA, FailureKind.RATE_LIMITED})
 
@@ -50,6 +52,52 @@ def _describe(label: str) -> Callable[[Failure, int], str]:
         return default_message(label, failure, attempts_made)
 
     return describe
+
+
+def generation_started() -> float:
+    """Return the moment a generation starts, for :func:`policy_for_rest_of`.
+
+    回傳一次生成開始的時刻，給 :func:`policy_for_rest_of` 用。
+    """
+    return time.monotonic()
+
+
+def policy_for_rest_of(policy: RetryPolicy, started: float, label: str) -> RetryPolicy:
+    """Return the policy for the next request of a generation, with what is left of the generation's deadline.
+
+    回傳一次生成的下一個請求要用的政策：總時限是這次生成還剩下的時間。
+
+    A generation can send several requests: the content is retried when it is empty or not valid JSON. The
+    policy's deadline covers all of them together, so the caller never waits longer than the deadline however
+    the retries fall (plan §9 D3).
+
+    一次生成可能送出好幾個請求：內容是空的或不是合法 JSON 時會重試。政策的總時限涵蓋全部的請求，所以不論重試怎麼
+    發生，呼叫端等的時間都不會超過總時限（計畫書 §9 D3）。
+
+    Args:
+        policy: the client's request policy; returned unchanged when it has no deadline
+            客戶端的請求政策；沒有總時限時原樣回傳
+        started: when the generation started, from :func:`generation_started`
+            這次生成開始的時刻，來自 :func:`generation_started`
+        label: the service's name, for the error message
+            服務名稱，錯誤訊息用
+
+    Returns:
+        the policy with ``deadline`` set to the time left
+        ``deadline`` 設成剩餘時間的政策
+
+    Raises:
+        LLMServiceError: with kind ``TIMEOUT`` if the deadline has already passed
+            若總時限已經過了（類型是 ``TIMEOUT``）
+    """
+    if policy.deadline is None:
+        return policy
+    remaining = policy.deadline - (time.monotonic() - started)
+    if remaining <= 0:
+        raise LLMServiceError.of(
+            FailureKind.TIMEOUT, f"{label} 逾時沒有回應（{policy.deadline:g} 秒的總時限內沒有得到可用的結果）"
+        )
+    return replace(policy, deadline=remaining)
 
 
 def unexpected_error(label: str, error: BaseException) -> LLMServiceError:

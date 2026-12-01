@@ -66,6 +66,40 @@ class Target:
     label: str
     describe: Callable[[Failure, int], str] | None = None
 
+    def __post_init__(self) -> None:
+        """Reject an error class that cannot carry every kind.
+
+        拒絕不能帶所有類型的錯誤類別。
+
+        Raises:
+            ValueError: if ``error`` is not a service root (it has no ``service``, stands for particular kinds, or
+                is a content class): ``error.of(kind, …)`` could then fail or pick another service's class
+                若 ``error`` 不是服務根類別（沒有 ``service``、只代表特定類型，或是內容類別）：這樣
+                ``error.of(kind, …)`` 可能失敗，或挑到別的服務的類別
+        """
+        error = self.error
+        if not error.service or error.kinds or error.content_retryable is not None:
+            raise ValueError(f"Target.error 要是服務根類別（例如 LLMServiceError），不是 {error.__name__}")
+
+    def message(self, failure: Failure, attempts_made: int) -> str:
+        """Return the error message for the final failure.
+
+        回傳最後一次失敗的錯誤訊息。
+
+        Args:
+            failure: the final failure
+                最後一次失敗
+            attempts_made: how many attempts were made
+                一共試了幾次
+
+        Returns:
+            what ``describe`` builds, or :func:`default_message` when there is none
+            ``describe`` 組出的訊息；沒有 ``describe`` 時是 :func:`default_message` 的
+        """
+        if self.describe is not None:
+            return self.describe(failure, attempts_made)
+        return default_message(self.label, failure, attempts_made)
+
 
 @dataclass(frozen=True)
 class RetryNotice:
@@ -180,12 +214,11 @@ async def call(
             return result
 
         if not safe_to_resend and failure.may_have_run:
-            unknown = Failure(FailureKind.OUTCOME_UNKNOWN, failure.detail, failure.status)
-            raise _final(target, action, unknown, attempt, policy) from cause
+            raise _final(target, action, failure.as_outcome_unknown(), attempt, policy, cause) from cause
 
         delay = _retry_delay(failure, attempt, policy, started, rate_limit_retried)
         if delay is None:
-            raise _final(target, action, failure, attempt, policy) from cause
+            raise _final(target, action, failure, attempt, policy, cause) from cause
 
         rate_limit_retried = rate_limit_retried or failure.kind is FailureKind.RATE_LIMITED
         _log(logging.WARNING, target, action, failure, attempt, policy, f" wait={delay:.1f}s")
@@ -268,16 +301,39 @@ def _retry_delay(
     return delay
 
 
-def _final(target: Target, action: str, failure: Failure, attempts_made: int, policy: RetryPolicy) -> OutboundError:
+def _final(
+    target: Target,
+    action: str,
+    failure: Failure,
+    attempts_made: int,
+    policy: RetryPolicy,
+    cause: BaseException | None,
+) -> OutboundError:
     """Log the final failure and build the error to raise.
 
     記下最後的失敗，建立要拋的錯誤。
+
+    The log line ends with the classes of the whole exception chain: the detail names only the outermost one, and
+    the root cause (a certificate error under a connection error, for example) is often what explains the failure.
+
+    log 那一行最後列出整條例外鏈的類別：說明裡只有最外層的，而真正說明原因的常是最底下那一個（例如連線錯誤底下的
+    憑證錯誤）。
     """
     level = logging.WARNING if failure.kind in _EXPECTED else logging.ERROR
-    _log(level, target, action, failure, attempts_made, policy, " 放棄")
-    describe = target.describe
-    message = describe(failure, attempts_made) if describe else default_message(target.label, failure, attempts_made)
-    return target.error.of(failure.kind, message)
+    _log(level, target, action, failure, attempts_made, policy, f" 放棄 chain={_chain(cause)}")
+    return target.error.of(failure.kind, target.message(failure, attempts_made))
+
+
+def _chain(error: BaseException | None, limit: int = 5) -> str:
+    """Return the class names along an exception's cause chain, outermost first.
+
+    回傳一個例外的原因鏈上各例外的類別名，最外層在前。
+    """
+    names: list[str] = []
+    while error is not None and len(names) < limit:
+        names.append(type(error).__name__)
+        error = error.__cause__ or error.__context__
+    return "<".join(names) or "-"
 
 
 def _log(

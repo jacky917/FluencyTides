@@ -112,11 +112,17 @@ def _evaluation_failure_text(error: FluencyTidesError) -> str:
             評分器拋出的錯誤
 
     Returns:
-        the message; a generic one that points to the server log when the error has no failure kind
-        訊息；錯誤沒有失敗類型時是指向伺服器日誌的通用訊息
+        the message in Telegram HTML; a generic one that points to the server log when the error has no failure
+        kind
+        Telegram HTML 格式的訊息；錯誤沒有失敗類型時是指向伺服器日誌的通用訊息
     """
-    kind = getattr(error, "kind", None)
-    return _EVALUATION_FAILURE_TEXT.get(kind, f"❌ AI 評分失敗（詳見伺服器日誌）。請{_CLICK_RECORD_AGAIN}。")
+    text = _EVALUATION_FAILURE_TEXT.get(error.kind, f"❌ AI 評分失敗（詳見伺服器日誌）。請{_CLICK_RECORD_AGAIN}。")
+    if error.kind in (FailureKind.CONFIG, FailureKind.REJECTED):
+        # 這兩種要有人處理：附上原因，才知道是金鑰、模型名、端點，還是這段錄音的問題
+        # These two need someone to act: the reason tells whether it is the key, the model name, the endpoint, or
+        # this recording.
+        return f"{text}\n細節：{error_detail(error.message)}"
+    return text
 _NOT_RECORDABLE = "❌ 這種卡片不支援錄音評分。"
 
 

@@ -312,10 +312,23 @@ def test_log_lines(clock, caplog):
                     "detail=upstream detail wait=1.0s"),
         ("INFO", "對外請求在第 2 次嘗試成功 service=LLM API action=chat.completions"),
         ("ERROR", "對外請求失敗 service=LLM API action=chat.completions attempt=1/3 kind=config status=401 "
-                  "detail=config detail 放棄"),
+                  "detail=config detail 放棄 chain=Boom"),
         ("WARNING", "對外請求失敗 service=LLM API action=chat.completions attempt=1/3 kind=quota status=429 "
-                    "detail=quota detail 放棄"),
+                    "detail=quota detail 放棄 chain=Boom"),
     ]
+
+
+def test_the_final_log_line_names_the_whole_cause_chain(caplog):
+    """放棄的那一行列出整條原因鏈的類別名：detail 只寫最外層，真正的原因（例如 SDK 包住的 httpx 例外）在裡面。"""
+    caplog.set_level(logging.ERROR, logger=calls_module.logger.name)
+    wrapped = fails(FailureKind.CONFIG, status=401)
+    wrapped.__cause__ = ConnectionResetError("reset")
+    wrapped.__cause__.__context__ = OSError("socket")
+    with pytest.raises(LLMServiceError):
+        run(sequence(wrapped))
+
+    [line] = [record.getMessage() for record in caplog.records]
+    assert line.endswith(" 放棄 chain=Boom<ConnectionResetError<OSError")
 
 
 def test_cancellation_is_not_swallowed():

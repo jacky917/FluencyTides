@@ -21,11 +21,14 @@ from typing import Literal
 
 import httpx
 
+from app.core.exceptions import FailureKind
+
 #: What a script does after a failed generation request.
 #:
 #: - ``pause``: the quota or the rate limit was hit; wait, then go on with the next sentence
 #: - ``skip``: this sentence cannot be generated (a refusal, unusable output); record the failure and go on
-#: - ``stop``: the settings are wrong, so every sentence would fail the same way; stop the script
+#: - ``stop``: going on would repeat the failure or make things worse (wrong settings, Anki not reachable, a
+#:   write whose result is unknown); stop the script. :func:`stop_reason` says which
 #: - ``server_error``: a 5xx that is none of the above; record the failure and go on
 #: - ``unexpected``: anything else; stop the script
 #:
@@ -33,13 +36,20 @@ import httpx
 #:
 #: - ``pause``：撞到額度或速率限制；等一下，接著做下一句
 #: - ``skip``：這一句生成不了（拒答、輸出不能用）；記失敗，接著做
-#: - ``stop``：設定有誤，每一句都會一樣失敗；中止腳本
+#: - ``stop``：接著做只會重複失敗或把事情弄糟（設定有誤、連不上 Anki、寫入的結果不確定）；中止腳本。是哪一種由
+#:   :func:`stop_reason` 說明
 #: - ``server_error``：不屬於以上的 5xx；記失敗，接著做
 #: - ``unexpected``：其他；中止腳本
 Verdict = Literal["pause", "skip", "stop", "server_error", "unexpected"]
 
-_LIMITED_KINDS = frozenset({"quota", "rate_limited"})
+_LIMITED_KINDS = frozenset({FailureKind.QUOTA, FailureKind.RATE_LIMITED})
 _CONTENT_CODES = frozenset({"LLM_REFUSAL", "LLM_RETRY_EXHAUSTED"})
+
+#: Failure kinds of AnkiConnect that mean Anki itself is not answering: every sentence would fail the same way,
+#: and none of them is the sentence's fault.
+#: AnkiConnect 的這幾種失敗表示 Anki 本身沒有回應：每一句都會一樣失敗，而且都不是句子的問題。
+_ANKI_DOWN_KINDS = frozenset({FailureKind.UNREACHABLE, FailureKind.TIMEOUT})
+_ANKI_CODE_PREFIX = "ANKI_"
 
 #: Message substrings from before the error fields existed (see the module docstring for when they still apply).
 #: 錯誤欄位出現之前的訊息子字串（什麼時候還會用到見模組說明）。
@@ -127,15 +137,45 @@ def grade(failure: BackendFailure) -> Verdict:
     """
     if failure.kind in _LIMITED_KINDS:
         return "pause"
+    if failure.kind == FailureKind.OUTCOME_UNKNOWN:
+        # 寫入可能已經發生：不能記成這一句的失敗，也不能接著做（下一句會在不確定的狀態上繼續寫）
+        # The write may have happened: this is not the sentence's failure, and going on would write more on top
+        # of an unknown state.
+        return "stop"
     if failure.error_code in _CONTENT_CODES or any(marker in failure.text for marker in _CONTENT_MARKERS):
         return "skip"
-    if failure.kind == "config":
+    if failure.kind == FailureKind.CONFIG or _anki_is_down(failure):
         return "stop"
     if failure.error_code is None and any(marker in failure.text for marker in _LIMITED_MARKERS):
         return "pause"
     if failure.status >= 500:
         return "server_error"
     return "unexpected"
+
+
+def _anki_is_down(failure: BackendFailure) -> bool:
+    code = failure.error_code or ""
+    return code.startswith(_ANKI_CODE_PREFIX) and failure.kind in _ANKI_DOWN_KINDS
+
+
+def stop_reason(failure: BackendFailure) -> str:
+    """Return what to tell the person running the script when the verdict is ``stop``.
+
+    回傳判定是 ``stop`` 時要告訴執行腳本的人的話。
+
+    Args:
+        failure: the failed response whose verdict is ``stop``
+            判定為 ``stop`` 的失敗回應
+
+    Returns:
+        one sentence: what happened and what to do before running the script again
+        一句話：發生了什麼，以及再執行腳本之前要做什麼
+    """
+    if failure.kind == FailureKind.OUTCOME_UNKNOWN:
+        return "寫入 Anki 的請求送出後中斷，不確定有沒有成功：請先到 Anki 確認這一句的卡片有沒有建立，再重新執行。"
+    if _anki_is_down(failure):
+        return "連不上 Anki 或 Anki 沒有回應，每一句都會一樣失敗：請確認電腦版 Anki 已開啟、沒有卡在對話框，再重新執行。"
+    return "後端回報設定有誤，每一句都會一樣失敗：請修正設定後再執行。"
 
 
 def worth_resending(response: httpx.Response) -> bool:

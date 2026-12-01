@@ -263,3 +263,45 @@ def test_whisper_missing_settings_are_a_config_error(kwargs):
     with pytest.raises(STTServiceError) as raised:
         WhisperClient(**kwargs)
     assert raised.value.error_code == "STT_CONFIG"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_whisper_key_problems_do_not_say_to_install_the_model(sleeps, status):
+    """401／403 是金鑰或權限：和模型有沒有裝無關，不能叫人去裝模型。"""
+    server = Server(_error(status))
+    with pytest.raises(STTServiceError) as raised:
+        _transcribe(_whisper(server))
+    assert server.requests == 1 and raised.value.error_code == "STT_CONFIG"
+    assert "STT_SERVER_URL" in raised.value.message and "已安裝" not in raised.value.message
+
+
+# ----------------------------------------------------------------------
+# 中轉站評分器的轉檔
+# ----------------------------------------------------------------------
+
+
+def _proxy_convert_failure(cause: BaseException | None):
+    from app.infrastructure.ffmpeg.client import FfmpegClient, FfmpegError
+
+    error = FfmpegError("ffmpeg failed")
+    error.__cause__ = cause
+    server = Server()
+    evaluator = _openai_evaluator(ProxyAudioEvaluator, server)
+    with mock.patch.object(FfmpegClient, "convert_to_mp3", mock.AsyncMock(side_effect=error)):
+        with pytest.raises(LLMServiceError) as raised:
+            asyncio.run(evaluator.evaluate_audio(b"audio", "a.ogg", "Say hello", "", ["hello"], "en-US"))
+    assert server.requests == 0, "轉檔失敗就不送請求"
+    return raised.value
+
+
+def test_ffmpeg_that_cannot_start_is_a_server_setting():
+    """FFmpeg 沒裝或路徑錯：是伺服器的設定問題，叫使用者重錄沒有用。"""
+    error = _proxy_convert_failure(FileNotFoundError("ffmpeg"))
+    assert (error.error_code, error.retryable) == ("LLM_CONFIG", False)
+    assert "無法啟動 FFmpeg" in error.message
+
+
+def test_audio_that_cannot_be_converted_is_rejected():
+    error = _proxy_convert_failure(None)
+    assert (error.error_code, error.retryable) == ("LLM_REJECTED", False)
+    assert "音訊格式轉換失敗" in error.message

@@ -5,21 +5,30 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.core.exceptions.outbound import FailureKind
 
-#: The kinds retried by default: the request can be sent again and may succeed.
-#: 預設會重試的類型：請求可以再送一次，而且有機會成功。
+#: The kinds that backoff retries can be turned on for: every retryable kind except ``RATE_LIMITED``, which has a
+#: rule of its own (:attr:`RetryPolicy.max_retry_after`). These are also the kinds retried by default.
+#: 可以開啟退避重試的類型：可重試的類型扣掉 ``RATE_LIMITED``（它有自己的規則，見
+#: :attr:`RetryPolicy.max_retry_after`）。預設會重試的也是這些。
 DEFAULT_RETRY_ON: frozenset[FailureKind] = frozenset(
-    {FailureKind.UNREACHABLE, FailureKind.TIMEOUT, FailureKind.UPSTREAM}
+    kind for kind in FailureKind if kind.retryable and kind is not FailureKind.RATE_LIMITED
 )
 
-#: A URL with anything after the host: path, query and fragment may hold tokens or search text.
-#: 主機名之後還有內容的網址：路徑、查詢字串、片段裡可能有 token 或搜尋內容。
-_URL_TAIL = re.compile(r"(https?://[^/\s?#]+)[/?#]\S*")
+#: A URL: the scheme, an optional ``user:password@``, the host, and whatever follows. The credentials and
+#: everything after the host (path, query, fragment) may hold secrets or search text.
+#: 網址：協定、可有可無的 ``user:password@``、主機名、後面的內容。帳密與主機名之後的部分（路徑、查詢字串、片段）
+#: 可能有機密或搜尋內容。
+_URL = re.compile(r"(https?://)(?:[^/\s?#@]*@)?([^/\s?#]+)([/?#]\S*)?")
+
+#: The kinds that mean the request was not carried out.
+#: 表示請求沒有被執行的類型。
+_NEVER_RAN = frozenset(kind for kind in FailureKind if not kind.may_have_run)
 
 #: The longest detail kept from an exception's own text.
 #: 例外自己的文字最多留多長。
@@ -52,6 +61,44 @@ class Failure:
     status: int | None = None
     retry_after: float | None = None
     may_have_run: bool = False
+
+    def __post_init__(self) -> None:
+        """Reject a description that contradicts itself.
+
+        拒絕自相矛盾的描述。
+
+        Raises:
+            ValueError: if a kind that means "not carried out" is marked as possibly carried out, or an
+                ``OUTCOME_UNKNOWN`` is not; or ``retry_after`` is not a finite, non-negative number
+                若表示「沒有被執行」的類型被標成可能已執行，或 ``OUTCOME_UNKNOWN`` 沒有標；或 ``retry_after``
+                不是有限的非負數
+        """
+        if self.may_have_run and self.kind in _NEVER_RAN:
+            raise ValueError(f"{self.kind.value} 表示請求沒有被執行，不能標成可能已執行")
+        if self.kind is FailureKind.OUTCOME_UNKNOWN and not self.may_have_run:
+            raise ValueError("outcome_unknown 一定是可能已執行；請用 as_outcome_unknown() 建立")
+        if self.retry_after is not None and not (math.isfinite(self.retry_after) and self.retry_after >= 0):
+            raise ValueError(f"retry_after 要是有限的非負數：{self.retry_after}")
+
+    def as_outcome_unknown(self) -> Failure:
+        """Return this failure as ``OUTCOME_UNKNOWN``: the only way that kind comes into being.
+
+        把這次失敗改成 ``OUTCOME_UNKNOWN``：這種類型只有這一個產生的地方。
+
+        A classifier never returns ``OUTCOME_UNKNOWN``. The call layer makes it from a failure that may have run
+        when the action is not safe to send again.
+
+        分類器不會回 ``OUTCOME_UNKNOWN``。呼叫層在動作重送不安全、而失敗可能已執行時，由那次失敗改成它。
+
+        Returns:
+            the same failure with the kind changed and no wait to honour
+            同一次失敗，類型改掉、不帶要等的秒數
+
+        Raises:
+            ValueError: if this failure cannot have run
+                若這次失敗不可能已執行
+        """
+        return replace(self, kind=FailureKind.OUTCOME_UNKNOWN, retry_after=None)
 
 
 #: Turns an exception into a :class:`Failure`; ``None`` means "not an outbound failure" (a programming error),
@@ -98,8 +145,9 @@ class RetryPolicy:
         拒絕跑不了的政策。
 
         Raises:
-            ValueError: if ``attempts`` is below 1, or a delay or limit is negative
-                若 ``attempts`` 小於 1，或某個等待、上限是負數
+            ValueError: if ``attempts`` is below 1, a delay or limit is negative, or ``retry_on`` holds a kind
+                that backoff retries cannot help
+                若 ``attempts`` 小於 1、某個等待或上限是負數，或 ``retry_on`` 裡有退避重試幫不上忙的類型
         """
         if self.attempts < 1:
             raise ValueError(f"attempts 至少要 1：{self.attempts}")
@@ -110,8 +158,15 @@ class RetryPolicy:
             value = getattr(self, name)
             if value is not None and value <= 0:
                 raise ValueError(f"{name} 要大於 0：{value}")
-        if FailureKind.OUTCOME_UNKNOWN in self.retry_on:
-            raise ValueError("outcome_unknown 不能重試：要先確認結果")
+        extra = self.retry_on - DEFAULT_RETRY_ON
+        if extra:
+            # 設定有誤、額度用完、被拒絕再送也一樣；結果不確定要先確認；被限速由 max_retry_after 控制
+            # A wrong setting, a used-up quota or a refusal will not change; an unknown outcome must be checked
+            # first; rate limiting is governed by max_retry_after.
+            raise ValueError(
+                f"retry_on 只能是 {sorted(kind.value for kind in DEFAULT_RETRY_ON)} 的子集，"
+                f"多了 {sorted(kind.value for kind in extra)}（被限速由 max_retry_after 控制）"
+            )
 
 
 def scrub_urls(text: str) -> str:
@@ -124,10 +179,10 @@ def scrub_urls(text: str) -> str:
             文字，通常是例外自己的訊息
 
     Returns:
-        the text with each URL's path, query and fragment replaced by ``/…``
-        每個網址的路徑、查詢字串、片段都換成 ``/…`` 的文字
+        the text with each URL's ``user:password@`` removed and its path, query and fragment replaced by ``/…``
+        每個網址的 ``user:password@`` 都拿掉，路徑、查詢字串、片段都換成 ``/…`` 的文字
     """
-    return _URL_TAIL.sub(r"\1/…", text)
+    return _URL.sub(lambda match: f"{match[1]}{match[2]}{'/…' if match[3] else ''}", text)
 
 
 def describe_exception(error: BaseException) -> str:

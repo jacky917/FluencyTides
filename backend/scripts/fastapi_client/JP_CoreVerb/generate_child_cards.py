@@ -79,7 +79,7 @@ from scripts.common.database.log_repository import (
 from scripts.common.jp_reading_filter import ReadingFilter
 from scripts.common.verb_lemma import canonical_verb_lemma
 from scripts.common.llm_label import build_llm_model_label
-from scripts.common.backend_errors import grade, read_failure
+from scripts.common.backend_errors import grade, read_failure, stop_reason
 from scripts.local_anki.common.deletion.profiles import get_profile
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.anki_media_uploader import (
     AnkiMediaUploader,
@@ -485,11 +485,9 @@ async def _generate_from_report(
                 )
                 continue
             if verdict == "stop":
-                # 設定有誤：每一句都會一樣失敗，不能一句一句記成失敗
-                logger.error(
-                    f"❌ 後端回報設定有誤（{failure.error_code}），每一句都會一樣失敗: {e.response.text[:300]}"
-                )
-                logger.error("🛑 請修正設定後再執行。將中止腳本，觸發安全退出。")
+                # 設定有誤、連不上 Anki、寫入結果不確定：不是這一句的問題，不能記成這一句的失敗
+                logger.error(f"❌ {stop_reason(failure)}（{failure.error_code}）: {e.response.text[:300]}")
+                logger.error("🛑 將中止腳本，觸發安全退出。")
                 raise
             if verdict == "server_error":
                 logger.warning(

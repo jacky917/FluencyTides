@@ -316,14 +316,7 @@ async def fluencytides_error_handler(
     )
 
     # 對外服務的失敗帶上類型與能不能再試，前端與腳本不必認識每個代碼（outbound_requests_unify 計畫書 §4.10）
-    kind = getattr(exc, "kind", None)
-    error_response = ErrorResponse(
-        error_code=exc.error_code,
-        message=exc.message,
-        kind=kind.value if kind is not None else None,
-        retryable=getattr(exc, "retryable", None),
-    )
-    content = error_response.model_dump()
+    content = ErrorResponse.from_error(exc).model_dump(mode="json")
     # 草稿狀態的 409 附上目前的草稿，網頁不必再讀一次（server_drafts 計畫書 D6）
     if isinstance(exc, DraftStateError):
         content["draft"] = exc.draft

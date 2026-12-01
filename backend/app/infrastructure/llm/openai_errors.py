@@ -12,6 +12,8 @@ OpenAI 相容的 LLM 客戶端、OpenAI 與中轉站的錄音評分器、Whisper
 
 from __future__ import annotations
 
+import math
+
 import httpx
 import openai
 
@@ -31,6 +33,13 @@ _CONFIG_HINTS: dict[int, str] = {
 #: OpenAI 風格的 429 在「額度」而不是「速率」用完時帶的錯誤碼或類型。
 _QUOTA_MARKERS = frozenset({"insufficient_quota", "billing_hard_limit_reached"})
 
+#: The status name Google's OpenAI-compatible endpoint puts in the body of a 429. Its body is not OpenAI's shape,
+#: so the SDK reads no code or type from it. The native Gemini client treats the same 429 as a used-up quota
+#: (see ``genai_errors``), and the two paths must agree.
+#: Google 的 OpenAI 相容端點放在 429 回應內容裡的狀態名。它的回應不是 OpenAI 的形狀，SDK 讀不出錯誤碼或類型。
+#: Gemini 原生客戶端把同樣的 429 當成額度用完（見 ``genai_errors``），兩條路要一致。
+_GOOGLE_QUOTA_STATUS = "RESOURCE_EXHAUSTED"
+
 
 def classify_openai(error: BaseException) -> Failure | None:
     """Describe an OpenAI SDK exception as a failure; ``None`` for anything else.
@@ -48,17 +57,22 @@ def classify_openai(error: BaseException) -> Failure | None:
     """
     if isinstance(error, openai.APIStatusError):
         return _from_status(error)
-    if isinstance(error, openai.APITimeoutError):
-        return Failure(FailureKind.TIMEOUT, describe_exception(error), may_have_run=True)
     if isinstance(error, openai.APIConnectionError):
-        # SDK 把 httpx 的傳輸錯誤都包成這一個；原因在 __cause__，由 httpx 的分類器分出「沒送到」和「送到一半」
-        # The SDK wraps every httpx transport error in this class; the cause tells "never arrived" from
-        # "broke midway".
+        # 含 APITimeoutError。SDK 把請求途中的例外都包成這兩個：httpx 的逾時包成 APITimeoutError（連線逾時也是），
+        # 其他任何例外包成 APIConnectionError。真正的原因在 __cause__，交給 httpx 的分類器：它分得出「沒送到」
+        # （連線被拒、連線逾時）和「送到一半」。
+        # This includes APITimeoutError. The SDK wraps whatever a request raises in these two: an httpx timeout
+        # (a connect timeout too) becomes APITimeoutError, anything else APIConnectionError. The real reason is
+        # the cause, and the httpx classifier tells "never arrived" from "broke midway".
         cause = error.__cause__
-        inner = classify_httpx(cause) if cause is not None else None
-        if inner is not None:
-            return inner
-        return Failure(FailureKind.UNREACHABLE, describe_exception(cause or error))
+        if cause is None:
+            if isinstance(error, openai.APITimeoutError):
+                return Failure(FailureKind.TIMEOUT, describe_exception(error), may_have_run=True)
+            return Failure(FailureKind.UNREACHABLE, describe_exception(error))
+        # 原因不是 httpx 的錯誤（SDK 連程式錯誤也會包進來）：不是對外請求的失敗，不重試、原樣往外拋
+        # A cause that is not httpx's (the SDK wraps programming errors too) is not an outbound failure: it is
+        # not retried and propagates.
+        return classify_httpx(cause)
     if isinstance(error, openai.APIResponseValidationError):
         # 回應不是 SDK 認得的格式：多半是中轉站或代理回了自己的頁面
         # The reply is not what the SDK expects: usually a relay's or a proxy's own page.
@@ -77,7 +91,9 @@ def _from_status(error: openai.APIStatusError) -> Failure:
     detail = f"HTTP {status}: {_message(error)}"
     retry_after = _retry_after(error.response)
     if status == 429:
-        exhausted = {str(error.code or ""), str(error.type or "")} & _QUOTA_MARKERS
+        exhausted = bool({str(error.code or ""), str(error.type or "")} & _QUOTA_MARKERS) or (
+            _GOOGLE_QUOTA_STATUS in f"{error.body!r}{error.message}"
+        )
         kind = FailureKind.QUOTA if exhausted else FailureKind.RATE_LIMITED
         return Failure(kind, detail, status, None if exhausted else retry_after)
     if status in _CONFIG_HINTS:
@@ -112,7 +128,10 @@ def _retry_after(response: httpx.Response) -> float | None:
     milliseconds = response.headers.get("retry-after-ms")
     if milliseconds:
         try:
-            return max(float(milliseconds) / 1000, 0.0)
+            seconds = float(milliseconds) / 1000
         except ValueError:
             pass
+        else:
+            if math.isfinite(seconds):
+                return max(seconds, 0.0)
     return parse_retry_after(response.headers.get("retry-after"))

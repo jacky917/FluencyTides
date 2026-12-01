@@ -340,6 +340,7 @@ class FailureTriageTests(AntigravityClientTestBase):
         ))
         self.assertIs(type(error), LLMServiceError)
         self.assertIn("基底名", str(error))
+        self.assertEqual(error.error_code, "LLM_CONFIG")
         self.assertIn("effort='high'", str(error))
         self.assertIn("is not recognized as a known model", str(error))  # CLI 原文不丟
         self.assertEqual(run_mock.call_count, 1)
@@ -348,12 +349,14 @@ class FailureTriageTests(AntigravityClientTestBase):
         error, run_mock = self._run_error(_error_stream("request failed: PERMISSION_DENIED (code 403): caller lacks access"))
         self.assertIs(type(error), LLMServiceError)
         self.assertIn("LLM_ANTIGRAVITY_ISOLATE_HOME=false", str(error))
+        self.assertEqual(error.error_code, "LLM_CONFIG")
         self.assertEqual(run_mock.call_count, 1)
 
     def test_auth_wording_is_fatal(self) -> None:
         error, run_mock = self._run_error(_error_stream("not logged in: please sign in"))
         self.assertIs(type(error), LLMServiceError)
         self.assertIn("登入", str(error))
+        self.assertEqual(error.error_code, "LLM_CONFIG")
         self.assertEqual(run_mock.call_count, 1)
 
     def test_cli_print_timeout_wording_is_fatal(self) -> None:
@@ -420,6 +423,7 @@ class FailureTriageTests(AntigravityClientTestBase):
         error, run_mock = self._run_error(_error_stream("RESOURCE_EXHAUSTED (code 8): individual limit reached"))
         self.assertIsInstance(error, LLMQuotaError)
         self.assertIn("Quota", str(error))
+        self.assertEqual(error.error_code, "LLM_QUOTA")
         self.assertEqual(run_mock.call_count, 1)
 
     def test_code_429_is_quota(self) -> None:
@@ -587,6 +591,7 @@ class FailureTriageTests(AntigravityClientTestBase):
             with self.assertRaises(LLMServiceError) as ctx:
                 self._generate(client)
         self.assertIn("超時", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_TIMEOUT")
 
 
 class WorkdirHygieneTests(AntigravityClientTestBase):
@@ -613,6 +618,7 @@ class InitializationTests(AntigravityClientTestBase):
             with self.assertRaises(LLMServiceError) as ctx:
                 AntigravityLLMClient()
         self.assertIn("LLM_ANTIGRAVITY_EFFORT", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_CONFIG")
 
     def test_all_five_efforts_accepted(self) -> None:
         for effort in ("low", "medium", "high", "xhigh", "max"):
@@ -694,6 +700,7 @@ class InitializationTests(AntigravityClientTestBase):
             with self.assertRaises(LLMServiceError) as ctx:
                 AntigravityLLMClient()
         self.assertIn("找不到 agy 執行檔", str(ctx.exception))
+        self.assertEqual(ctx.exception.error_code, "LLM_CONFIG")
         self.assertIn("LLM_ANTIGRAVITY_CLI_PATH", str(ctx.exception))
 
 

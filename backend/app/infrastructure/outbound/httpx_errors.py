@@ -11,6 +11,7 @@ AnkiConnect 客戶端與其他手寫的 HTTP 客戶端用它。它產生的說�
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -90,15 +91,19 @@ def parse_retry_after(value: str | None) -> float | None:
             標頭的值：秒數或 HTTP 日期；沒有這個標頭時為 ``None``
 
     Returns:
-        the wait in seconds (never negative), or ``None`` when absent or unreadable
-        要等的秒數（不會是負數）；沒有或讀不懂時為 ``None``
+        the wait in seconds (finite, never negative), or ``None`` when absent or unreadable
+        要等的秒數（有限、不會是負數）；沒有或讀不懂時為 ``None``
     """
     if not value:
         return None
     try:
-        return max(float(value), 0.0)
+        seconds = float(value)
     except ValueError:
         pass
+    else:
+        # "nan"、"inf" 也轉得成 float：不是能等的秒數
+        # "nan" and "inf" parse as floats too, but are not a wait.
+        return max(seconds, 0.0) if math.isfinite(seconds) else None
     try:
         when = parsedate_to_datetime(value)
     except (TypeError, ValueError):

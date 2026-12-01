@@ -52,7 +52,7 @@ from app.schemas.anki import (
 
 from app.core.exceptions.infrastructure import AnkiServiceError
 from app.core.exceptions.outbound import FailureKind
-from app.infrastructure.anki.resend import safe_to_resend
+from app.infrastructure.anki.resend import safe_to_resend, unknown_actions
 from app.infrastructure.outbound import Failure, RetryPolicy, Target, call, default_message
 from app.infrastructure.outbound.http import CONNECT_TIMEOUT, new_async_client
 from app.infrastructure.outbound.httpx_errors import classify_httpx
@@ -181,6 +181,37 @@ class AnkiActionError(AnkiConnectError):
 
     kinds = frozenset({FailureKind.REJECTED})
     default_kind = FailureKind.REJECTED
+
+
+#: Cloudflare's own statuses for "the origin could not be reached" (web server down, connection timed out, origin
+#: unreachable, tunnel error). When AnkiConnect sits behind a Cloudflare tunnel these mean the request never
+#: reached Anki.
+#: Cloudflare 自己的「連不上來源」狀態碼（來源伺服器沒開、連線逾時、來源連不上、通道錯誤）。AnkiConnect 放在
+#: Cloudflare 通道後面時，這些表示請求根本沒有送到 Anki。
+_ORIGIN_UNREACHABLE_STATUSES = frozenset({521, 522, 523, 530})
+
+#: Gateway statuses a proxy in front of Anki also returns when Anki is simply not running.
+#: Anki 前面的代理在 Anki 沒開時也會回的閘道類狀態碼。
+_GATEWAY_STATUSES = frozenset({502, 503, 504})
+
+
+def classify_anki(error: BaseException) -> Failure | None:
+    """Describe a failed AnkiConnect request: the httpx classifier, plus what a Cloudflare tunnel in front means.
+
+    描述一次失敗的 AnkiConnect 請求：httpx 的分類器，加上前面有 Cloudflare 通道時的意思。
+
+    Args:
+        error: the exception the request raised
+            請求拋出的例外
+
+    Returns:
+        the failure, or ``None`` when the exception is not httpx's
+        失敗描述；例外不是 httpx 的時為 ``None``
+    """
+    failure = classify_httpx(error)
+    if failure is not None and failure.status in _ORIGIN_UNREACHABLE_STATUSES:
+        return Failure(FailureKind.UNREACHABLE, failure.detail, failure.status)
+    return failure
 
 
 @dataclass(frozen=True)
@@ -407,15 +438,22 @@ class AnkiClient:
         if kind is FailureKind.TIMEOUT:
             return f"AnkiConnect 請求超時（{timeout:g}秒），action: {action}"
         if kind is FailureKind.OUTCOME_UNKNOWN:
+            # 該做什麼放在最前面：這則訊息常被截短或加上別的前綴
+            # What to do comes first: this message is often truncated or given a prefix.
             return (
-                f"AnkiConnect 在送出 {action} 之後中斷（{failure.detail}），不確定有沒有執行："
-                "請先到 Anki 確認結果，再決定要不要重做。"
+                f"請先到 Anki 確認結果，再決定要不要重做：AnkiConnect 在送出 {action} 之後中斷"
+                f"（{failure.detail}），不確定有沒有執行。"
             )
         if kind is FailureKind.CONFIG:
             return (
                 f"AnkiConnect 拒絕連線（{failure.detail}）：請檢查 ANKI_CONNECT_URL 與 Cloudflare Access 的憑證設定。"
             )
-        return default_message("AnkiConnect", failure, attempts_made)
+        message = default_message("AnkiConnect", failure, attempts_made)
+        if kind is FailureKind.UPSTREAM and failure.status in _GATEWAY_STATUSES:
+            # 回這個狀態碼的是 Anki 前面的代理，不是 Anki：最常見的原因是 Anki 沒開
+            # A proxy in front of Anki answered, not Anki: most often Anki is not running.
+            return f"{message}。回應來自 Anki 前面的代理：多半是電腦版 Anki 沒開，或通道中斷。"
+        return message
 
     # ========================================================================
     # 核心方法（Core）
@@ -496,6 +534,12 @@ class AnkiClient:
         effective_timeout = _timeout if _timeout is not None else self._timeout
         safe = safe_to_resend(action, params)
         client = self._client if safe else self._fresh_client
+        unlisted = unknown_actions(action, params)
+        if unlisted:
+            # 沒列在動作表的動作會被當成不能重送：行為安全，但要留下訊號，才知道該補表
+            # An unlisted action is treated as not safe to send again: safe, but it should leave a trace so the
+            # table gets completed.
+            logger.warning("AnkiConnect 動作沒有列在重送表裡，視為不能重送：%s", ", ".join(unlisted))
 
         async def send() -> httpx.Response:
             response = await client.post(
@@ -516,7 +560,7 @@ class AnkiClient:
                 describe=lambda failure, attempts: self._describe_failure(failure, attempts, action, effective_timeout),
             ),
             action=action,
-            classify=classify_httpx,
+            classify=classify_anki,
             policy=self.REQUEST_POLICY,
             safe_to_resend=safe,
         )
@@ -528,10 +572,18 @@ class AnkiClient:
             resp = AnkiActionResponse(**response.json())
         except (ValueError, TypeError, ValidationError) as error:
             logger.error("AnkiConnect 的回應無法解讀 (action: %s): %s", action, type(error).__name__)
-            raise AnkiConnectError.of(
-                FailureKind.UPSTREAM,
+            unreadable = (
                 f"AnkiConnect 的回應無法解讀（HTTP {response.status_code}，不是 AnkiConnect 的 JSON），"
-                "可能是代理或 Cloudflare 回了自己的頁面。",
+                "可能是代理或 Cloudflare 回了自己的頁面"
+            )
+            if safe:
+                raise AnkiConnectError.of(FailureKind.UPSTREAM, f"{unreadable}。") from error
+            # 不能重送的動作：看不懂回應就不知道它做了沒有，不能說成「可以再試」
+            # An action that must not be sent twice: without a readable reply nobody knows whether it ran, so
+            # this must not read as "try again".
+            raise AnkiConnectError.of(
+                FailureKind.OUTCOME_UNKNOWN,
+                f"請先到 Anki 確認結果，再決定要不要重做：送出 {action} 之後，{unreadable}，不確定有沒有執行。",
             ) from error
 
         if resp.error is not None:
@@ -1740,9 +1792,11 @@ class AnkiClient:
             if raise_errors:
                 raise
         except Exception as e:
-            # 回應無法解讀之類的意外錯誤：照樣往外拋（和原本相同），但最後一次同步要記成失敗，
-            # 儀表板才不會繼續顯示上一次的成功。
-            # Unexpected errors still propagate as before, but the last sync is recorded as failed.
+            # 不是 AnkiConnectError 的意外錯誤（程式錯誤之類；回應無法解讀已經是 AnkiConnectError，走上面那一支）：
+            # 照樣往外拋，但最後一次同步要記成失敗，儀表板才不會繼續顯示上一次的成功。
+            # An unexpected error that is not an AnkiConnectError (a programming error, say; an unreadable reply is
+            # an AnkiConnectError now and takes the branch above) still propagates, but the last sync is recorded
+            # as failed.
             self._last_sync = SyncRecord(at=time.time(), ok=False, kind="failed", error=f"{type(e).__name__}: {e}")
             raise
 

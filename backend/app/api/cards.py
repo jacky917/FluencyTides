@@ -12,7 +12,8 @@ Web UI plan web_ui_parity_FEAT_2026-10-18.md, phase A.
 
 Does not go through task handlers, so any note type can be browsed. Authentication is the same as
 the other APIs (``verify_api_key``). Business errors are turned into ``{"error_code", "message"}``
-by the global handler: AnkiConnect unreachable or reporting an error 502 (``ANKI_SERVICE_ERROR``),
+by the global handler: AnkiConnect unreachable or reporting an error 502 (``ANKI_UNREACHABLE``, ``ANKI_REJECTED``
+and the other ``ANKI_*`` codes, with ``kind`` and ``retryable``),
 search query rejected by Anki 400 (``INVALID_ANKI_SEARCH``), card or media file not found 404,
 media file name containing a path 400. Query parameters in the wrong format (for example
 ``page_size`` > 200) get FastAPI's own 422 (``detail``).
@@ -25,7 +26,8 @@ media file name containing a path 400. Query parameters in the wrong format (for
 
 不經過 task handler，任何筆記類型都能瀏覽。認證與其他 API 相同（``verify_api_key``）。
 業務錯誤由全域 handler 轉成 ``{"error_code", "message"}``：AnkiConnect 連不上或回報錯誤
-502（``ANKI_SERVICE_ERROR``）、搜尋語句被 Anki 拒絕 400（``INVALID_ANKI_SEARCH``）、卡片或
+502（``ANKI_UNREACHABLE``、``ANKI_REJECTED`` 等 ``ANKI_*`` 代碼，附 ``kind`` 與 ``retryable``）、搜尋語句被
+Anki 拒絕 400（``INVALID_ANKI_SEARCH``）、卡片或
 媒體檔不存在 404、媒體檔名含路徑 400；查詢參數格式不符（例如 ``page_size`` > 200）則是
 FastAPI 自己的 422（``detail``）。
 """

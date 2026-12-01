@@ -776,3 +776,110 @@ TG 錄音評分回什麼訊息（`bot/handlers/voice.py`）還是用字串判斷
 - **`feat/game-decks` 分支也改了這兩支生成腳本**（加 `--game` 等）：兩邊改的區段不同，但合併時要留意。
 
 測試：`backend/tests/test_script_backend_errors.py`（新）。用後端真的會拋的例外組出回應，確認每一種的判定與要不要重送；另外測沒有錯誤欄位的回應、欄位型別不對的回應、傳輸層的例外。
+
+### 收尾審查（P1～P6 全部做完之後）
+
+P1～P6 的 6 個 commit 一起審：程式碼、靜默失敗、測試、型別設計四個面向各一位審查者，修完之後再審註解。以下是照審查修的地方。前面各階段的紀錄和這裡不同時，以這裡為準。
+
+**錯誤類別（改了 P1 的做法）**
+
+| 改了什麼 | 位置 |
+|---|---|
+| `FailureKind` 搬到自己的檔案，多了 `may_have_run`（逾時、對方出錯、送出後中斷這三種，請求可能已經被執行） | `backend/app/core/exceptions/failure_kind.py`（新） |
+| 每個專案錯誤都讀得到 `kind` 與 `retryable`（不是對外服務的失敗時是 `None`）。原本四個地方用 `getattr(x, "kind", None)`，都改成直接讀 | `core/exceptions/base.py`、`main.py`、`create_session.py`、`voice.py`、`person_profile.py` |
+| 類別和類型對不上時直接報錯：`LLMServiceError("…", kind=QUOTA)` 拋 `ValueError`（要用 `.of()`，它會挑 `LLMQuotaError`）；內容類別（拒答、重試用盡）不能帶類型 | `core/exceptions/outbound.py` |
+| 類別的宣告在定義時檢查：`default_kind` 不在 `kinds` 裡、內容類別宣告了類型、同一層有兩個類別代表同一種類型，都是 `TypeError` | 同上 |
+| 替另一個錯誤補脈絡改用 `X.rewrap(原錯誤, 訊息)`，取代 P4 的 `X(訊息, kind=e.kind)`：類型和代表它的類別一起沿用 | `card_service.py`、`person_profile_fill.py` |
+| `ErrorResponse.from_error()` 是把錯誤變成回應的唯一地方；`kind` 欄位的型別是 `FailureKind` | `schemas/card.py`、`main.py` |
+
+**呼叫層與分類器**
+
+| 改了什麼 | 位置 |
+|---|---|
+| `Failure` 不接受自相矛盾的描述：「沒有被執行」的類型不能標成可能已執行；`OUTCOME_UNKNOWN` 只能由 `as_outcome_unknown()` 產生；等待秒數要是有限的非負數 | `infrastructure/outbound/failure.py` |
+| `RetryPolicy.retry_on` 只能是「連不上、逾時、對方出錯」的子集（設定有誤、額度用完再送也一樣；被限速由 `max_retry_after` 管） | 同上 |
+| `Target` 只收服務根類別（`LLMServiceError` 這一層） | `infrastructure/outbound/calls.py` |
+| 放棄的那一行 log 多了 `chain=…`：整條原因鏈的類別名（SDK 會把 httpx 的例外包起來，真正的原因在裡面） | 同上 |
+| 訊息裡的網址連 `user:password@` 也拿掉 | `infrastructure/outbound/failure.py` |
+| `Retry-After: nan`、`inf` 當成沒有指定（NaN 和任何數比較都是 False，會繞過 20 秒的上限） | `httpx_errors.py`、`openai_errors.py` |
+| OpenAI SDK 的連線錯誤依原因分類；原因不是 httpx 的錯誤時（SDK 連程式錯誤也會包進來）不分類、不重試 | `llm/openai_errors.py` |
+| Google 的 OpenAI 相容端點回的 429 裡有 `RESOURCE_EXHAUSTED` 時算額度用完（和 Gemini 原生客戶端一致，D2） | 同上 |
+
+**LLM 的 300 秒總時限涵蓋整次生成（D3）**
+
+原本總時限是「每一次內容層嘗試」各 300 秒：內容是空的或不是合法 JSON 時會重試 3 次，最壞要等 900 秒。現在從這次生成開始起算，每個請求拿到的是剩下的時間；時限過了就不再送請求，報 `LLM_TIMEOUT`（訊息不含跳句識別字串，也不含 `Quota`）。
+
+位置：`llm/failures.py` 的 `generation_started()`、`policy_for_rest_of()`；`llm/client.py`、`llm/gemini_native_client.py`。
+
+**AnkiConnect**
+
+| 改了什麼 | 位置 |
+|---|---|
+| 儀表板用 `multi` 送的三個統計動作（`getDeckStats`、`getNumCardsReviewedToday`、`getNumCardsReviewedByDay`）漏列在重送表：整批被當成不能重送，中斷後不重試，還改走不重用連線的客戶端。已補上 | `anki/resend.py` |
+| 沒列在表上的動作送出時記一行 WARNING（行為不變：當成不能重送） | `anki/client.py`、`resend.py` 的 `unknown_actions()` |
+| Cloudflare 的 521／522／523／530（連不上來源）算 `unreachable`：請求沒送到 Anki，任何動作都可以再送，建卡也不會被說成「結果不確定」 | `anki/client.py` 的 `classify_anki()` |
+| 502／503／504 的訊息加一句「多半是電腦版 Anki 沒開，或通道中斷」 | 同上 |
+| 不能重送的動作得到看不懂的 200（代理自己的頁面）：原本是 `ANKI_UPSTREAM`（可以再試），現在是 `ANKI_OUTCOME_UNKNOWN` | 同上 |
+| 「結果不確定」的訊息把「請先到 Anki 確認結果」放在最前面（這則訊息常被截短或加前綴） | 同上 |
+| `storeMediaFile` 的 `deleteExisting` 照 AnkiConnect 的看法用真假值判斷 | `anki/resend.py` |
+
+**「結果不確定」不再被說成失敗**
+
+建卡的請求送出後才中斷時，卡片可能已經建好。原本這種情況一路被寫成「建立失敗，請用 /newcard 重新開始」，照著做會多一張卡。
+
+| 地方 | 現在 |
+|---|---|
+| `card_service.create_note` | 訊息開頭是「建立卡片的結果不確定」；類型一路保留到 API 回應 |
+| TG 單字卡、對話卡、糾錯卡 | 「⚠️ 卡片可能已經建立…請先到 Anki 搜尋確認；沒有的話再用 /newcard 重新開始」。三個流程共用 `bot/utils/texts.py` 的 `create_failure_text()`；對話卡原本只接 `AnkiConnectError`，服務層補過脈絡的錯誤會漏掉 |
+| 生成腳本 | `grade()` 判成 `stop`（見下表） |
+| 網頁 | `failureAdvice()`：「不確定有沒有寫入：請先到 Anki 確認結果，不要直接重做」 |
+
+**生成腳本的分級（取代 P6 的表）**
+
+| 判定 | 條件 | 腳本做什麼 |
+|---|---|---|
+| `pause` | `kind` 是 `quota` 或 `rate_limited` | 暫停 60 秒，做下一句 |
+| `stop` | `kind` 是 `outcome_unknown` | **中止**：請先到 Anki 確認這一句的卡片有沒有建立 |
+| `skip` | `error_code` 是 `LLM_REFUSAL` 或 `LLM_RETRY_EXHAUSTED`，或訊息裡有跳句識別字串、`PROHIBITED_CONTENT` | 記失敗，做下一句 |
+| `stop` | `kind` 是 `config`；或代碼是 `ANKI_` 開頭而且 `kind` 是 `unreachable`、`timeout` | **中止**：設定有誤，或 Anki 沒開、卡住。每一句都會一樣失敗，而且不是句子的問題，不能一句一句記成失敗 |
+| `pause` | 回應沒有錯誤代碼，而且訊息裡有 `429` 或 `Quota` | 同上面的 `pause` |
+| `server_error` | 狀態碼 ≥ 500 | 記失敗、等 3 秒，做下一句 |
+| `unexpected` | 其他 | 中止 |
+
+中止時印的原因由 `stop_reason()` 給，三種各有各的下一步。
+
+**其他呼叫端**
+
+| 改了什麼 | 位置 |
+|---|---|
+| 草稿的失敗原因收成一個物件（`Draft.error`），狀態和原因一起改（`fail()`、`begin_generation()`），取代 P5 的四個分開的欄位 | `services/create_session.py` |
+| 錄音評分失敗是「設定有誤」或「請求被拒」時附上原因（金鑰、模型名、端點，還是這段錄音的問題） | `bot/handlers/voice.py` |
+| Whisper 回 401／403 時不再叫人去裝模型（只有 404 才是模型沒裝），改說檢查 `STT_SERVER_URL` 與金鑰 | `stt/whisper_client.py` |
+| 中轉站評分器：FFmpeg 啟動不了是 `LLM_CONFIG`（伺服器的設定問題），不是「這段音訊轉不了」 | `audio_evaluator/proxy_client.py` |
+
+**前端**
+
+| 改了什麼 | 位置 |
+|---|---|
+| 後端送來這個版本的網頁不認得的失敗類型時，當成沒有類型（退回看狀態碼）。原本不認得的類型會被當成「確定沒有寫入」 | `lib/apiError.ts` 的 `isFailureKind()` |
+| 「下一步」和「請求有沒有可能已執行」放在同一張表，加一種類型時型別會要求兩個都填 | 同上 |
+| 下一步依服務不同：設定有誤時只有 LLM 叫人去工具設定頁；Anki 說檢查 `ANKI_CONNECT_URL`，語音轉文字說檢查後端的 STT 設定 | `failureAdvice(kind, errorCode)` |
+| 生成失敗的「可以直接重試」：後端明說再試也沒用時（例如內容被模型拒絕）改成「請改了輸入再試」 | `generationRetryHint()`、`PreviewCreate.tsx` |
+| `FailureKind` 型別搬到 `types/api.ts`；草稿的 `error` 用 `ErrorResponse` 的同名欄位 | `types/api.ts` |
+
+**沒有照改的**
+
+- `FieldMismatchError`（寫入模型沒有的欄位，400）繼承 `AnkiServiceError`，但不是對外請求的失敗。它沒有類型、代碼維持 `FIELD_MISMATCH`，這次不動它的繼承關係。
+- 當機告警（`bot/alerts.py`）自己建 httpx 客戶端：它要在其他元件都壞掉時也送得出去，留到 P7 一起看。守門測試把它列在允許清單，附原因。
+
+**測試**
+
+- `backend/tests/test_outbound_coverage.py`（重寫）：守門測試改用 `ast` 掃整個 `app/`，不再靠資料夾清單與正規表示式。檢查：服務根類別都帶著類型建立；OpenAI SDK 客戶端都是 `max_retries=0`；httpx 客戶端只在共用工廠建立；app 裡每個 AnkiConnect 動作（含服務層 `multi` 的子動作）都在重送表；儀表板的 `multi` 可以重送；前端的 `FailureKind` 與 `mayHaveRun` 和後端一致。
+- `backend/tests/test_outbound_invariants.py`（新）：每個類別 × 每種類型能不能建立；宣告寫錯在定義時報錯；`Failure`、`RetryPolicy`、`Target` 的規則；各服務的政策數值（改數字要回頭改 §9）；300 秒總時限。
+- `test_anki_client_network.py`：Cloudflare 狀態碼、閘道訊息、看不懂的 200、沒列的動作、建卡經服務層仍是「結果不確定」。
+- `test_llm_client_network.py`：連線錯誤依原因分類、`RESOURCE_EXHAUSTED`、總時限涵蓋內容層重試（真的走客戶端）。
+- `test_audio_eval_network.py`：Whisper 401／403 的訊息、FFmpeg 啟動不了。
+- `test_claude_code_client.py`、`test_antigravity_client.py`：既有的失敗測試多驗錯誤代碼（原本只驗訊息）。
+- `test_bot_replies.py`、`test_script_backend_errors.py`、`frontend/src/lib/apiError.test.ts`：上面各項的行為。
+
+後端 3552 個測試通過，前端 635 個通過。

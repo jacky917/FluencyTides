@@ -44,6 +44,8 @@ Design decisions:
 
 from pydantic import BaseModel, Field
 
+from app.core.exceptions import FailureKind, FluencyTidesError
+
 
 # ============================================================================
 # 卡片生成的輸入 Schema
@@ -135,17 +137,33 @@ class ErrorResponse(BaseModel):
         ...,
         description="使用者可讀的錯誤訊息",
     )
-    kind: str | None = Field(
+    kind: FailureKind | None = Field(
         default=None,
-        description=(
-            "對外服務失敗的類型：unreachable、timeout、outcome_unknown、rate_limited、quota、config、rejected、"
-            "upstream；不是對外服務的失敗時為 null"
-        ),
+        description="後端呼叫的服務（Anki、LLM、語音轉文字…）失敗時的失敗類型；不是這類失敗時為 null",
     )
     retryable: bool | None = Field(
         default=None,
-        description="同樣的請求稍後再送有沒有機會成功；不知道時為 null",
+        description=(
+            "後端呼叫的那個服務，同樣的請求稍後再送有沒有機會成功；不知道時為 null。只有 false 是可以依賴的訊號"
+            "（再試也沒用）；true 不保證整個端點可以安全重送"
+        ),
     )
+
+    @classmethod
+    def from_error(cls, error: FluencyTidesError) -> "ErrorResponse":
+        """Build the response for a project error: the one place its fields are read off the error.
+
+        依專案的錯誤建立回應：從錯誤讀出各欄位的唯一地方。
+
+        Args:
+            error: the error to report
+                要回報的錯誤
+
+        Returns:
+            the response; ``kind`` and ``retryable`` are ``None`` unless a service the backend calls failed
+            回應；除非是後端呼叫的服務失敗，否則 ``kind`` 與 ``retryable`` 為 ``None``
+        """
+        return cls(error_code=error.error_code, message=error.message, kind=error.kind, retryable=error.retryable)
     details: str | None = Field(
         default=None,
         description="除錯用的額外細節",

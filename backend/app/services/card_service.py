@@ -19,6 +19,7 @@ It no longer contains any LLM, prompt, or JSON Schema business logic.
 import logging
 
 from app.core.exceptions import (
+    FailureKind,
     AnkiServiceError,
     DuplicateCardError,
     NoteNotFoundError,
@@ -108,9 +109,9 @@ class CardService:
         try:
             available_fields = await self.anki_client.get_model_field_names(model_name)
         except AnkiConnectError as e:
-            # 只是補上脈絡：失敗類型照原本的錯誤
-            # Only adds context; the failure kind is the original error's.
-            raise AnkiServiceError(f"無法取得模型 {model_name} 的欄位清單: {e}", kind=e.kind) from e
+            # 只是補上脈絡：失敗類型（與對應的類別）照原本的錯誤
+            # Only adds context; the failure kind, and the class that stands for it, are the original error's.
+            raise AnkiServiceError.rewrap(e, f"無法取得模型 {model_name} 的欄位清單: {e}") from e
 
         available_set = set(available_fields)
         provided_set = set(fields.keys())
@@ -198,8 +199,12 @@ class CardService:
                 )
             return results[0]
         except AnkiConnectError as e:
-            logger.error("建立卡片失敗: %s", e)
-            raise AnkiServiceError(f"建立卡片失敗: {e}", kind=e.kind) from e
+            logger.error("建立卡片失敗（%s）: %s", e.error_code, e)
+            # 送出後中斷時卡片可能已經建好：不能寫成「失敗」，否則使用者會照著重做、建出重複的卡
+            # After a break once the request was sent the note may exist: calling it a failure would make the
+            # user do it again and create a duplicate.
+            unknown = e.kind is FailureKind.OUTCOME_UNKNOWN
+            raise AnkiServiceError.rewrap(e, f"{'建立卡片的結果不確定' if unknown else '建立卡片失敗'}: {e}") from e
 
     async def get_note(self, note_id: int) -> dict[str, object]:
         """Read the detailed information of a single note.

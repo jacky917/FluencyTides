@@ -24,7 +24,8 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from app.bot.utils.callback_reply import answer_callback
 from app.bot.utils.formatting import escape_tg
-from app.bot.utils.texts import FLOW_ENDED_ALERT, NEWCARD_RESTART, error_detail
+from app.bot.utils.texts import FLOW_ENDED_ALERT, NEWCARD_RESTART, create_failure_text, error_detail
+from app.core.exceptions import AnkiServiceError
 from app.core.config import settings
 from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from app.schemas.anki import AnkiNote, AnkiNoteOptions
@@ -466,9 +467,11 @@ async def process_answers(
         else:
             # 狀態會在 finally 清掉：不能只說「重試」，使用者再輸入只會落到兜底
             await status_msg.edit_text(f"❌ 建立失敗：可能是重複卡片。\n{NEWCARD_RESTART}")
-    except AnkiConnectError as e:
-        logger.exception("Workflow A 卡片建立失敗: %s", e)
-        await status_msg.edit_text(f"❌ 建立失敗：{error_detail(e)}\n{NEWCARD_RESTART}")
+    except AnkiServiceError as e:
+        # AnkiServiceError 涵蓋客戶端的錯誤與服務層補過脈絡的錯誤（後者不是 AnkiConnectError）
+        # AnkiServiceError covers the client's errors and the ones the service layer gave context to.
+        logger.warning("Workflow A 卡片建立失敗（%s）: %s", e.error_code, e.message)
+        await status_msg.edit_text(create_failure_text(e))
     finally:
         await state.clear()
 

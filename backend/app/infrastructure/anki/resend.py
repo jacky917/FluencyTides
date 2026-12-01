@@ -40,6 +40,11 @@ READ_ACTIONS: frozenset[str] = frozenset({
     "getMediaDirPath",
     "retrieveMediaFile",
     "guiBrowse",
+    # 儀表板用 multi 送的統計（app/services/dashboard_service.py）
+    # Statistics the dashboard sends inside multi.
+    "getDeckStats",
+    "getNumCardsReviewedToday",
+    "getNumCardsReviewedByDay",
 })
 
 #: Actions that change something but leave the same result when done twice: they set a value, add or remove a
@@ -94,6 +99,28 @@ KNOWN_ACTIONS: frozenset[str] = READ_ACTIONS | REPEATABLE_ACTIONS | ONCE_ONLY_AC
 _SAFE_ACTIONS = READ_ACTIONS | REPEATABLE_ACTIONS
 
 
+def unknown_actions(action: str, params: Mapping[str, object]) -> list[str]:
+    """Return the actions in a request that are not in the table (they are treated as not safe to send again).
+
+    回傳一個請求裡沒列在表上的動作（它們會被當成不能重送）。
+
+    Args:
+        action: the AnkiConnect action name
+            AnkiConnect 動作名稱
+        params: the action's parameters; for ``multi``, ``actions`` holds the sub-actions
+            動作的參數；``multi`` 的 ``actions`` 是它包的子動作
+
+    Returns:
+        the unlisted action names, the sub-actions of a ``multi`` included; empty when all are listed
+        沒列在表上的動作名稱（含 ``multi`` 的子動作）；都有列時為空
+    """
+    names = [action]
+    actions = params.get("actions") if action == "multi" else None
+    if isinstance(actions, list):
+        names += [item["action"] for item in actions if isinstance(item, Mapping) and isinstance(item.get("action"), str)]
+    return [name for name in names if name not in KNOWN_ACTIONS]
+
+
 def safe_to_resend(action: str, params: Mapping[str, object]) -> bool:
     """Return whether an action may be sent again when the first try may already have been carried out.
 
@@ -113,9 +140,10 @@ def safe_to_resend(action: str, params: Mapping[str, object]) -> bool:
         檔案的 ``storeMediaFile``，或是空的、格式不對的、含不安全子動作的 ``multi`` 為 ``False``
     """
     if action == "storeMediaFile":
-        # 不蓋掉同名檔案時，Anki 會替第二次寫入另取檔名：多出一個檔案
-        # Without replacing, Anki gives the second write another name: one file too many.
-        return params.get("deleteExisting", True) is not False
+        # 不蓋掉同名檔案時，Anki 會替第二次寫入另取檔名：多出一個檔案。AnkiConnect 看的是真假值，這裡照它的看法
+        # Without replacing, Anki gives the second write another name: one file too many. AnkiConnect tests the
+        # value's truthiness, and so does this.
+        return bool(params.get("deleteExisting", True))
     if action != "multi":
         return action in _SAFE_ACTIONS
     actions = params.get("actions")

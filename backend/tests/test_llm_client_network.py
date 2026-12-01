@@ -16,6 +16,7 @@ from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.core.exceptions import FailureKind, LLMQuotaError, LLMServiceError, LLMServiceUnavailableError
+from app.infrastructure.llm import failures as llm_failures
 from app.infrastructure.llm.client import LLMClient
 from app.infrastructure.llm.openai_errors import classify_openai
 
@@ -254,3 +255,74 @@ def test_things_that_are_not_request_errors_are_left_alone():
     assert classify_openai(openai.OpenAIError("not a request error")) is None
     # httpx 的錯誤直接漏出來時（沒被 SDK 包起來）也認得
     assert classify_openai(httpx.ConnectError("refused")).kind is FailureKind.UNREACHABLE
+
+
+def test_a_cause_that_is_not_a_transport_error_is_not_an_outbound_failure():
+    """SDK 連程式錯誤也包成 APIConnectionError：原因不是 httpx 的錯誤時不分類（不重試、原樣往外拋）。"""
+    request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
+    wrapped = openai.APIConnectionError(request=request)
+    wrapped.__cause__ = TypeError("Object of type bytes is not JSON serializable")
+    assert classify_openai(wrapped) is None
+
+    # 逾時的原因是 httpx 的連線逾時：請求沒送到
+    connect_timeout = openai.APITimeoutError(request=request)
+    connect_timeout.__cause__ = httpx.ConnectTimeout("timed out")
+    failure = classify_openai(connect_timeout)
+    assert (failure.kind, failure.may_have_run) == (FailureKind.UNREACHABLE, False)
+
+    read_timeout = openai.APITimeoutError(request=request)
+    read_timeout.__cause__ = httpx.ReadTimeout("slow")
+    failure = classify_openai(read_timeout)
+    assert (failure.kind, failure.may_have_run) == (FailureKind.TIMEOUT, True)
+
+
+def test_googles_resource_exhausted_is_a_used_up_quota():
+    """Google 的 OpenAI 相容端點回的 429 不是 OpenAI 的形狀：內容裡有 RESOURCE_EXHAUSTED 就是額度用完。
+
+    和 Gemini 原生客戶端同一個判斷：兩條路對同一個 429 的結論要一樣（不重試）。
+    """
+    body = [{"error": {"code": 429, "message": "You exceeded your current quota", "status": "RESOURCE_EXHAUSTED"}}]
+    request = httpx.Request("POST", "http://llm.test/v1/chat/completions")
+    response = httpx.Response(429, request=request, headers={"retry-after": "3"}, content=json.dumps(body).encode())
+    failure = classify_openai(openai.APIStatusError("Error code: 429", response=response, body=body))
+    assert (failure.kind, failure.retry_after) == (FailureKind.QUOTA, None)
+
+
+def test_resource_exhausted_is_not_retried_through_the_client(sleeps):
+    body = [{"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}}]
+    server = Server(httpx.Response(429, json=body, headers={"retry-after": "1"}))
+    with pytest.raises(LLMQuotaError) as raised:
+        _generate(_client(server))
+    assert server.requests == 1 and _waited(sleeps) == []
+    assert raised.value.error_code == "LLM_QUOTA" and "Quota" in raised.value.message
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_a_retry_after_ms_that_is_not_finite_is_ignored(value):
+    error = _status_error(429, {"error": {"message": "m"}}, {"retry-after-ms": value, "retry-after": "2"})
+    assert classify_openai(error).retry_after == 2.0
+
+
+def test_the_deadline_covers_every_request_of_one_generation(sleeps):
+    """一次生成的 300 秒總時限涵蓋內容層的每一次重試：時限過了就不再送請求，報逾時（不是內容問題）。"""
+    clock = {"now": 1000.0}
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        # 每個請求花掉 200 秒，而且內容都不合格（要內容層重試）
+        clock["now"] += 200.0
+        return httpx.Response(200, json=_completion("not json"))
+
+    server = mock.Mock(side_effect=responder)
+    client = _client(Server())
+    client._client = AsyncOpenAI(
+        api_key="k", base_url="http://llm.test/v1", max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
+    )
+    fake_time = mock.Mock(monotonic=lambda: clock["now"])
+    with mock.patch.object(llm_failures, "time", fake_time), pytest.raises(LLMServiceError) as raised:
+        _generate(client)
+
+    # 第 1 個請求在 200 秒時回來、第 2 個在 400 秒時回來；第 3 次嘗試時總時限已過，不送
+    assert server.call_count == 2
+    assert raised.value.error_code == "LLM_TIMEOUT"
+    assert _SKIP_IDENTIFIER not in raised.value.message

@@ -32,7 +32,7 @@ function errorHint(code: unknown, status: number | undefined, kind?: FailureKind
   // 設定有誤、請求被拒、額度用完：再按一次也一樣，要換模型或改設定
   if (isLlm && (kind === 'config' || kind === 'rejected')) return `模型的設定有誤或不接受這個請求，重試也一樣：請${model}，或檢查它的設定。`
   if (isLlm && kind === 'quota') return `額度用完了：稍後再按「再想一次」，或${model}。`
-  const advice = failureAdvice(kind)
+  const advice = failureAdvice(kind, typeof code === 'string' ? code : undefined)
   if (advice) return advice
   if (status !== undefined && status >= 500 && status !== 502) return '系統發生未預期的錯誤，可以稍後再試；一直失敗的話請通知管理員。'
   return `可以按「再想一次」；一直失敗的話，${model}。`

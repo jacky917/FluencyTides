@@ -7,7 +7,21 @@
  * Mirrors the backend Pydantic models.
  */
 
-import type { FailureKind } from '../lib/apiError';
+/**
+ * 後端呼叫其他服務（Anki、LLM、語音轉文字…）失敗的類型；所有服務共用同樣的八種。
+ * 和後端的 `FailureKind`（`backend/app/core/exceptions/failure_kind.py`）一一對應，後端有測試核對兩邊。
+ * Why a backend call to another service failed; the same eight kinds for every service. Mirrors the backend's
+ * `FailureKind`, and a backend test checks the two lists against each other.
+ */
+export type FailureKind =
+  | 'unreachable'
+  | 'timeout'
+  | 'outcome_unknown'
+  | 'rate_limited'
+  | 'quota'
+  | 'config'
+  | 'rejected'
+  | 'upstream';
 
 // ============================================================================
 // Handler 與能力（GET /handlers）
@@ -306,10 +320,10 @@ export interface ServerDraft {
   /** 網頁的編輯狀態，第一次存檔前為 null。The web editing state. */
   state: Record<string, unknown> | null;
   /**
-   * 只有 failed 時有值。對外服務失敗時帶 `kind` 與 `retryable`（見 ErrorResponse）。
-   * Why the generation failed.
+   * 只有 failed 時有值；欄位和 ErrorResponse 的同名欄位相同。
+   * Why the generation failed; the same fields as ErrorResponse.
    */
-  error: { error_code: string; message: string; kind?: FailureKind | null; retryable?: boolean | null } | null;
+  error: Pick<ErrorResponse, 'error_code' | 'message' | 'kind' | 'retryable'> | null;
   /** 每次轉換加一；修改、重試、建立時帶上。Bumped on every change. */
   version: number;
   created_at: string;
@@ -541,9 +555,12 @@ export interface MediaUploadResponse {
 export interface ErrorResponse {
   error_code: string;
   message: string;
-  /** 對外服務失敗的類型；不是這類失敗時為 null。The failure kind of an outbound failure. */
+  /** 後端呼叫的服務失敗時的失敗類型；不是這類失敗時為 null。The failure kind, when a service the backend calls failed. */
   kind?: FailureKind | null;
-  /** 同樣的請求稍後再送有沒有機會成功；不知道時為 null。Whether trying again can succeed. */
+  /**
+   * 後端呼叫的那個服務，同樣的請求稍後再送有沒有機會成功；不知道時為 null。只有 false 可以依賴（再試也沒用）。
+   * Whether the same request to that service can succeed later; only `false` is a signal to rely on.
+   */
   retryable?: boolean | null;
   details?: unknown;
   /** HTTP 狀態碼（由 API client 的攔截器補上）。HTTP status, added by the API client interceptor. */

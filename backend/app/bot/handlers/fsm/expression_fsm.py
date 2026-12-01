@@ -39,7 +39,8 @@ from app.infrastructure.anki.search import deck_term, field_term, note_type_term
 from app.infrastructure.anki.client import AnkiConnectError
 from app.bot.utils.callback_reply import answer_callback
 from app.bot.utils.formatting import anki_field_to_tg_text, escape_tg
-from app.bot.utils.texts import FLOW_ENDED_ALERT, NEWCARD_RESTART, error_detail, sync_suffix
+from app.bot.utils.texts import FLOW_ENDED_ALERT, NEWCARD_RESTART, create_failure_text, error_detail, sync_suffix
+from app.core.exceptions import FailureKind, FluencyTidesError
 
 from app.services.task_handlers.registry import handler_registry
 from app.schemas.tg.expression import TGExpressionCorrectionRequest
@@ -1020,8 +1021,14 @@ async def _execute_card_creation(
             await writing_msg.delete()
         except Exception:
             pass
-        kept = "（舊卡未變動）" if overwrite else ""
-        await message.answer(f"❌ 寫入 Anki 失敗{kept}：{error_detail(e)}\n{NEWCARD_RESTART}")
+        if isinstance(e, FluencyTidesError) and e.kind is FailureKind.OUTCOME_UNKNOWN:
+            # 送出後才中斷：新卡可能已經寫入，不能說成「失敗」，否則照著重來會多一張
+            # The request broke after it was sent: the new note may exist, so this must not read as a failure.
+            kept_line = "\n舊卡未變動。" if overwrite else ""
+            await message.answer(f"{create_failure_text(e)}{kept_line}")
+        else:
+            kept = "（舊卡未變動）" if overwrite else ""
+            await message.answer(f"❌ 寫入 Anki 失敗{kept}：{error_detail(e)}\n{NEWCARD_RESTART}")
         await state.clear()
         return
 

@@ -21,7 +21,7 @@ import { FluencyTidesAPI } from '../../api/client'
 import { useCreatedNotice } from '../../hooks/useCreatedNotice'
 import { useCurrentDraft, useDraftEditor, useSetCurrentDraft, type SaveStatus } from '../../hooks/useServerDraft'
 import { readStored, removeStored, useLocalStorage, writeStored } from '../../hooks/useStoredState'
-import { describeApiError, failureTitle, isBackendError } from '../../lib/apiError'
+import { describeApiError, failureTitle, generationRetryHint, isBackendError } from '../../lib/apiError'
 import {
   deckBlockedReason,
   deckBlocksForm,
@@ -397,10 +397,7 @@ function InputScreen({
           title="生成失敗"
           error={{
             error_code: failed.error?.error_code ?? 'DRAFT_GENERATION_FAILED',
-            // 後端說了失敗類型時，下一步由 ErrorNote 依類型顯示（設定有誤就不該叫人直接重試）
-            message: failed.error?.kind
-              ? (failed.error.message ?? '原因不明')
-              : `${failed.error?.message ?? '原因不明'}（可以直接重試，或改了輸入再試）`,
+            message: `${failed.error?.message ?? '原因不明'}${generationRetryHint(failed.error)}`,
             kind: failed.error?.kind,
             retryable: failed.error?.retryable,
           }}

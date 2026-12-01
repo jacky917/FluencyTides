@@ -86,7 +86,7 @@ from app.core.exceptions import (
 )
 from app.infrastructure.llm.base import BaseLLMClient, EffortArg
 from app.infrastructure.llm.endpoints import TYPE_GEMINI_NATIVE, Endpoint
-from app.infrastructure.llm.failures import llm_target, unexpected_error
+from app.infrastructure.llm.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
 from app.infrastructure.llm.genai_errors import classify_genai
 from app.infrastructure.outbound import RetryPolicy, call
 from app.infrastructure.llm.schema_utils import resolve_json_schema, strip_markdown_fences
@@ -168,7 +168,8 @@ class GeminiNativeLLMClient(BaseLLMClient):
     TRANSIENT_MAX_RETRIES = 3
     TRANSIENT_BASE_DELAY_SECONDS = 1.0
 
-    # 一次內容層嘗試裡，所有網路層嘗試加上等待的總上限（outbound_requests_unify 計畫書 §9 D3）
+    # 一次生成的總上限：涵蓋所有請求（含內容層重試的）與等待，不是每個請求各一份
+    # （outbound_requests_unify 計畫書 §9 D3）
     REQUEST_DEADLINE_SECONDS = 300.0
 
     _TARGET: ClassVar = llm_target("Gemini API")
@@ -282,8 +283,9 @@ class GeminiNativeLLMClient(BaseLLMClient):
             safety_settings=_SAFETY_SETTINGS,
         )
 
+        started = generation_started()
         for attempt in range(1, self.MAX_RETRIES + 1):
-            response = await self._request(user_prompt, config)
+            response = await self._request(user_prompt, config, started)
             reason = self._refusal_or_finish_reason(response)
             text = response.text or ""
 
@@ -348,7 +350,7 @@ class GeminiNativeLLMClient(BaseLLMClient):
     # ------------------------------------------------------------------
 
     async def _request(
-        self, user_prompt: str, config: types.GenerateContentConfig
+        self, user_prompt: str, config: types.GenerateContentConfig, started: float
     ) -> types.GenerateContentResponse:
         """Send one request through the shared call layer; every failure leaves as an LLMServiceError.
 
@@ -375,6 +377,9 @@ class GeminiNativeLLMClient(BaseLLMClient):
             attempt_timeout=self.REQUEST_TIMEOUT_SECONDS,
             deadline=self.REQUEST_DEADLINE_SECONDS,
         )
+        # 總時限從這次生成開始起算（started），已經用掉的時間要扣掉
+        # The deadline counts from the start of this generation, so the time already spent is taken off.
+        policy = policy_for_rest_of(policy, started, "Gemini API")
         try:
             return await call(
                 lambda: self._client.aio.models.generate_content(

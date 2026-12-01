@@ -2515,7 +2515,7 @@ def _llm_failure(error: LLMServiceError | LLMGenerationError, *, task: str, sett
         return f"❌ 模型拒絕處理這段內容：{detail}\n可以換個說法{retry}，或{change}。"
     if isinstance(error, LLMGenerationError):
         return f"❌ {task}失敗：{detail}\n直接{retry}一次即可。"
-    kind = getattr(error, "kind", None)
+    kind = error.kind
     if kind is FailureKind.CONFIG:
         # 金鑰、模型名、端點有誤：再試也一樣，要改設定
         return f"❌ 「{setting}」的模型設定有誤：{detail}\n請{change}，或檢查它的設定。"

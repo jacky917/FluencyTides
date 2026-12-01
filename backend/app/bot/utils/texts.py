@@ -12,6 +12,7 @@ escaped, and internal names (Card ID, English field names, class names) are neve
 
 from app.bot.utils.formatting import escape_tg
 from app.core.config import settings
+from app.core.exceptions import FailureKind, FluencyTidesError
 
 CARD_NOT_FOUND = "❌ Anki 裡找不到這張卡片（可能已刪除或尚未同步）。"
 ANKI_UNREACHABLE = "❌ 連不上 Anki，請確認電腦版 Anki 已開啟。"
@@ -64,6 +65,41 @@ def error_detail(error: object, limit: int = ERROR_DETAIL_LIMIT) -> str:
     # 有些例外的字串是空的（例如 httpx.ReadTimeout()、TimeoutError()）：退回類別名，免得「失敗：」後面什麼都沒有。
     # 錯誤原文可能含 AnkiConnect／LLM 的內部網址——這是單人使用的 bot，保留原文對排錯比隱藏更有用
     return escape_tg(str(error) or type(error).__name__, limit)
+
+
+def create_failure_text(error: FluencyTidesError) -> str:
+    """Return what to tell the user when creating a card failed, by the error's failure kind.
+
+    回傳建卡失敗時要告訴使用者的話，依錯誤的失敗類型。
+
+    The flow has ended by the time this is shown, so every message says how to go on. When the request broke
+    after it was sent the card may exist: that message says to check Anki first and is not worded as a failure,
+    because starting over at once would create a duplicate.
+
+    顯示這則訊息時流程已經結束，所以每一種都說接下來怎麼做。送出後才中斷時卡片可能已經建立：那一種要先請使用者
+    到 Anki 確認，而且不寫成「失敗」，因為馬上重來會建出重複的卡。
+
+    Args:
+        error: the error creation raised
+            建卡拋出的錯誤
+
+    Returns:
+        the message in Telegram HTML
+        Telegram HTML 格式的訊息
+    """
+    detail = error_detail(error.message)
+    if error.kind is FailureKind.OUTCOME_UNKNOWN:
+        return (
+            "⚠️ 卡片可能已經建立：送出後連線中斷，不確定有沒有成功。\n"
+            "請先到 Anki 搜尋確認；沒有的話再用 /newcard 重新開始。\n"
+            f"細節：{detail}"
+        )
+    hint = ""
+    if error.kind is FailureKind.UNREACHABLE:
+        hint = "\n請確認電腦版 Anki 已開啟。"
+    elif error.kind is FailureKind.TIMEOUT:
+        hint = "\nAnki 沒有回應：請看電腦版 Anki 是否卡在對話框（例如同步的確認）。"
+    return f"❌ 建立失敗：{detail}{hint}\n{NEWCARD_RESTART}"
 
 
 def sync_suffix(warning: str | None) -> str:
