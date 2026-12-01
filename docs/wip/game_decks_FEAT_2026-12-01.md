@@ -88,13 +88,14 @@ Anki 的「自他動詞」與「核心動詞」底下多開一層遊戲，母卡
 ## 4. 進度
 
 - [x] 計畫書
-- [ ] S1 `game_decks.py`、設定欄位、`ProjectProfile`
-- [ ] S2 產卡腳本（兩支 `generate_child_cards.py`、`mark_skipped_es_data.py`）
-- [ ] S3 母卡建立腳本、`core_verbs.json` 轉格式
-- [ ] S4 刪除工具、同形詞表
-- [ ] S5 遷移腳本與乾跑
-- [ ] S6 測試補齊、pytest 與 ruff 通過
-- [ ] S7 單張實測（搬一張有複習紀錄的 Cloze 卡再搬回）與劇情流程圖跳轉檢查
+- [x] S1 `game_decks.py`、設定欄位、`ProjectProfile`
+- [x] S2 產卡腳本（兩支 `generate_child_cards.py`、`mark_skipped_es_data.py`）
+- [x] S3 母卡建立腳本、`core_verbs.json` 轉格式
+- [x] S4 刪除工具、同形詞表
+- [x] S5 遷移腳本與乾跑
+- [x] S6 測試補齊、pytest（3011 passed）與 ruff 通過
+- [x] S7 單張實測（搬一張有複習紀錄的 Cloze 卡再搬回）與劇情流程圖跳轉檢查，結果見 §7
+- [ ] 正式搬全部的卡（使用者確認後才做）、之後建千戀＊萬花的母卡
 
 ## 5. 驗證計畫
 
@@ -109,3 +110,36 @@ Anki 的「自他動詞」與「核心動詞」底下多開一層遊戲，母卡
 
 - 單張實測：搬回原牌組。
 - 全部遷移（之後才做）：`migrate_to_game_decks.py --rollback <回滾檔> --execute`；資料庫沒有被動過，不需要回滾。
+
+## 7. 單張實測結果（2026-12-01）
+
+測試的卡：自他動詞 Cloze，card ID = note ID = `1782225504030`（`溜まる`，第 108 句，魔女的夜宴）；已複習 8 次、間隔 8 天、ease 2050，沒有暫停。
+
+用遷移腳本只搬這一張（`--only-note-ids`），搬到 `日本語::自他動詞::サノバウィッチ::Cloze`，比對之後再用計畫檔搬回 `日本語::自他動詞::Cloze`。
+
+| 項目 | 搬之前 | 在新牌組 | 搬回之後 |
+|---|---|---|---|
+| 牌組 | `日本語::自他動詞::Cloze` | `日本語::自他動詞::サノバウィッチ::Cloze` | `日本語::自他動詞::Cloze` |
+| card ID／note ID | 1782225504030／1782225504030 | 相同 | 相同 |
+| 複習次數 reps／interval／ease／due／lapses | 8／8／2050／140／ 讀取值 | 相同 | 相同 |
+| queue／type／暫停 | 讀取值 | 相同 | 相同 |
+| 標籤與全部欄位（含 `Master_Note_ID`、`Context_Note_ID`） | 讀取值 | 相同 | 相同 |
+| 母卡與 Context 卡（牌組、排程、標籤、欄位） | 讀取值 | 相同 | 相同 |
+| `card_gen_log`（1 筆）與 `rel_links`（25 筆，涉及這三個 note） | 讀取值 | 相同 | 相同 |
+| 母卡 JSON 裡指向這張卡的項目 | 1 筆 | 相同 | 相同 |
+
+唯一會變的是卡片的修改時間 `mod`（搬一次就更新一次），這是 AnkiWeb 同步會把它當成已修改的依據，預期如此。「推論：note ID、card ID、排程不變」因此成為**已驗證的事實**（至少對這張卡與 `changeDeck` 是如此）。
+
+劇情流程圖（本機後端＋前端，連真的 Anki，卡片在新牌組時）：
+
+- 流程圖 → 卡片：在 `sw:001` 第 108 句點「自他動詞：溜まる」，導到 `/cards?q=nid:…&card=1782225504030`，卡片頁顯示該卡，牌組欄位是 `日本語::自他動詞::サノバウィッチ::Cloze`。
+- 卡片 → 流程圖：卡片頁按「流程圖」，導回 `/story/SabbatOfTheWitch?tab=common&node=sw:001&line=108`。
+- `GET /story/games/SabbatOfTheWitch/locate?note_id=1782225504030` 搬之前與搬之後的回應完全一樣（`line_id` 108、`node_key` `sw:001`）。
+
+搬完留下空的 `日本語::自他動詞::サノバウィッチ` 與 `日本語::自他動詞::サノバウィッチ::Cloze` 兩個牌組（各 0 張卡），由使用者決定要不要刪。
+
+## 8. 部署與切換順序
+
+- 後端 `app/` 沒有改建卡邏輯，**不需要先部署**；產卡腳本打正式機後端時，`deck_name` 由本機腳本帶入（`<根牌組>::<遊戲>`），正式機的 `.env` 不用動。
+- 本機腳本一換成這個分支，產卡腳本就會去找 `<根牌組>::<遊戲>::Master`，所以**必須先跑遷移腳本把牌組搬好**，順序是：同步手機 → 遷移腳本（乾跑 → 確認 → `--execute`）→ 同步 → 才跑產卡腳本。
+- 千戀＊萬花的母卡要另外建：核心動詞用 `create_master_card.py --game SenrenBanka`（讀 `core_verbs.json`，`note_ids` 會多一個 `SenrenBanka`）；自他動詞的 `create_master_card.py` 一次建一對。
