@@ -27,16 +27,20 @@ import json
 import logging
 
 from google import genai
-from google.genai import types, errors
+from google.genai import types
 
-from app.core.exceptions import LLMServiceError
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.audio_evaluator.base import BaseAudioEvaluator
+from app.infrastructure.audio_evaluator.requests import send_evaluation, unusable_result
+from app.infrastructure.llm.genai_errors import classify_genai
 from app.schemas.llm.speaking import AudioEvaluationResult
 
 logger = logging.getLogger(__name__)
 
 
 from app.core.dependencies import get_template_engine
+
+_LABEL = "Gemini Native Audio Evaluator"
 
 
 class GeminiNativeAudioEvaluator(BaseAudioEvaluator):
@@ -75,12 +79,16 @@ class GeminiNativeAudioEvaluator(BaseAudioEvaluator):
                 若金鑰或模型未設定
         """
         if not api_key:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"{api_key_setting} 未設定，"
                 "無法初始化 Gemini Native Audio Evaluator。"
             )
         if not model:
-            raise LLMServiceError("聽音檔的模型未設定（AUDIO_MODEL_NAME），無法初始化 Gemini Native Audio Evaluator。")
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
+                "聽音檔的模型未設定（AUDIO_MODEL_NAME），無法初始化 Gemini Native Audio Evaluator。",
+            )
 
         self._client = genai.Client(api_key=api_key)
         self._model_name = model
@@ -165,55 +173,26 @@ class GeminiNativeAudioEvaluator(BaseAudioEvaluator):
             ),
         ]
 
-        max_retries = 3
-        base_delay = 1.0  # 初始等待 1 秒
-
-        for attempt in range(1, max_retries + 1):
-            try:
-                import asyncio
-                # google-genai 的 generate_content 是同步的，
-                # 但 aio 子模組提供非同步版本。加入 asyncio.wait_for 以防底層 httpx 卡死
-                response = await asyncio.wait_for(
-                    self._client.aio.models.generate_content(
-                        model=model_name,
-                        contents=contents,
-                        config=types.GenerateContentConfig(
-                            temperature=0.3,
-                            response_mime_type="application/json",
-                            response_schema=AudioEvaluationResult,
-                        ),
-                    ),
-                    timeout=90.0  # 90 秒絕對超時
-                )
-                break  # 成功則跳出迴圈
-            except asyncio.TimeoutError as e:
-                logger.error("Gemini API 回應超時 (Timeout)。")
-                if attempt < max_retries:
-                    delay = base_delay * (2 ** (attempt - 1))
-                    await asyncio.sleep(delay)
-                    continue
-                raise LLMServiceError("Gemini Native Audio Evaluator API 超時失敗") from e
-            except errors.APIError as e:
-                # 檢查是否為 503 或 429 暫時性錯誤
-                is_transient = "503" in str(e) or "429" in str(e) or "UNAVAILABLE" in str(e) or "high demand" in str(e)
-                
-                if is_transient and attempt < max_retries:
-                    delay = base_delay * (2 ** (attempt - 1))  # 1s, 2s...
-                    logger.warning(f"Gemini API 暫時性錯誤 ({e})，{delay} 秒後進行第 {attempt + 1} 次重試...")
-                    import asyncio
-                    await asyncio.sleep(delay)
-                    continue
-                
-                logger.error("Gemini Native Audio Evaluator API 呼叫失敗: %s", e)
-                raise LLMServiceError(
-                    f"Gemini Native Audio Evaluator API 失敗: {e}"
-                ) from e
+        # 重試、逾時與錯誤分類都在共用呼叫層（429 不重試、直接是額度錯誤；5xx、連線中斷、逾時會重試）
+        # Retries, the timeout and error classification live in the shared call layer.
+        response = await send_evaluation(
+            lambda: self._client.aio.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    temperature=0.3,
+                    response_mime_type="application/json",
+                    response_schema=AudioEvaluationResult,
+                ),
+            ),
+            label=_LABEL,
+            model=model_name,
+            classify=classify_genai,
+        )
 
         content = response.text
         if not content:
-            raise LLMServiceError(
-                "Gemini Native Audio Evaluator 回傳空內容。"
-            )
+            raise unusable_result(_LABEL, "回傳空內容。")
 
         # 清理可能的 Markdown 格式
         cleaned = content.strip()
@@ -236,6 +215,4 @@ class GeminiNativeAudioEvaluator(BaseAudioEvaluator):
             logger.error(
                 "Gemini Native Audio Evaluator 回傳格式錯誤: %s", content
             )
-            raise LLMServiceError(
-                f"語音評分結果格式錯誤: {e}"
-            ) from e
+            raise unusable_result(_LABEL, f"的評分結果格式錯誤: {e}") from e

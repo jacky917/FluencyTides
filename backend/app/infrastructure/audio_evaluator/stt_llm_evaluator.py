@@ -43,6 +43,7 @@ from pydantic import ValidationError
 from app.core.dependencies import get_template_engine
 from app.core.exceptions import LLMServiceError
 from app.infrastructure.audio_evaluator.base import BaseAudioEvaluator
+from app.infrastructure.audio_evaluator.requests import unusable_result
 from app.infrastructure.llm.base import BaseLLMClient
 from app.infrastructure.stt.whisper_client import WhisperClient
 from app.schemas.llm.speaking import AudioEvaluationResult
@@ -179,7 +180,7 @@ class STTLLMEvaluator(BaseAudioEvaluator):
             result = AudioEvaluationResult(**generated.parsed_data)
         except (TypeError, ValidationError) as e:
             logger.error("STT LLM Evaluator 回傳格式錯誤: %s", generated.raw_content[:500])
-            raise LLMServiceError(f"語音評分結果格式錯誤: {e}") from e
+            raise unusable_result("STT LLM Evaluator", f"的評分結果格式錯誤: {e}") from e
 
         # transcript 一律以 STT 結果為準（LLM 只是複讀輸入）
         # The transcript is always the STT output (the LLM just echoes).

@@ -632,3 +632,32 @@ CLI 與建構時的錯誤對到的類型：
 - `test_llm_client_network.py`（新）：OpenAI 相容客戶端的網路層以前完全沒有測試。用真的 `AsyncOpenAI` 加 `httpx.MockTransport`，涵蓋 §5 表裡 LLM 的每一列：不會好的錯誤只送一次、5xx 與傳輸錯誤送三次、額度用完不重試、限速只在對方指定短等待時重試一次、兩層重試不相乘。
 - `test_genai_errors.py`（新）：每種 API 錯誤與兩種傳輸層錯誤的分類。
 - `test_gemini_native_client.py`：既有 64 個測試只改了斷言（新的類別與代碼），行為的期待不變。
+
+### P3 錄音評分器與 Whisper
+
+| 改了什麼 | 位置 |
+|---|---|
+| 三個聽音檔的評分器共用的發請求方式：`send_evaluation()`（2 次嘗試、單次 90 秒、總共 120 秒）、`unusable_result()` | `backend/app/infrastructure/audio_evaluator/requests.py`（新） |
+| Gemini 評分器：刪掉自己的迴圈與 `"503" in str(e)` 這類字串判斷，改用 `classify_genai` | `backend/app/infrastructure/audio_evaluator/gemini_client.py` |
+| OpenAI、中轉站評分器：`AsyncOpenAI(max_retries=0)`，改用 `classify_openai` | `openai_client.py`、`proxy_client.py` |
+| Whisper：`AsyncOpenAI(max_retries=0)`，改走 `call()`（2 次嘗試、單次 60 秒、總共 90 秒），錯誤是帶類型的 `STTServiceError` | `backend/app/infrastructure/stt/whisper_client.py` |
+| 建構時缺金鑰、缺模型、缺伺服器網址 → `config` | 四個客戶端 |
+
+行為的改變：
+
+| 情況 | 原本 | 現在 |
+|---|---|---|
+| Gemini 評分器遇到 429 | 當成暫時性錯誤重試 3 次，最後是沒有類型的 `LLMServiceError` | 不重試，`LLMQuotaError`（`LLM_QUOTA`） |
+| Gemini 評分器遇到連線類例外（不是 `APIError`） | 沒有攔，原樣漏出去 | 重試一次，仍失敗是帶類型的 `LLMServiceError` |
+| Gemini 評分器判斷要不要重試 | 看例外文字裡有沒有 `503`、`429`、`UNAVAILABLE`、`high demand` | 看狀態碼與例外類別 |
+| OpenAI、中轉站評分器、Whisper 的重試 | SDK 默默重試 2 次，log 沒有紀錄 | 共用呼叫層重試 1 次，每次失敗一行 log |
+| 評分器的嘗試次數 | Gemini 3 次、其他靠 SDK | 都是 2 次 |
+| 模型回了不能當分數的內容（空的、不是 JSON、缺欄位） | 沒有類型的 `LLMServiceError` | `LLM_UPSTREAM`（可以再試） |
+| Whisper 的模型沒裝（服務回 404） | `STT_SERVICE_ERROR`，訊息一律附安裝方式 | `STT_CONFIG`，只有這種情況附安裝方式；連不上與逾時改附「請確認 Speaches 服務狀態」 |
+| 中轉站評分器的音檔轉檔失敗 | 沒有類型 | `LLM_REJECTED`（重送同一段音檔也一樣） |
+
+守門測試的清單加了 `infrastructure/audio_evaluator` 與 `infrastructure/stt`。
+
+測試：`backend/tests/test_audio_eval_network.py`（新）。OpenAI 與中轉站評分器用同一組測試跑兩遍；Gemini 評分器另外測 429、看狀態碼不看字、連線類例外有被包起來；Whisper 測每種失敗的代碼、嘗試次數與提示。
+
+TG 錄音評分回什麼訊息（`bot/handlers/voice.py`）還是用字串判斷，留到 P5 和其他呼叫端一起改。

@@ -31,20 +31,23 @@ Design decisions:
   超時；模型缺失由伺服器回錯、包成 STTServiceError 提示手動安裝。
 """
 
-import asyncio
 import logging
 
-import httpx
-import openai
 from openai import AsyncOpenAI
 
-from app.core.exceptions import STTServiceError
+from app.core.exceptions import FailureKind, STTServiceError
+from app.infrastructure.llm.openai_errors import classify_openai
+from app.infrastructure.outbound import Failure, RetryPolicy, Target, call, default_message
 
 logger = logging.getLogger(__name__)
 
 # STT 呼叫的絕對超時秒數（區網服務較快，取 60s；各 LLM evaluator 慣例為 90s）
 # Absolute timeout for STT calls (LAN service is fast; evaluators use 90s).
 _STT_TIMEOUT_SECONDS = 60.0
+
+# 一次轉錄請求：共 2 次嘗試、單次 60 秒、總共 90 秒（outbound_requests_unify 計畫書 §4.9）
+# One transcription request: 2 attempts, 60 seconds each, 90 seconds in all.
+_STT_POLICY = RetryPolicy(attempts=2, base_delay=0.5, attempt_timeout=_STT_TIMEOUT_SECONDS, deadline=90.0)
 
 
 class WhisperClient:
@@ -80,12 +83,17 @@ class WhisperClient:
                 若服務網址或模型未設定
         """
         if not server_url:
-            raise STTServiceError(
+            raise STTServiceError.of(
+                FailureKind.CONFIG,
                 "STT_SERVER_URL 未設定，無法初始化 WhisperClient。"
             )
         if not model:
-            raise STTServiceError("Whisper 模型未設定（STT_MODEL_NAME），無法初始化 WhisperClient。")
-        self._client = AsyncOpenAI(api_key=api_key or "no-key", base_url=server_url)
+            raise STTServiceError.of(
+                FailureKind.CONFIG, "Whisper 模型未設定（STT_MODEL_NAME），無法初始化 WhisperClient。"
+            )
+        # SDK 自己的重試關掉：只有共用呼叫層可以重試
+        # The SDK does not retry by itself here: only the shared call layer retries.
+        self._client = AsyncOpenAI(api_key=api_key or "no-key", base_url=server_url, max_retries=0)
         self._server_url = server_url
         self._model_name = model
         logger.info("WhisperClient 初始化完成: %s（%s）", server_url, model)
@@ -97,6 +105,33 @@ class WhisperClient:
         Whisper 模型名。
         """
         return self._model_name
+
+    def _describe_failure(self, failure: Failure, attempts_made: int) -> str:
+        """Word a failed transcription request, adding what to check for the kinds a person can fix.
+
+        把失敗的轉錄請求寫成訊息；使用者能處理的類型附上該檢查什麼。
+
+        Args:
+            failure: the final failure
+                最後一次失敗
+            attempts_made: how many attempts were made
+                一共試了幾次
+
+        Returns:
+            the error message
+            錯誤訊息
+        """
+        message = default_message("STT 服務", failure, attempts_made)
+        if failure.kind in (FailureKind.UNREACHABLE, FailureKind.TIMEOUT):
+            return f"{message}。請確認 Speaches 服務狀態（{self._server_url}）。"
+        if failure.kind is FailureKind.CONFIG:
+            # 模型沒裝時服務回 404；不做自動下載（見模組說明），所以告訴使用者怎麼手動安裝
+            # A missing model is a 404; there is no automatic download, so say how to install it by hand.
+            return (
+                f"{message}。請確認模型 '{self._model_name}' 已安裝"
+                f"（POST {self._server_url}/models/{self._model_name}）。"
+            )
+        return message
 
     @staticmethod
     def to_whisper_language(target_language: str | None) -> str | None:
@@ -168,24 +203,13 @@ class WhisperClient:
         if language:
             kwargs["language"] = language
 
-        try:
-            transcript = await asyncio.wait_for(
-                self._client.audio.transcriptions.create(**kwargs),  # type: ignore[arg-type]
-                timeout=_STT_TIMEOUT_SECONDS,
-            )
-        except asyncio.TimeoutError as e:
-            logger.error("STT 轉錄超時 (>%ss)", _STT_TIMEOUT_SECONDS)
-            raise STTServiceError(
-                f"STT 服務逾時（>{_STT_TIMEOUT_SECONDS:.0f} 秒），"
-                "請確認 Speaches 服務狀態。"
-            ) from e
-        except (openai.OpenAIError, httpx.RequestError) as e:
-            logger.error("STT 轉錄失敗: %s", e)
-            raise STTServiceError(
-                f"STT 服務呼叫失敗: {e}。"
-                f"請確認服務已啟動且模型 '{model_name}' 已安裝"
-                f"（POST {self._server_url}/models/{model_name}）。"
-            ) from e
+        transcript = await call(
+            lambda: self._client.audio.transcriptions.create(**kwargs),  # type: ignore[arg-type]
+            target=Target(error=STTServiceError, label="STT 服務", describe=self._describe_failure),
+            action=f"audio.transcriptions model={model_name}",
+            classify=classify_openai,
+            policy=_STT_POLICY,
+        )
 
         text = getattr(transcript, "text", "") or ""
         logger.info(

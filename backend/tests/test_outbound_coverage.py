@@ -15,6 +15,8 @@ APP = Path(__file__).resolve().parents[1] / "app"
 #: 已經接上共用呼叫層的資料夾，與它們拋的服務錯誤類別
 CLASSIFIED: list[tuple[str, str]] = [
     ("infrastructure/llm", "LLMServiceError"),
+    ("infrastructure/audio_evaluator", "LLMServiceError"),
+    ("infrastructure/stt", "STTServiceError"),
 ]
 
 #: 可以直接建立服務錯誤（不經 ``.of()``）的地方：(檔案, 原因)

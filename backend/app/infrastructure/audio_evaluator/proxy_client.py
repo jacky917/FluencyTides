@@ -28,13 +28,15 @@ import json
 import logging
 
 from openai import AsyncOpenAI
-import openai
-import httpx
 
-from app.core.exceptions import LLMServiceError
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.audio_evaluator.base import BaseAudioEvaluator
+from app.infrastructure.audio_evaluator.requests import send_evaluation, unusable_result
+from app.infrastructure.llm.openai_errors import classify_openai
 from app.schemas.llm.speaking import AudioEvaluationResult
 from app.core.dependencies import get_template_engine
+
+_LABEL = "Proxy Audio Evaluator"
 
 logger = logging.getLogger(__name__)
 
@@ -77,17 +79,23 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
                 若金鑰或模型未設定
         """
         if not api_key:
-            raise LLMServiceError(
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
                 f"{api_key_setting} 未設定，無法初始化 Proxy Audio Evaluator。"
             )
         if not model:
-            raise LLMServiceError("聽音檔的模型未設定（AUDIO_MODEL_NAME），無法初始化 Proxy Audio Evaluator。")
+            raise LLMServiceError.of(
+                FailureKind.CONFIG,
+                "聽音檔的模型未設定（AUDIO_MODEL_NAME），無法初始化 Proxy Audio Evaluator。",
+            )
         if not base_url:
             logger.warning(
                 "使用 ProxyAudioEvaluator 但未設定中轉站網址，將使用預設端點。"
             )
 
-        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        # SDK 自己的重試關掉：只有共用呼叫層可以重試
+        # The SDK does not retry by itself here: only the shared call layer retries.
+        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
         self._model_name = model
         logger.info(
             "Proxy Audio Evaluator 初始化完成 (支援第三方中轉)",
@@ -151,7 +159,9 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
                 mime_type = "audio/wav"
         except FfmpegError as e:
             logger.error("Proxy Audio Evaluator 轉檔失敗: %s", e)
-            raise LLMServiceError(f"音訊格式轉換失敗，無法發送給中轉站。") from e
+            # 這段音檔轉不成中轉站收的格式：不是對外請求失敗，重送同一段音檔也一樣
+            # This audio cannot be converted to what the relay accepts; sending it again changes nothing.
+            raise LLMServiceError.of(FailureKind.REJECTED, "音訊格式轉換失敗，無法發送給中轉站。") from e
 
         audio_b64 = base64.b64encode(audio_data).decode("utf-8")
         
@@ -189,33 +199,25 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
             },
         ]
 
-        try:
-            import asyncio
-            response = await asyncio.wait_for(
-                self._client.chat.completions.create(
-                    model=self._model_name,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_content},
-                    ],
-                    response_format={"type": "json_object"},
-                    temperature=0.3,
-                ),
-                timeout=90.0
-            )
-        except asyncio.TimeoutError as e:
-            logger.error("Proxy Audio Evaluator API 呼叫超時 (Timeout)")
-            raise LLMServiceError("Proxy Audio Evaluator API 超時失敗") from e
-        except (openai.OpenAIError, httpx.RequestError) as e:
-            logger.error("Proxy Audio Evaluator API 呼叫失敗: %s", e)
-            raise LLMServiceError(
-                f"Proxy Audio Evaluator API 失敗: {e}"
-            ) from e
+        response = await send_evaluation(
+            lambda: self._client.chat.completions.create(
+                model=self._model_name,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                response_format={"type": "json_object"},
+                temperature=0.3,
+            ),
+            label=_LABEL,
+            model=self._model_name,
+            classify=classify_openai,
+        )
 
         message = response.choices[0].message if response.choices else None
         content = message.content if message else None
         if not content:
-            raise LLMServiceError("Proxy Audio Evaluator 回傳空內容。")
+            raise unusable_result(_LABEL, "回傳空內容。")
 
         # 清理可能的 Markdown 格式
         cleaned = content.strip()
@@ -243,6 +245,4 @@ class ProxyAudioEvaluator(BaseAudioEvaluator):
             return result
         except (json.JSONDecodeError, ValueError) as e:
             logger.error("Proxy Audio Evaluator 回傳格式錯誤: %s", content)
-            raise LLMServiceError(
-                f"語音評分結果格式錯誤: {e}"
-            ) from e
+            raise unusable_result(_LABEL, f"的評分結果格式錯誤: {e}") from e
