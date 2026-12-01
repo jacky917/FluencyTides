@@ -738,3 +738,41 @@ TG 錄音評分回什麼訊息（`bot/handlers/voice.py`）還是用字串判斷
 - `backend/tests/test_person_profile_topics.py`：LLM 失敗的訊息依類型。
 - `backend/tests/test_drafts.py`：草稿記下 `kind`、`retryable`。
 - `frontend/src/lib/apiError.test.ts`：`kind`、`retryable` 的整理；`retryable: false` 不重試；哪些類型算「確定沒寫入」；每種類型都有下一步。
+
+### P6 生成腳本
+
+| 改了什麼 | 位置 |
+|---|---|
+| 腳本怎麼讀後端的失敗回應、決定下一步：`read_failure()`、`grade()`、`worth_resending()` | `backend/scripts/common/backend_errors.py`（新） |
+| 後端呼叫器的重送條件改用 `worth_resending()`；連線逾時 10 秒（等回應仍然不設上限） | `backend/scripts/fastapi_client/JP_VerbPair/pipeline_components/backend_api_client.py` |
+| 兩支生成腳本的分級改用 `grade()` | `JP_VerbPair/generate_child_cards.py`、`JP_CoreVerb/generate_child_cards.py` |
+
+`grade()` 的規則（由上往下，先符合的算）：
+
+| 判定 | 條件 | 腳本做什麼 |
+|---|---|---|
+| `pause` | `kind` 是 `quota` 或 `rate_limited` | 暫停 60 秒，做下一句（不變） |
+| `skip` | `error_code` 是 `LLM_REFUSAL` 或 `LLM_RETRY_EXHAUSTED`，或訊息裡有跳句識別字串、`PROHIBITED_CONTENT` | 記失敗，做下一句（不變） |
+| `stop` | `kind` 是 `config` | **中止腳本**（新） |
+| `pause` | 回應沒有錯誤代碼，而且訊息裡有 `429` 或 `Quota` | 同上面的 `pause` |
+| `server_error` | 狀態碼 ≥ 500 | 記失敗、等 3 秒，做下一句（不變） |
+| `unexpected` | 其他 | 中止腳本（不變） |
+
+行為的改變：
+
+| 情況 | 原本 | 現在 |
+|---|---|---|
+| 後端回 502，而且說再試也沒用（額度用完、設定有誤、拒答、建卡結果不確定） | tenacity 重送 3 次（等 4～15 秒），之後才輪到腳本的分級 | 不重送，直接分級 |
+| 後端回 502／503／504，沒說再試沒用（暫時性的失敗、代理自己的錯誤頁） | 重送 3 次 | 不變 |
+| 連不上後端 | 沒有連線逾時，會一直卡著；`ConnectError` 不重送 | 連線逾時 10 秒；重送 3 次（請求沒送到，重送安全） |
+| 設定有誤（金鑰錯、模型名錯、Cloudflare Access 憑證沒過） | 當成一般的 5xx：每一句都記成失敗、跳過 | 中止腳本，請使用者修正設定 |
+| 有錯誤代碼、又不是額度的錯誤，訊息裡碰巧有 `429` | 暫停 60 秒 | 照它的類型處理 |
+
+和設計書寫的不同或補充的地方：
+
+- **問題 E 的修法**：原本「逾時會重送」那一條因為 `timeout=None` 永遠不會觸發。沒有改成「等回應也設上限」：這個請求會建卡，後端可能還在處理，逾時後重送會多生成一次。改成只設連線逾時，並只在「連不上」時重送。
+- **暫時性的失敗腳本還是會重送**：後端的重試是秒級的；腳本這一層等 4～15 秒，是更長的時間尺度，留著。最壞情況從 27 次請求降到 9 次（腳本 3 次 × 後端 3 次），而且只發生在真的可能恢復的失敗。
+- **字串比對留作後備**：回應沒有錯誤代碼時（代理的錯誤頁、舊版後端）才看額度類的字；內容類的字每個回應都看，因為中轉站可能把安全封鎖寫在別種錯誤的訊息裡。
+- **`feat/game-decks` 分支也改了這兩支生成腳本**（加 `--game` 等）：兩邊改的區段不同，但合併時要留意。
+
+測試：`backend/tests/test_script_backend_errors.py`（新）。用後端真的會拋的例外組出回應，確認每一種的判定與要不要重送；另外測沒有錯誤欄位的回應、欄位型別不對的回應、傳輸層的例外。

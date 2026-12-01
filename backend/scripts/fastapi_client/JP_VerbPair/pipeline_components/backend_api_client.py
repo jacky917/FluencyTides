@@ -1,26 +1,42 @@
 """後端管線 API 呼叫器。
 
 Backend pipeline API caller: sends HTTP requests to the FastAPI card
-generation endpoint with tenacity-based backoff retry for timeouts and
-gateway errors.
+generation endpoint, resending with tenacity-based backoff when the backend
+could not be reached or answered with a gateway error that may pass.
 
-專責發送 HTTP 請求至 FastAPI 的卡片生成端點，
-並使用 tenacity 實作針對 Timeout 與 HTTP 伺服器錯誤的退避重試保護。
+專責發送 HTTP 請求至 FastAPI 的卡片生成端點；連不上後端、或後端回了可能會過去的閘道類錯誤時，
+用 tenacity 退避後重送。
+
+The backend already retries its own calls to the LLM and to Anki. This outer layer is for a longer time scale
+(seconds to tens of seconds) and resends only what can still succeed: see ``_should_retry_error``.
+
+後端對 LLM、Anki 的呼叫自己已經會重試。這一層是更長的時間尺度（幾秒到幾十秒），而且只重送還有機會成功的請求：
+見 ``_should_retry_error``。
 """
 
 import logging
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 
+from scripts.common.backend_errors import worth_resending
+
+#: How long to wait for the connection to the backend to open, in seconds. There is no limit on waiting for the
+#: reply: a generation can take minutes.
+#: 等後端連線建立的秒數。等回應沒有上限：一次生成可能要幾分鐘。
+_CONNECT_TIMEOUT = 10.0
+
 logger = logging.getLogger(__name__)
 
 def _should_retry_error(exception: Exception) -> bool:
     """自訂判斷是否該重試的邏輯。
 
-    Custom retry predicate: always retry timeouts; retry HTTP 502/503/504.
+    Custom retry predicate. Resend when the request never reached the backend, or when the backend answered
+    502/503/504 without saying that trying again cannot help.
 
-    - TimeoutException 絕對要重試
-    - HTTPStatusError 如果是 502, 503, 504 則重試
+    - 連不上後端（連線被拒、連線逾時）：請求沒送到，重送安全
+    - HTTP 502／503／504：重送，除非後端明說再試也沒用（``retryable: false``：額度用完、設定有誤、內容被拒、
+      寫入的結果不確定）
+    - 其他逾時不重送：這個請求會建卡，後端可能還在處理，重送會多生成一次
 
     Args:
         exception: 待判斷的例外。The exception to evaluate.
@@ -28,11 +44,10 @@ def _should_retry_error(exception: Exception) -> bool:
     Returns:
         bool: 是否應重試。Whether the call should be retried.
     """
-    if isinstance(exception, httpx.TimeoutException):
+    if isinstance(exception, (httpx.ConnectError, httpx.ConnectTimeout)):
         return True
     if isinstance(exception, httpx.HTTPStatusError):
-        if exception.response.status_code in (502, 503, 504):
-            return True
+        return worth_resending(exception.response)
     return False
 
 class BackendAPIClient:
@@ -76,8 +91,9 @@ class BackendAPIClient:
         """
         logger.info(f"🚀 準備發送 Payload 至 FastAPI 後端管線 ({self.api_url})...")
         
-        # 使用 timeout=None 因為 LLM 生成可能需要數分鐘
-        async with httpx.AsyncClient(headers=self.headers, timeout=None) as client:
+        # 等回應不設上限（LLM 生成可能需要數分鐘）；連線逾時要設，後端沒開才不會一直卡著
+        timeout = httpx.Timeout(None, connect=_CONNECT_TIMEOUT)
+        async with httpx.AsyncClient(headers=self.headers, timeout=timeout) as client:
             response = await client.post(self.api_url, json=payload)
             
             # 如果發生 4xx 或 5xx 錯誤，這會拋出 httpx.HTTPStatusError

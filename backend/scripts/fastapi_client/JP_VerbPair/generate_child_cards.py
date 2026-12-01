@@ -65,6 +65,7 @@ from scripts.common.database.canonicalize_verb_lemma import load_keyword_map
 from scripts.common.jp_moan_filter import REJECTION_MOAN, is_moan_sentence
 from scripts.common.jp_reading_filter import ReadingFilter
 from scripts.common.verb_lemma import canonical_verb_lemma
+from scripts.common.backend_errors import grade, read_failure
 from scripts.local_anki.common.deletion.profiles import get_profile
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.dedup_manager import DedupManager
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.backend_api_client import BackendAPIClient
@@ -495,17 +496,26 @@ async def process_verb_group(
                         logger.error("🛑 將中止腳本，觸發安全退出。")
                         raise
                     else:
-                        if "429" in e.response.text or "Quota" in e.response.text:
-                            logger.warning(f"⏳ 遇到 LLM API 速率限制 (Rate Limit)，自動暫停 60 秒後跳過此句並繼續: {e.response.text[:200]}...")
+                        # 依後端的錯誤代碼與失敗類型決定下一步（規則在 scripts/common/backend_errors.py）
+                        failure = read_failure(e.response)
+                        verdict = grade(failure)
+                        if verdict == "pause":
+                            logger.warning(f"⏳ 遇到 LLM 額度或速率限制，自動暫停 60 秒後跳過此句並繼續: {e.response.text[:200]}...")
                             await asyncio.sleep(60)
                             continue
-                            
-                        if "LLM API 在所有重試後仍回傳空內容" in e.response.text or "PROHIBITED_CONTENT" in e.response.text:
-                            logger.warning("⚠️ 遭遇 LLM 安全審查攔截，自動跳過此句並繼續...")
+
+                        if verdict == "skip":
+                            logger.warning("⚠️ 這一句生成不了（安全審查攔截或輸出不能用），自動跳過此句並繼續...")
                             await dedup_manager.record_failure(script_id, kd["target_lemma"], master_note_id, llm_model_name)
                             continue
 
-                        if e.response.status_code >= 500:
+                        if verdict == "stop":
+                            # 設定有誤：每一句都會一樣失敗，不能一句一句記成失敗
+                            logger.error(f"❌ 後端回報設定有誤（{failure.error_code}），每一句都會一樣失敗: {e.response.text[:300]}")
+                            logger.error("🛑 請修正設定後再執行。將中止腳本，觸發安全退出。")
+                            raise
+
+                        if verdict == "server_error":
                             logger.warning(f"⚠️ 遭遇伺服器錯誤 ({e.response.status_code})，文字內容: '{e.response.text[:100]}'。將紀錄失敗並跳過...")
                             await dedup_manager.record_failure(script_id, kd["target_lemma"], master_note_id, llm_model_name)
                             await asyncio.sleep(3)
