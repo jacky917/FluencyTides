@@ -77,6 +77,7 @@ from scripts.common.database.log_repository import (
 )
 from scripts.common.jp_reading_filter import ReadingFilter
 from scripts.common.game_decks import game_root_deck, master_deck
+from scripts.fastapi_client.JP_VerbPair.pipeline_components.official_zh import official_zh_enabled
 from scripts.common.verb_lemma import canonical_verb_lemma
 from scripts.common.llm_label import build_llm_model_label
 from scripts.local_anki.common.deletion.profiles import get_profile
@@ -621,6 +622,10 @@ async def main() -> None:
             source_game = game.game_id
             game_name_jp = game.title_ja_jp
             logger.info(f"🎮 遊戲: {game.game_id}（{game_name_jp}），語音 {voice_dir}，頭像 {avatar_dir}")
+            # Lines of games in JP_OFFICIAL_ZH_GAMES use the official Chinese text; the LLM only fills gaps.
+            # 台詞翻譯：列在 JP_OFFICIAL_ZH_GAMES 的遊戲改用官方繁體中文，缺的才讓 LLM 翻。
+            official_zh = await official_zh_enabled(session, game.game_id, settings.official_zh_games)
+            logger.info(f"🈶 台詞翻譯: {'官方繁體中文（缺的才由 LLM 翻）' if official_zh else '全部由 LLM 翻'} (JP_OFFICIAL_ZH_GAMES)")
 
             log_repo = GeneratedLogRepository()
             dedup_manager = DedupManager(
@@ -631,6 +636,7 @@ async def main() -> None:
                 context_prev=getattr(settings, "JP_CORE_VERB_CONTEXT_PREV", 20),
                 context_next=getattr(settings, "JP_CORE_VERB_CONTEXT_NEXT", 10),
                 project=PROJECT_JP_CORE_VERB,
+                official_zh=official_zh,
             )
             api_client = BackendAPIClient(api_url, headers)
             uploader = AnkiMediaUploader(anki_client, voice_dir, avatar_dir, source_game)

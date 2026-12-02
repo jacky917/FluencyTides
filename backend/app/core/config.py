@@ -236,6 +236,22 @@ class Settings(BaseSettings):
             "只有在本機跑建卡管線時需要；正式機不跑管線，可以不設"
         ),
     )
+    JP_OFFICIAL_ZH_GAMES: str = Field(
+        default="SenrenBanka",
+        description=(
+            "子卡台詞翻譯改用官方繁體中文（game_lines.text_zh_hant）的遊戲（逗號分隔的 game_id）。"
+            "列在這裡的遊戲，有官方中文的句子一律用官方中文，缺的才讓 LLM 翻；沒列的遊戲照舊全部由 LLM 翻。"
+            "只有本機建卡腳本讀這個設定"
+        ),
+    )
+
+    @property
+    def official_zh_games(self) -> frozenset[str]:
+        """The game ids in JP_OFFICIAL_ZH_GAMES, with blanks dropped; empty if unset.
+
+        JP_OFFICIAL_ZH_GAMES 解析成的 game_id 集合，略過空白項；未設定時為空集合。
+        """
+        return frozenset(g.strip() for g in self.JP_OFFICIAL_ZH_GAMES.split(",") if g.strip())
 
     # ====================================================================
     # JP_VerbPair 卡片專屬設定

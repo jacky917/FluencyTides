@@ -64,7 +64,7 @@ CORPUS_FILTER = f"l.status = 'active' AND l.in_corpus = 1 AND l.kind IN ({_KINDS
 _LINE_COLUMNS = (
     "l.id, l.game_id, l.chapter_label, sp.name_ja_jp, "
     "COALESCE(l.ruby_ja_jp, l.text_ja_jp), l.text_ja_jp, l.voice_file, sp.avatar_file, "
-    "l.story_order, l.kind"
+    "l.story_order, l.kind, l.text_zh_hant"
 )
 _LINE_FROM = f"FROM {GAME_LINES} l LEFT JOIN {GAME_SPEAKERS} sp ON sp.speaker_id = l.speaker_id"
 _BGM_SELECT = (
@@ -107,6 +107,8 @@ class CorpusLine:
         kind: ``line`` 或 ``bgv``（背景語音）。Line kind.
         bgm: 這句播放的 BGM，依 ``ord`` 排列；沒有 BGM 時為空 tuple。BGM tracks in ``ord``
             order; empty when none.
+        text_zh_hant: 遊戲中文版的官方繁體中文；沒有時為 None。The official Traditional
+            Chinese text from the game's Chinese release; None when missing.
     """
 
     id: int
@@ -120,6 +122,7 @@ class CorpusLine:
     story_order: int
     kind: str
     bgm: tuple[CorpusLineBgm, ...] = ()
+    text_zh_hant: str | None = None
 
     @property
     def bgm_codes(self) -> tuple[str, ...]:
@@ -150,6 +153,7 @@ def _line(row) -> CorpusLine:
         avatar_file=row[7],
         story_order=int(row[8]),
         kind=row[9],
+        text_zh_hant=row[10] or None,
     )
 
 

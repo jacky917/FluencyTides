@@ -81,8 +81,9 @@ context.kept_range: { start_id: int, end_id: int }   # 要保留的連續對話�
 ```
 
 - `assemble_dialog_turns` 改吃 `kept_range`，目標句仍然一定保留，超出範圍的 id 會被夾回合法範圍（沿用現在的保護邏輯）。
-- `kept_range` 無效（例如起點大於終點）時，退回用 `dialog_translations` 的 id 推；再沒有就保留全部。
-- `dialog_translations` 與 `cloze.translation` 保留，但改成選填：只在缺官方中文時才需要。
+- `kept_range` 的起點大於終點時，直接對調兩端並記 warning（2026-12-02 審查後決定）。翻譯只是保底，LLM 只翻缺官方中文的句子，用翻譯的 id 推範圍可能只剩一兩句，所以不再拿它當退回依據。
+- 範圍被擴展到目標句、被夾回、或保留範圍內有句子缺翻譯時，各記一筆 warning。
+- `dialog_translations` 與 `cloze.translation` 維持必填，但允許空值（`[]`、`""`）：LLM 漏掉欄位時照舊直接報錯，並把原始回應寫進 `*_failures.jsonl`。
 - 魔女的夜宴（沒開官方中文）也改用 `kept_range` 決定範圍，翻譯照舊由 LLM 翻每一句。
 
 ### D5 提示詞附上官方中文，並依缺漏情況調整指示（Q3）
@@ -113,7 +114,7 @@ context.kept_range: { start_id: int, end_id: int }   # 要保留的連續對話�
 
 1. 單元測試：
    - `ContextBuilder`：開啟時每塊帶官方中文、合併的塊中文串接、其中一句缺中文就整塊為 `None`、沒開啟時不帶。
-   - `assemble_dialog_turns`：用 `kept_range` 截斷、目標句一定保留、範圍夾回、`kept_range` 無效時的退回。
+   - `assemble_dialog_turns`：用 `kept_range` 截斷、目標句一定保留、範圍夾回、`kept_range` 寫反時對調。
    - 兩個 creator：有官方中文時 LLM 的翻譯被忽略、缺的才用 LLM、Cloze 翻譯同樣規則。
 2. 本機套範本，確認三種情況（全有、部分缺、全缺）的提示詞。
 3. 部署後，千恋＊万花兩種卡各試產幾套：`Dialog_JSON` 和 Cloze `Translation` 的每一句都要和 `game_lines.text_zh_hant` 逐字相同，保留範圍合理，情境概要用官方譯名。
@@ -127,7 +128,7 @@ context.kept_range: { start_id: int, end_id: int }   # 要保留的連續對話�
 ## 7. 進度
 
 - [x] §8 的決定（2026-12-02）
-- [ ] 實作與測試
+- [x] 實作與測試（2026-12-02；多面向審查後補上 warning、schema 必填、共用組卡函式與測試）
 - [ ] 部署後刪掉 20 套試產卡、重產並驗證
 
 ## 8. 決定（2026-12-02 使用者確認）
