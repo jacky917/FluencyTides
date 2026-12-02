@@ -1,6 +1,27 @@
 {
   "components": {
     "schemas": {
+      "Body_audio_structured_v1_audio_structured_post": {
+        "properties": {
+          "audio": {
+            "contentMediaType": "application/octet-stream",
+            "description": "音檔本體（audio/ogg、audio/wav 或 audio/mpeg）",
+            "title": "Audio",
+            "type": "string"
+          },
+          "request": {
+            "description": "JSON：endpoint、model、system_prompt、response_schema 等",
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "audio"
+        ],
+        "title": "Body_audio_structured_v1_audio_structured_post",
+        "type": "object"
+      },
       "CheckRequest": {
         "additionalProperties": false,
         "description": "The body of ``POST /v1/check``.\n\n``POST /v1/check`` 的 body。",
@@ -979,6 +1000,116 @@
         "summary": "健康檢查",
         "tags": [
           "服務"
+        ]
+      }
+    },
+    "/v1/audio/structured": {
+      "post": {
+        "description": "把提示詞與一段音檔交給能聽音檔的模型，拿回一份符合 response_schema 的 JSON。請求是 multipart/form-data：request 部分是 JSON（欄位見契約文件），audio 部分是音檔本體。模型必須在端點的音訊白名單內；endpoint 與 model 都不給時用預設模型的 audio 那一格。最多試兩次、總共 120 秒；不能用的回答不會再問一次。",
+        "operationId": "audio_structured_v1_audio_structured_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_audio_structured_v1_audio_structured_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StructuredResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "音檔太大"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服務正在關機"
+          }
+        },
+        "summary": "帶音檔的結構化 JSON 生成",
+        "tags": [
+          "生成"
         ]
       }
     },

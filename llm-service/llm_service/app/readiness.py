@@ -12,6 +12,7 @@ no quota is used. Building a client can take a second, so a result is kept for a
 
 import logging
 
+from app.audio.senders import build_audio_sender
 from app.config import settings
 from app.endpoints import EFFORT_VALUES, Endpoint
 from app.errors import ServiceBaseError
@@ -76,15 +77,18 @@ def _trial_build(endpoint: Endpoint) -> str | None:
 
     替端點的第一個模型建一個客戶端；失敗時回傳原因。
 
-    An endpoint with only audio models has no text model to build with; the audio side checks it.
+    An endpoint that can listen to audio is also checked by building the sender for its first audio model
+    (the key, and FFmpeg for the transport that needs it).
 
-    只有音訊模型的端點沒有文字模型可以試建，由送音檔的那一邊檢查。
+    能聽音檔的端點另外替第一個音訊模型建一次送法（金鑰，以及需要轉檔的送法有沒有 FFmpeg）。
     """
     if traits_of(endpoint).supports_effort and default_effort(endpoint) is None:
         allowed = ", ".join(sorted(EFFORT_VALUES.get(endpoint.type, frozenset())))
         return f"{default_effort_setting(endpoint)} 的值不是這個端點接受的 effort（可用：{allowed}）。"
     try:
         trial_client(endpoint)
+        if endpoint.audio_models:
+            build_audio_sender(endpoint, endpoint.audio_models[0].name)
     except ServiceBaseError as error:
         return error.message
     except Exception as error:  # noqa: BLE001 - 靜態檢查不該讓列出端點失敗

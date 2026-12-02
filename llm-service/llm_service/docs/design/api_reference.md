@@ -53,7 +53,7 @@ Authorization: Bearer <這個應用的 key>
 
 ### 2.3 內容格式
 
-- 請求與回應都是 UTF-8 的 JSON（`Content-Type: application/json`）。
+- 請求與回應都是 UTF-8 的 JSON（`Content-Type: application/json`）。只有帶音檔的生成（§4.7）的請求是 `multipart/form-data`。
 - 請求 body 有不認得的欄位時回 `422`，避免欄位名拼錯卻被悄悄忽略。
 
 ### 2.4 請求 ID
@@ -112,6 +112,7 @@ Authorization: Bearer <這個應用的 key>
 | 情況 | 狀態碼 | `error_code` |
 |---|---|---|
 | 生成失敗、設定有問題（端點不存在、模型不在白名單、金鑰沒設…） | 502 | `LLM_*`，見 §5 |
+| 音檔太大 | 413 | `LLM_REJECTED` |
 | 沒帶 key 或 key 不正確 | 401 | `LLM_CONFIG` |
 | 這把 key 不能做這件事 | 403 | `LLM_CONFIG` |
 | 請求的格式不對 | 422 | `LLM_REJECTED` |
@@ -132,9 +133,10 @@ Authorization: Bearer <這個應用的 key>
 | `PUT /v1/defaults/audio` | 設定帶音檔的生成的預設模型 | 要 |
 | `DELETE /v1/defaults/{slot}` | 拿掉用 API 設定的預設模型 | 要 |
 | `POST /v1/structured` | 結構化 JSON 生成 | 要 |
+| `POST /v1/audio/structured` | 帶音檔的結構化 JSON 生成 | 要 |
 | `POST /v1/check` | 試建檢查：這個組合能不能用 | 要 |
 
-純文字生成與帶音檔的生成在後續版本加入，屬於相容的變更。
+純文字生成在後續版本加入，屬於相容的變更。
 
 ---
 
@@ -467,6 +469,79 @@ Authorization: Bearer <這個應用的 key>
 ```json
 { "auth_check": { "status": "failed", "detail": "金鑰無效（401）", "error_code": "LLM_CONFIG" } }
 ```
+
+### 4.7 `POST /v1/audio/structured`
+
+把提示詞與一段音檔交給能聽音檔的模型，拿回一份符合 JSON Schema 的 JSON。
+
+這個端點是通用的「提示詞＋音檔 → 結構化 JSON」：它不認識「評分」，也不渲染任何樣板。要拿它來評分錄音，由呼叫端自己寫好評分的提示詞、給出分數的 schema，再自己驗證回來的 JSON。
+
+請求是 `multipart/form-data`，兩個部分：
+
+| 部分 | 內容 |
+|---|---|
+| `request` | 一份 JSON 文件（欄位見下表） |
+| `audio` | 音檔本體，帶檔名與 `Content-Type` |
+
+```bash
+curl -X POST http://llm-service:8100/v1/audio/structured -H "Authorization: Bearer $LLM_SERVICE_API_KEY" -F 'request={"endpoint":"audio","model":"gemini-3.5-flash","system_prompt":"…","response_schema":{"type":"object"}};type=application/json' -F 'audio=@rec_123.ogg;type=audio/ogg'
+```
+
+`request` 部分的欄位：
+
+| 欄位 | 必填 | 說明 |
+|---|---|---|
+| `endpoint` | 否 | 端點 ID。和 `model` 一起給，或兩個都不給（都不給就用預設模型的 `audio` 那一格，§4.4） |
+| `model` | 否 | 模型名。必須在這個端點的**音訊白名單**（`audio_models`）內；只在文字白名單裡的模型不能用 |
+| `system_prompt` | 是 | 給模型的指示，原樣交給模型 |
+| `user_prompt` | 否 | 搭配音檔的使用者訊息。沒給時，各種送法用自己固定的那一句（見下） |
+| `response_schema` | 是 | 回答必須符合的 JSON Schema；`$defs`／`$ref` 由服務展平 |
+| `temperature` | 否 | 0～2，預設 0.3 |
+| `request_id` | 否 | 見 §2.4 |
+| `metadata` | 否 | 字串對字串的標記，只進 log |
+
+沒有 `effort`：音訊模型不帶 effort，給了是 422。
+
+`audio` 部分：
+
+| 項目 | 規則 |
+|---|---|
+| 格式 | OGG、WAV、MP3。先看 `Content-Type`（`audio/ogg`、`audio/wav`、`audio/mpeg`），看不出來才看副檔名；都看不出來是 422 |
+| 大小 | 預設上限 20 MB（服務的 `LLMSVC_MAX_AUDIO_BYTES`）。超過是 413、`LLM_REJECTED` |
+| 空檔 | 422 |
+
+音檔怎麼交給模型，由端點決定，呼叫端不用管：
+
+| 端點類型／`audio_transport` | 服務做的事 |
+|---|---|
+| `gemini-native` | 音檔以 inline data 送出。`system_prompt`（有 `user_prompt` 的話接在後面）當成內容的第一段文字，不是 system instruction |
+| `openai`／`input_audio` | 音檔以 base64 的 `input_audio` 送出；`system_prompt` 當系統提示；回應格式是 strict 的 `json_schema`。`user_prompt` 沒給時用「請評估以下語音回覆：」 |
+| `openai`／`image_url` | 給只收圖片的中轉站：音檔偽裝成 `image_url` 的 data URI，OGG 會先轉成 MP3。回應格式是 `json_object`，所以服務會在 `system_prompt` 後面接一段「必須包含以下欄位」的說明（由 `response_schema` 產生）。`user_prompt` 沒給時用「請評估附帶的語音回覆：」 |
+
+**寫提示詞時要知道的差別**：同一份提示詞在 `gemini-native` 是使用者內容的一部分，在 `openai` 類是系統提示。呼叫端如果想依端點類型調整提示詞（例如要不要用 Markdown），用 `GET /v1/endpoints` 的 `type` 判斷。
+
+回應 200 和 §4.5 的形狀相同；`effort` 一律是 `null`，`attempt_count` 一律是 1。
+
+重試與等待：
+
+- 最多試兩次（連不上、逾時、對方 5xx 才會重試），單次 90 秒，總共 120 秒。
+- **回答不能用時不會再問一次**：空內容、不是 JSON 物件、少了 `response_schema` 最上層 `required` 列的欄位，都直接回 `LLM_UPSTREAM`（`retryable` 是 `true`，要不要再送由呼叫端決定）。
+- 服務只檢查最上層的 `required`，不做完整的 schema 複核；呼叫端仍然要自己驗證 `parsed_data`。
+- 呼叫端的讀取逾時建議設 300 秒：兩次嘗試之外，可能還有轉檔與排隊的時間。
+
+這個端點特有的失敗：
+
+| 情況 | 狀態碼 | `error_code` |
+|---|---|---|
+| 模型不在端點的音訊白名單、端點不能聽音檔 | 502 | `LLM_CONFIG` |
+| 沒有指定模型，也沒有設定 `audio` 那一格的預設 | 502 | `LLM_CONFIG` |
+| 服務沒有裝 FFmpeg 或啟動不了（`image_url` 的送法需要） | 502 | `LLM_CONFIG` |
+| 這段音檔轉不成中轉站收的格式 | 502 | `LLM_REJECTED` |
+| 回答不能用（空的、不是 JSON 物件、少了必填欄位） | 502 | `LLM_UPSTREAM` |
+| `request` 部分不是合法的 JSON 或欄位不對、少了任一部分、音檔是空的或看不出格式 | 422 | `LLM_REJECTED` |
+| 音檔太大 | 413 | `LLM_REJECTED` |
+
+`POST /v1/check` 帶 `"audio": true` 時，檢查的是音訊白名單，並確認送音檔的方式建得出來（金鑰；`image_url` 的送法另外確認有 FFmpeg）。
 
 ---
 

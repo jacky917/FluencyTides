@@ -13,12 +13,14 @@ import logging
 import os
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
+from pydantic import ValidationError
 
 from app import defaults, diagnostics, generation
+from app.audio.senders import AudioInput, audio_kind
 from app.auth import AppKey, authenticate
 from app.catalog import describe_endpoint, list_for, usable_endpoints
-from app.config import CONTRACT_VERSION, SERVICE_NAME, SERVICE_VERSION
+from app.config import CONTRACT_VERSION, SERVICE_NAME, SERVICE_VERSION, settings
 from app.defaults import DefaultChoice
 from app.endpoints import Endpoint
 from app.errors import FailureKind, LLMServiceError, ServiceBaseError
@@ -26,6 +28,7 @@ from app.errors.api import ApiError
 from app.readiness import trial_client
 from app.runtime import RuntimeState
 from app.schemas import (
+    AudioStructuredRequest,
     CheckRequest,
     CheckResponse,
     DefaultSlot,
@@ -618,6 +621,143 @@ async def structured(
     )
 
 
+def _parse_audio_request(raw: str) -> AudioStructuredRequest:
+    """Read the ``request`` part of a multipart request.
+
+    讀出 multipart 請求的 ``request`` 部分。
+
+    Raises:
+        ApiError: with status 422 if the part is not valid JSON or does not match the contract
+            若這個部分不是合法的 JSON，或不符合契約，狀態碼 422
+    """
+    try:
+        return AudioStructuredRequest.model_validate_json(raw)
+    except ValidationError as error:
+        problems = "；".join(
+            f"{'.'.join(str(part) for part in item.get('loc', ())) or 'request'}：{item.get('msg')}"
+            for item in error.errors()
+        )
+        raise ApiError.rejected(f"LLM 服務：請求的格式不對（request 部分——{problems}）。") from error
+
+
+async def _read_audio(upload: UploadFile) -> AudioInput:
+    """Read the uploaded audio, refusing what is too large, empty, or of an unknown kind.
+
+    讀出上傳的音檔；太大、空的或看不出格式的都拒絕。
+
+    Raises:
+        ApiError: with status 413 if the audio is larger than ``LLMSVC_MAX_AUDIO_BYTES``; with status 422 if it
+            is empty or neither its ``Content-Type`` nor its file name says OGG, WAV or MP3
+            若音檔超過 ``LLMSVC_MAX_AUDIO_BYTES``，狀態碼 413；若是空的，或 ``Content-Type`` 與檔名都看不出是
+            OGG、WAV 或 MP3，狀態碼 422
+    """
+    limit = settings.LLMSVC_MAX_AUDIO_BYTES
+    data = await upload.read(limit + 1)
+    if len(data) > limit:
+        raise ApiError.rejected(
+            f"LLM 服務：音檔太大（上限 {limit / 1024 / 1024:g} MB，由 LLMSVC_MAX_AUDIO_BYTES 設定）。",
+            status_code=413,
+        )
+    if not data:
+        raise ApiError.rejected("LLM 服務：音檔是空的。")
+    kind = audio_kind(upload.content_type, upload.filename)
+    if kind is None:
+        raise ApiError.rejected(
+            f"LLM 服務：看不出音檔的格式（Content-Type={upload.content_type!r}，檔名={upload.filename!r}）；"
+            "可以用的是 audio/ogg、audio/wav、audio/mpeg。"
+        )
+    return AudioInput(data=data, kind=kind, filename=upload.filename or "")
+
+
+@router.post(
+    "/v1/audio/structured",
+    response_model=StructuredResponse,
+    responses={
+        **_ERROR_RESPONSES,
+        413: {"model": ErrorResponse, "description": "音檔太大"},
+        503: {"model": ErrorResponse, "description": "服務正在關機"},
+    },
+    summary="帶音檔的結構化 JSON 生成",
+    description=(
+        "把提示詞與一段音檔交給能聽音檔的模型，拿回一份符合 response_schema 的 JSON。"
+        "請求是 multipart/form-data：request 部分是 JSON（欄位見契約文件），audio 部分是音檔本體。"
+        "模型必須在端點的音訊白名單內；endpoint 與 model 都不給時用預設模型的 audio 那一格。"
+        "最多試兩次、總共 120 秒；不能用的回答不會再問一次。"
+    ),
+    tags=["生成"],
+)
+async def audio_structured(
+    request: Request,
+    response: Response,
+    app_key: CurrentKey,
+    runtime: CurrentRuntime,
+    request_part: Annotated[
+        str, Form(alias="request", description="JSON：endpoint、model、system_prompt、response_schema 等")
+    ],
+    audio: Annotated[UploadFile, File(description="音檔本體（audio/ogg、audio/wav 或 audio/mpeg）")],
+) -> StructuredResponse:
+    """Generate structured JSON about an audio file.
+
+    就一段音檔生成結構化 JSON。
+
+    Args:
+        request: the request being served (the request ID is noted on it for the error handlers)
+            正在處理的請求（請求 ID 記在上面，給錯誤處理用）
+        response: the response being built (the request ID header is set on it)
+            正在建立的回應（請求 ID 的標頭設在上面）
+        app_key: the calling application's key
+            呼叫的應用的 key
+        runtime: the service's live state
+            服務目前的狀態
+        request_part: the ``request`` part: a JSON document with the choice of model, the prompt and the schema
+            ``request`` 部分：一份 JSON，內容是模型的選擇、提示詞與 schema
+        audio: the ``audio`` part: the audio file
+            ``audio`` 部分：音檔
+
+    Returns:
+        the parsed JSON, the raw text, and which model really produced it; ``effort`` is always ``null``
+        解析後的 JSON、原始文字，以及實際是哪個模型生成的；``effort`` 一律是 ``null``
+
+    Raises:
+        ApiError: with status 422 for a malformed request or an unusable audio file, 413 for an oversized one,
+            403 for an endpoint this key may not use, 503 while the service is shutting down
+            請求的格式不對或音檔不能用（422）、音檔太大（413）、這把 key 不能用這個端點（403）、服務正在關機（503）
+        LLMServiceError: on any failed generation or configuration problem
+            任何生成失敗或設定問題
+    """
+    body = _parse_audio_request(request_part)
+    request_id = generation.new_request_id(body.request_id)
+    request.state.request_id = request_id
+    response.headers[REQUEST_ID_HEADER] = request_id
+    audio_input = await _read_audio(audio)
+    resolved = generation.resolve(app_key, endpoint=body.endpoint, model=body.model, audio=True)
+    outcome = await generation.generate_with_audio(
+        runtime,
+        app_key,
+        resolved,
+        system_prompt=body.system_prompt,
+        user_prompt=body.user_prompt,
+        response_schema=body.response_schema,
+        audio=audio_input,
+        temperature=body.temperature,
+        request_id=request_id,
+        metadata=body.metadata,
+    )
+    selection = resolved.selection
+    return StructuredResponse(
+        request_id=request_id,
+        parsed_data=outcome.result.parsed_data,
+        raw_content=outcome.result.raw_content,
+        model_label=outcome.result.model_name,
+        endpoint=selection.endpoint.id,
+        model=selection.model,
+        effort=None,
+        resolved_from=resolved.resolved_from,  # type: ignore[arg-type]
+        attempt_count=outcome.result.attempt_count,
+        duration_ms=outcome.duration_ms,
+    )
+
+
 @router.post(
     "/v1/check",
     response_model=CheckResponse,
@@ -658,7 +798,11 @@ async def check(body: CheckRequest, app_key: CurrentKey, runtime: CurrentRuntime
         app_key, body.endpoint, body.model, effort=body.effort, omit_effort=body.omit_effort, audio=body.audio
     )
     detail: dict[str, object] = {}
-    if not selection.audio:
+    if selection.audio:
+        # 靜態檢查：送音檔的方式建不建得出來（金鑰；需要轉檔的送法有沒有 FFmpeg）。不送任何請求
+        # A static check: can the audio sender be built. Nothing is sent.
+        generation.build_sender(selection)
+    else:
         client = generation.build_client(selection)
         detail.update(diagnostics.describe_cli(client))
         if "cli_path" in detail:

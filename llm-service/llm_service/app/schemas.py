@@ -409,6 +409,53 @@ class StructuredResponse(BaseModel):
     duration_ms: int = Field(..., description="服務處理這個請求花的毫秒數，含排隊等待")
 
 
+class AudioStructuredRequest(BaseModel):
+    """The ``request`` part of ``POST /v1/audio/structured``.
+
+    ``POST /v1/audio/structured`` 的 ``request`` 部分。
+
+    Audio models take no effort, so there is no ``effort`` field.
+
+    音訊模型不帶 effort，所以沒有 ``effort`` 欄位。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: str | None = Field(
+        default=None,
+        min_length=1,
+        description="端點 ID。和 model 一起給，或兩個都不給（都不給就用預設模型的 audio 那一格）",
+    )
+    model: str | None = Field(
+        default=None,
+        min_length=1,
+        description="模型名。必須在這個端點的音訊白名單（audio_models）內",
+    )
+    system_prompt: str = Field(..., description="給模型的指示，原樣交給模型")
+    user_prompt: str | None = Field(
+        default=None,
+        description="搭配音檔的使用者訊息（選填）。沒給時，各種送法用自己固定的那一句",
+    )
+    response_schema: dict[str, Any] = Field(..., description="回答必須符合的 JSON Schema")
+    temperature: float = Field(default=0.3, ge=0.0, le=2.0, description="取樣的 temperature，預設 0.3")
+    request_id: str | None = Field(default=None, max_length=128, description="呼叫端產生的請求 ID；沒給時服務自己產生")
+    metadata: dict[str, str] = Field(default_factory=dict, description="呼叫端給的標記（字串對字串），只進 log")
+
+    @model_validator(mode="after")
+    def _both_or_neither(self) -> "AudioStructuredRequest":
+        """Refuse a request that gives only one of ``endpoint`` and ``model``.
+
+        拒絕 ``endpoint`` 與 ``model`` 只給了一個的請求。
+
+        Raises:
+            ValueError: if only one of the two is given
+                若兩個只給了一個
+        """
+        if (self.endpoint is None) != (self.model is None):
+            raise ValueError("endpoint 與 model 要一起給，或兩個都不給（都不給就用預設模型）")
+        return self
+
+
 # ============================================================================
 # 試建檢查
 # ============================================================================

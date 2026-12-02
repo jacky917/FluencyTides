@@ -13,9 +13,11 @@ WORKDIR /app
 
 # 4. 系統套件
 #    curl：安裝 Claude Code CLI，以及容器內的健康檢查
+#    ffmpeg：帶音檔的生成裡，偽裝成圖片的送法（audio_transport=image_url）要先把 OGG 轉成 MP3
 RUN apt-get update && apt-get install -y \
     --no-install-recommends \
     curl \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # 5. 依賴：以 requirements.lock（含間接依賴的精確版本）安裝，重建時不會抓到上游剛發布的新版

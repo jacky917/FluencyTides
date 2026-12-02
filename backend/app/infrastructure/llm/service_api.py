@@ -24,6 +24,7 @@ still be running it, and sending it again would spend the quota twice.
 
 from __future__ import annotations
 
+import json as json_module
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -61,6 +62,11 @@ QUICK_TIMEOUT = 30.0
 #: 生成的讀取逾時在端點的 ``max_duration_seconds`` 之外多加的餘裕：端點忙的時候服務會讓請求排隊，排隊的時間不算
 #: 在 ``max_duration_seconds`` 裡。
 QUEUE_SLACK_SECONDS = 120.0
+
+#: The read timeout of a generation with audio, in seconds. The service tries the model twice at most, 120
+#: seconds in all, and may first convert the audio (60 seconds at most) and make the request wait in line.
+#: 帶音檔的生成的讀取逾時秒數。服務最多試兩次、總共 120 秒，之前可能還要轉檔（最多 60 秒）與排隊。
+AUDIO_GENERATION_TIMEOUT = 300.0
 
 #: The read timeout of a generation when the endpoint's own limit is not known (the endpoint list could not be
 #: fetched): long enough for a command-line endpoint's worst case.
@@ -381,3 +387,49 @@ async def generate_structured(payload: Mapping[str, Any], *, read_timeout: float
             服務回報的錯誤；其他見 :func:`request`
     """
     return await request("POST", "/v1/structured", action="結構化生成", json=payload, read_timeout=read_timeout)
+
+
+async def generate_with_audio(
+    payload: Mapping[str, Any],
+    *,
+    audio: bytes,
+    filename: str,
+    content_type: str,
+    read_timeout: float = AUDIO_GENERATION_TIMEOUT,
+) -> dict[str, Any]:
+    """Generate structured JSON about an audio file (``POST /v1/audio/structured``).
+
+    就一段音檔生成結構化 JSON（``POST /v1/audio/structured``）。
+
+    The request is multipart: the ``request`` part is the JSON document, the ``audio`` part the file itself.
+
+    請求是 multipart：``request`` 部分是那份 JSON，``audio`` 部分是音檔本體。
+
+    Args:
+        payload: the ``request`` part as the contract defines it
+            契約定義的 ``request`` 部分
+        audio: the audio bytes
+            音檔的位元組
+        filename: the audio file name
+            音檔檔名
+        content_type: the audio's ``Content-Type`` (``audio/ogg``, ``audio/wav`` or ``audio/mpeg``)
+            音檔的 ``Content-Type``（``audio/ogg``、``audio/wav`` 或 ``audio/mpeg``）
+        read_timeout: how long to wait for the answer, in seconds
+            等回答的秒數
+
+    Returns:
+        the service's answer
+        服務的回答
+
+    Raises:
+        LLMServiceError: the error the service reported, or see :func:`request`
+            服務回報的錯誤；其他見 :func:`request`
+    """
+    return await request(
+        "POST",
+        "/v1/audio/structured",
+        action="帶音檔的生成",
+        data={"request": json_module.dumps(payload, ensure_ascii=False)},
+        files={"audio": (filename, audio, content_type)},
+        read_timeout=read_timeout,
+    )

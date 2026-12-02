@@ -11,9 +11,11 @@ API 層交過來的是解析好的請求；把「一個端點、模型與 effort
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app import defaults
+from app.audio.senders import DEFAULT_TEMPERATURE, AudioInput, BaseAudioSender, build_audio_sender
 from app.auth import AppKey
 from app.errors import FailureKind, LLMServiceError, ServiceBaseError
 from app.errors.api import ApiError
@@ -224,6 +226,86 @@ def build_client(selection: Selection) -> BaseLLMClient:
     return client
 
 
+def build_sender(selection: Selection) -> BaseAudioSender:
+    """Build the audio sender for a checked choice; nothing is sent to a provider.
+
+    依檢查過的選擇建立送音檔的方式；不會送任何東西給模型商。
+
+    Args:
+        selection: a choice checked against the audio allowlist
+            對著音訊白名單檢查過的選擇
+
+    Returns:
+        the sender
+        送法
+
+    Raises:
+        LLMServiceError: with kind ``CONFIG`` if the sender cannot be built (a missing key, FFmpeg not installed,
+            an endpoint type that takes no audio)
+            若送法建不出來（金鑰沒設、沒裝 FFmpeg、端點的類型不能收音檔），類型為 ``CONFIG``
+    """
+    return build_audio_sender(selection.endpoint, selection.model)
+
+
+async def _run(
+    runtime: RuntimeState,
+    app_key: AppKey,
+    resolved: Resolved,
+    *,
+    request_id: str,
+    metadata: dict[str, str],
+    produce: Callable[[], Awaitable[LLMGenerateResult]],
+) -> Outcome:
+    """Run one generation in a slot of its endpoint, and record how it ended.
+
+    在端點的一個位子裡執行一次生成，並記下結果。
+
+    ``produce`` builds what it needs and calls the provider; it runs inside the request's scope, so the clients
+    can read the request (for audit records).
+
+    ``produce`` 建好它需要的東西並呼叫模型商；它在請求的範圍內執行，所以客戶端讀得到這個請求（給審計紀錄用）。
+    """
+    selection = resolved.selection
+    endpoint = selection.endpoint
+    if runtime.closing:
+        raise ApiError(503, LLMServiceError.of(FailureKind.UPSTREAM, "LLM 服務正在關機，請稍後再試。"))
+    started = time.monotonic()
+    context = RequestContext(request_id=request_id, app=app_key.name, metadata=metadata, audit=app_key.audit)
+    labels = " ".join(f"{key}={value}" for key, value in sorted(metadata.items()))
+    try:
+        async with runtime.slot(endpoint):
+            with request_scope(context):
+                result = await produce()
+    except ServiceBaseError as error:
+        runtime.record_failure(endpoint, error.error_code)
+        logger.warning(
+            "生成失敗 request_id=%s app=%s 模型=%s 代碼=%s 耗時=%dms %s",
+            request_id,
+            app_key.name,
+            selection.model_label,
+            error.error_code,
+            int((time.monotonic() - started) * 1000),
+            labels,
+        )
+        raise
+    except Exception:
+        runtime.record_failure(endpoint, LLMServiceError.error_code)
+        raise
+    duration_ms = int((time.monotonic() - started) * 1000)
+    runtime.record_success(endpoint)
+    logger.info(
+        "生成完成 request_id=%s app=%s 模型=%s 來源=%s 嘗試=%d 耗時=%dms %s",
+        request_id,
+        app_key.name,
+        result.model_name,
+        resolved.resolved_from,
+        result.attempt_count,
+        duration_ms,
+        labels,
+    )
+    return Outcome(request_id=request_id, resolved=resolved, result=result, duration_ms=duration_ms)
+
+
 async def generate_structured(
     runtime: RuntimeState,
     app_key: AppKey,
@@ -266,46 +348,77 @@ async def generate_structured(
         完成的生成
 
     Raises:
+        ApiError: with status 503 while the service is shutting down
+            若服務正在關機，狀態碼 503
         LLMServiceError: on any failure; the kind and code say which
             任何失敗；類型與代碼說明是哪一種
     """
-    selection = resolved.selection
-    endpoint = selection.endpoint
-    if runtime.closing:
-        raise ApiError(503, LLMServiceError.of(FailureKind.UPSTREAM, "LLM 服務正在關機，請稍後再試。"))
-    started = time.monotonic()
-    context = RequestContext(request_id=request_id, app=app_key.name, metadata=metadata, audit=app_key.audit)
-    labels = " ".join(f"{key}={value}" for key, value in sorted(metadata.items()))
-    try:
-        client = build_client(selection)
-        async with runtime.slot(endpoint):
-            with request_scope(context):
-                result = await client.generate_structured_data(system_prompt, user_prompt, response_schema)
-    except ServiceBaseError as error:
-        runtime.record_failure(endpoint, error.error_code)
-        logger.warning(
-            "生成失敗 request_id=%s app=%s 模型=%s 代碼=%s 耗時=%dms %s",
-            request_id,
-            app_key.name,
-            selection.model_label,
-            error.error_code,
-            int((time.monotonic() - started) * 1000),
-            labels,
+
+    async def produce() -> LLMGenerateResult:
+        client = build_client(resolved.selection)
+        return await client.generate_structured_data(system_prompt, user_prompt, response_schema)
+
+    return await _run(runtime, app_key, resolved, request_id=request_id, metadata=metadata, produce=produce)
+
+
+async def generate_with_audio(
+    runtime: RuntimeState,
+    app_key: AppKey,
+    resolved: Resolved,
+    *,
+    system_prompt: str,
+    user_prompt: str | None,
+    response_schema: dict[str, object],
+    audio: AudioInput,
+    temperature: float = DEFAULT_TEMPERATURE,
+    request_id: str,
+    metadata: dict[str, str],
+) -> Outcome:
+    """Generate structured JSON about an audio file with the resolved choice.
+
+    用決定好的選擇，就一段音檔生成結構化 JSON。
+
+    Args:
+        runtime: the service's live state
+            服務目前的狀態
+        app_key: the calling application's key
+            呼叫的應用的 key
+        resolved: the choice to use (checked against the audio allowlist)
+            要用的選擇（對著音訊白名單檢查過）
+        system_prompt: the instructions for the model, passed as they are
+            給模型的指示，原樣傳遞
+        user_prompt: an optional user message that goes with the audio
+            搭配音檔的使用者訊息（選填）
+        response_schema: the JSON Schema of the answer
+            回答的 JSON Schema
+        audio: the audio file
+            音檔
+        temperature: the sampling temperature
+            取樣的 temperature
+        request_id: the request ID
+            請求 ID
+        metadata: the caller's labels; they only go to logs
+            呼叫端給的標記；只進 log
+
+    Returns:
+        the finished generation
+        完成的生成
+
+    Raises:
+        ApiError: with status 503 while the service is shutting down
+            若服務正在關機，狀態碼 503
+        LLMServiceError: on any failure; the kind and code say which
+            任何失敗；類型與代碼說明是哪一種
+    """
+
+    async def produce() -> LLMGenerateResult:
+        sender = build_sender(resolved.selection)
+        return await sender.generate(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_schema=response_schema,
+            audio=audio,
+            temperature=temperature,
         )
-        raise
-    except Exception:
-        runtime.record_failure(endpoint, LLMServiceError.error_code)
-        raise
-    duration_ms = int((time.monotonic() - started) * 1000)
-    runtime.record_success(endpoint)
-    logger.info(
-        "生成完成 request_id=%s app=%s 模型=%s 來源=%s 嘗試=%d 耗時=%dms %s",
-        request_id,
-        app_key.name,
-        result.model_name,
-        resolved.resolved_from,
-        result.attempt_count,
-        duration_ms,
-        labels,
-    )
-    return Outcome(request_id=request_id, resolved=resolved, result=result, duration_ms=duration_ms)
+
+    return await _run(runtime, app_key, resolved, request_id=request_id, metadata=metadata, produce=produce)

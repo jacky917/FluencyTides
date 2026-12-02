@@ -127,6 +127,10 @@ class Settings(BaseSettings):
         default=0,
         description="HTTP 類端點每個端點同時可以跑幾個生成；超過的排隊等。0 表示用預設值 8",
     )
+    LLMSVC_MAX_AUDIO_BYTES: int = Field(
+        default=20 * 1024 * 1024,
+        description="帶音檔的請求裡，音檔最大可以多大（位元組）；超過回 413。預設 20 MB",
+    )
 
     # ====================================================================
     # 端點與白名單（鍵名沿用 FluencyTides 後端）

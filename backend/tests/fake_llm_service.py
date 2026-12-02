@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from email.parser import BytesParser
 from contextlib import contextmanager
 from typing import Any
 from unittest import mock
@@ -119,6 +120,7 @@ class FakeLLMService:
         endpoints: ``GET /v1/endpoints`` 列出的端點（可以直接改）
         skipped: ``GET /v1/endpoints`` 的 ``skipped``
         parsed_data: ``POST /v1/structured`` 回的 ``parsed_data``
+        audio_parsed_data: ``POST /v1/audio/structured`` 回的 ``parsed_data``
         requests: 收到的每個請求，依序
         timeouts: 每個請求的 httpx 逾時設定，依序
     """
@@ -128,6 +130,7 @@ class FakeLLMService:
         self.skipped: list[dict[str, str]] = []
         self.config_version = "sha256:fake-1"
         self.parsed_data: dict[str, Any] = {"word": "ok"}
+        self.audio_parsed_data: Any = {"score": 80, "feedback": "不錯", "transcript": "hello"}
         self.git_sha = "fake-sha"
         self.requests: list[httpx.Request] = []
         self.timeouts: list[dict[str, Any]] = []
@@ -148,6 +151,32 @@ class FakeLLMService:
     def bodies(self, path: str) -> list[dict[str, Any]]:
         """打到 ``path`` 的每個請求的 JSON body。The JSON bodies of the requests to a path."""
         return [json.loads(request.content) for request in self.requests if request.url.path == path]
+
+    @staticmethod
+    def multipart(request: httpx.Request) -> dict[str, dict[str, Any]]:
+        """把 multipart 請求拆成各部分：``名稱 → {"content", "filename", "content_type"}``。Split a multipart request."""
+        # 補上標頭，讓標準庫的郵件解析器把 body 當成一封 multipart 訊息來拆
+        # Prepend the header so the standard library's parser reads the body as one multipart message.
+        header = b"Content-Type: " + request.headers["content-type"].encode() + bytes([13, 10, 13, 10])
+        message = BytesParser().parsebytes(header + request.content)
+        parts: dict[str, dict[str, Any]] = {}
+        for part in message.get_payload():
+            name = part.get_param("name", header="content-disposition")
+            parts[name] = {
+                "content": part.get_payload(decode=True),
+                "filename": part.get_filename(),
+                "content_type": part.get_content_type(),
+            }
+        return parts
+
+    def audio_requests(self) -> list[dict[str, Any]]:
+        """每個帶音檔的請求：``request`` 部分（解析過的 JSON）與 ``audio`` 部分。The audio requests received."""
+        found = []
+        for request in self.requests:
+            if request.url.path == "/v1/audio/structured":
+                parts = self.multipart(request)
+                found.append({"request": json.loads(parts["request"]["content"]), "audio": parts["audio"]})
+        return found
 
     @contextmanager
     def installed(self, *, url: str = "http://llm-service.test", api_key: str = "backend-key") -> Iterator[FakeLLMService]:
@@ -224,6 +253,25 @@ class FakeLLMService:
                     }
                     for endpoint in self.endpoints
                 ],
+            })
+        if path == "/v1/audio/structured":
+            body = json.loads(self.multipart(request)["request"]["content"])
+            endpoint = self._endpoint(body.get("endpoint", ""))
+            if endpoint is None or not any(m["name"] == body["model"] for m in endpoint["audio_models"]):
+                return error_response(
+                    502, "LLM_CONFIG", f"模型 '{body.get('model')}' 不在音訊白名單內。", "config", False
+                )
+            return httpx.Response(200, json={
+                "request_id": body.get("request_id") or "generated",
+                "parsed_data": self.audio_parsed_data,
+                "raw_content": json.dumps(self.audio_parsed_data, ensure_ascii=False),
+                "model_label": self.label(endpoint["id"], body["model"], None),
+                "endpoint": endpoint["id"],
+                "model": body["model"],
+                "effort": None,
+                "resolved_from": "request",
+                "attempt_count": 1,
+                "duration_ms": 34,
             })
         if path in ("/v1/structured", "/v1/check"):
             body = json.loads(request.content)
