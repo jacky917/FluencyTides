@@ -28,9 +28,8 @@ describe('shared deep-link cases', () => {
     expect(deepLinkStart(href)).toBe(start)
   })
 
-  it('leaves recording and AI speech to Telegram', () => {
+  it('leaves recording to Telegram', () => {
     expect(WEB_DEEP_LINK_ACTIONS).not.toContain('rec')
-    expect(WEB_DEEP_LINK_ACTIONS).not.toContain('ttsaudio')
   })
 })
 
@@ -183,6 +182,17 @@ describe('planDeepLink: speaking card', () => {
     expect(plan('addaudio-References-3-SC_1', card, coach)).toMatchObject({ kind: 'error' })
   })
 
+  it('opens the AI voice dialog at the position the link names', () => {
+    const card = note({ Card_ID: 'SC_1', References: '[]', Prompt_Audios: '[]' }, { References: state([{ content: 'Hi' }]) })
+    expect(plan('ttsaudio-References-0-SC_1', card, coach)).toEqual({ kind: 'tts-audio', field: 'References', index: '0' })
+    expect(plan('ttsaudio-Prompt_Audios-none-SC_1', card, coach)).toEqual({ kind: 'tts-audio', field: 'Prompt_Audios', index: 'none' })
+    // 欄位不在（卡面比筆記舊）就說卡面過時；要念什麼、能不能念交給後端
+    expect(plan('ttsaudio-Answer_Audios-none-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    const corrupted = note({ Card_ID: 'SC_1', References: '[' }, { References: broken })
+    const result = plan('ttsaudio-References-0-SC_1', corrupted, coach)
+    expect(result.kind === 'error' && result.message).toContain('資料格式壞了')
+  })
+
   it('opens the trilingual slots the templates link to', () => {
     const trilingual = handler('speaking_trilingual', {
       action_schemas: { add_audio: { properties: { field_name: { enum: ['Prompt_Audios', 'References_JA'] } } } },
@@ -220,6 +230,7 @@ describe('planDeepLink: every intercepted action', () => {
     pmask: 'pmask-Company-on-PP_1',
     del: 'del-Recordings-0-PP_1',
     addaudio: 'addaudio-References-0-PP_1',
+    ttsaudio: 'ttsaudio-References-0-PP_1',
   }
 
   it.each(WEB_DEEP_LINK_ACTIONS.map((action) => [action]))('routes %s', (action) => {
