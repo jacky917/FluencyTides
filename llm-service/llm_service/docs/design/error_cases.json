@@ -1,0 +1,216 @@
+{
+  "description": "契約的錯誤回應案例。服務的測試確認「這個錯誤會產生這個回應」；呼叫端（FluencyTides 後端）的測試確認「這個回應會還原成這個錯誤」。兩邊讀同一份檔案，線上的格式因此不會各自漂掉。must_contain／must_not_contain 是呼叫端的生成腳本會比對的字串：額度類的訊息要有 Quota；跳句類要有「LLM API 在所有重試後仍回傳空內容」；拒答另外要有 PROHIBITED_CONTENT；請求失敗的訊息不能有跳句的字串。",
+  "skip_marker": "LLM API 在所有重試後仍回傳空內容",
+  "cases": [
+    {
+      "name": "unreachable",
+      "status": 502,
+      "error": { "class": "LLMServiceError", "kind": "unreachable" },
+      "body": {
+        "error_code": "LLM_UNREACHABLE",
+        "message": "LLM API 連不上（APIConnectionError: Connection error.），共嘗試 3 次",
+        "kind": "unreachable",
+        "retryable": true,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "timeout",
+      "status": 502,
+      "error": { "class": "LLMServiceError", "kind": "timeout" },
+      "body": {
+        "error_code": "LLM_TIMEOUT",
+        "message": "LLM API 逾時沒有回應（300 秒的總時限內沒有得到可用的結果）",
+        "kind": "timeout",
+        "retryable": true,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "outcome_unknown",
+      "status": 502,
+      "error": { "class": "LLMServiceError", "kind": "outcome_unknown" },
+      "body": {
+        "error_code": "LLM_OUTCOME_UNKNOWN",
+        "message": "LLM API 送出後中斷，不確定有沒有執行（ReadError）",
+        "kind": "outcome_unknown",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "rate_limited",
+      "status": 502,
+      "error": { "class": "LLMQuotaError", "kind": "rate_limited" },
+      "body": {
+        "error_code": "LLM_RATE_LIMITED",
+        "message": "LLM API 回報額度 (Quota) 或限速：請求太頻繁（HTTP 429: rate limit exceeded）",
+        "kind": "rate_limited",
+        "retryable": true,
+        "details": null
+      },
+      "must_contain": ["Quota"],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "quota",
+      "status": 502,
+      "error": { "class": "LLMQuotaError", "kind": "quota" },
+      "body": {
+        "error_code": "LLM_QUOTA",
+        "message": "LLM API 回報額度 (Quota) 或限速：額度用完（HTTP 429: You exceeded your current quota）",
+        "kind": "quota",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": ["Quota"],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "config",
+      "status": 502,
+      "error": { "class": "LLMServiceError", "kind": "config" },
+      "body": {
+        "error_code": "LLM_CONFIG",
+        "message": "Claude Code CLI 未認證或憑證失效。請在終端執行 `claude auth login` 後重試（可用 `claude auth status` 確認）。",
+        "kind": "config",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "rejected",
+      "status": 502,
+      "error": { "class": "LLMServiceError", "kind": "rejected" },
+      "body": {
+        "error_code": "LLM_REJECTED",
+        "message": "LLM API 拒絕了這個請求（HTTP 400: Invalid JSON schema）",
+        "kind": "rejected",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "upstream",
+      "status": 502,
+      "error": { "class": "LLMServiceUnavailableError", "kind": "upstream" },
+      "body": {
+        "error_code": "LLM_UPSTREAM",
+        "message": "Claude Code CLI 服務在 2 次嘗試後仍不可用。最後一次原因: CLI 以非零狀態結束",
+        "kind": "upstream",
+        "retryable": true,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "refusal",
+      "status": 502,
+      "error": { "class": "LLMRefusalError", "kind": null },
+      "body": {
+        "error_code": "LLM_REFUSAL",
+        "message": "LLM API 在所有重試後仍回傳空內容（finish_reason: PROHIBITED_CONTENT）。",
+        "kind": null,
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": ["LLM API 在所有重試後仍回傳空內容", "PROHIBITED_CONTENT"],
+      "must_not_contain": ["Quota"]
+    },
+    {
+      "name": "retry_exhausted",
+      "status": 502,
+      "error": { "class": "LLMRetryExhaustedError", "kind": null },
+      "body": {
+        "error_code": "LLM_RETRY_EXHAUSTED",
+        "message": "LLM API 在所有重試後仍回傳空內容（Claude Code CLI）。最後一次原因: 輸出不符合 schema",
+        "kind": null,
+        "retryable": true,
+        "details": null
+      },
+      "must_contain": ["LLM API 在所有重試後仍回傳空內容"],
+      "must_not_contain": ["Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "unclassified",
+      "status": 502,
+      "error": { "class": "LLMServiceError", "kind": null },
+      "body": {
+        "error_code": "LLM_SERVICE_ERROR",
+        "message": "LLM API 請求失敗: RuntimeError: unexpected",
+        "kind": null,
+        "retryable": null,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "unauthorized",
+      "status": 401,
+      "error": { "class": "LLMServiceError", "kind": "config" },
+      "body": {
+        "error_code": "LLM_CONFIG",
+        "message": "LLM 服務的 API key 不正確（請確認呼叫端的 key 與服務的 LLMSVC_API_KEYS 一致）。",
+        "kind": "config",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "forbidden",
+      "status": 403,
+      "error": { "class": "LLMServiceError", "kind": "config" },
+      "body": {
+        "error_code": "LLM_CONFIG",
+        "message": "這把 API key（otherapp）不能使用 LLM 端點 'claude-code'。",
+        "kind": "config",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "malformed_request",
+      "status": 422,
+      "error": { "class": "LLMServiceError", "kind": "rejected" },
+      "body": {
+        "error_code": "LLM_REJECTED",
+        "message": "LLM 服務：請求的格式不對（請求：Value error, endpoint 與 model 要一起給，或兩個都不給（都不給就用預設模型））。",
+        "kind": "rejected",
+        "retryable": false,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    },
+    {
+      "name": "shutting_down",
+      "status": 503,
+      "error": { "class": "LLMServiceUnavailableError", "kind": "upstream" },
+      "body": {
+        "error_code": "LLM_UPSTREAM",
+        "message": "LLM 服務正在關機，請稍後再試。",
+        "kind": "upstream",
+        "retryable": true,
+        "details": null
+      },
+      "must_contain": [],
+      "must_not_contain": ["LLM API 在所有重試後仍回傳空內容", "Quota", "PROHIBITED_CONTENT"]
+    }
+  ]
+}

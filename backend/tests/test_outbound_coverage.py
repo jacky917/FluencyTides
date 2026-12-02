@@ -26,6 +26,7 @@ SERVICE_ROOTS = {cls.__name__ for cls in ROOT_CLASSES}
 #: 可以不給類型就建立服務根類別的地方：{檔案: 原因}
 ALLOWED_WITHOUT_KIND = {
     "infrastructure/llm/failures.py": "unexpected_error：分類器不認得的例外，刻意沒有類型",
+    "infrastructure/llm/service_api.py": "error_from_response：LLM 服務回報的就是沒有分類的失敗，照樣還原成沒有類型",
 }
 
 #: 可以自己建 httpx 客戶端的地方：{檔案: 原因}。其他地方一律用 outbound.http.new_async_client

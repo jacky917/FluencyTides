@@ -535,6 +535,21 @@ class Settings(BaseSettings):
         description="LLM 進行劇本批次解析時，一次抓取的台詞數量 (預設 20 句)",
     )
 
+    # --- LLM 服務（llm-service/）---
+    # 模型商的金鑰、SDK 與命令列工具都在 LLM 服務那邊；後端只經 HTTP 呼叫它。
+    # 契約見 llm-service/llm_service/docs/design/api_reference.md
+    LLM_SERVICE_URL: str = Field(
+        default="",
+        description=(
+            "LLM 服務的網址。容器內為 http://llm-service:8100，桌機開發時為 http://127.0.0.1:8100。"
+            "未設定時，所有要模型的功能都會回報設定有誤"
+        ),
+    )
+    LLM_SERVICE_API_KEY: str = Field(
+        default="",
+        description="這個後端在 LLM 服務的 API key（對應服務 .env 的 LLMSVC_API_KEYS__<應用>__KEY）",
+    )
+
     # --- 多端點與白名單（模型路由計畫 llm_model_routing_FEAT_2026-10-15.md D5）---
     # 上方 LLM_PROVIDER / LLM_BASE_URL / LLM_API_KEY / LLM_MODEL_NAME 那組仍是
     # 「.env 那一層」的預設，並自動合成為一個端點；要讓管理介面能選 .env 預設
