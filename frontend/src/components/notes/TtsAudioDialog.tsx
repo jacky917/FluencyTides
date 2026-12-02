@@ -4,10 +4,10 @@ import { Loader2, RotateCw, Sparkles, X } from 'lucide-react'
 import { FluencyTidesAPI } from '../../api/client'
 import { useNoteAction } from '../../hooks/useNoteAction'
 import { describeApiError } from '../../lib/apiError'
-import { FIELD_FOCUS } from '../../lib/interactionStyles'
 import { describeTtsError, isExpiredClip, ttsSaveParams } from '../../lib/tts'
 import type { TtsClip } from '../../types/api'
 import { Button } from '../ui/button'
+import { AvatarOption } from './AddAudioDialog'
 
 /** {@link TtsAudioDialog} 的 props。Props of {@link TtsAudioDialog}. */
 interface TtsAudioDialogProps {
@@ -119,22 +119,21 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
                   {choice.data.text}
                 </blockquote>
               </div>
-              <div className="space-y-1">
-                <label htmlFor="tts-voice" className="text-sm font-medium">角色</label>
-                <select
-                  id="tts-voice"
-                  className={`flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm ${FIELD_FOCUS}`}
-                  value={voice}
-                  disabled={busy}
-                  onChange={(event) => setVoice(event.target.value)}
-                >
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium">角色（存進卡片時，說話者與頭像就是這個角色）</legend>
+                <div className="flex flex-wrap gap-2">
                   {choice.data.voices.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}{item.id === choice.data.default_voice ? '（預設）' : ''}
-                    </option>
+                    <AvatarOption
+                      key={item.id}
+                      filename={item.avatar || undefined}
+                      label={item.id === choice.data.default_voice ? `⭐ ${item.name}` : item.name}
+                      selected={voice === item.id}
+                      disabled={busy}
+                      onSelect={() => setVoice(item.id)}
+                    />
                   ))}
-                </select>
-              </div>
+                </div>
+              </fieldset>
               {generate.isPending && (
                 <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" />生成中…（一句通常幾秒到十幾秒，語音服務排隊時會更久）

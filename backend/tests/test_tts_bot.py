@@ -28,6 +28,7 @@ from tests.test_note_service import _model_note
 from tests.tts_fakes import FakeEngine, fake_registry
 
 CHAT = 42
+JPEG = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"jpeg"
 REFS = json.dumps([{"content": "はじめまして", "audios": []}], ensure_ascii=False)
 
 
@@ -205,6 +206,28 @@ def test_choosing_a_voice_synthesizes_and_sends_the_clip(engine):
     clip = json.loads(flow.state.extra["clip"])
     assert (clip["speaker"], clip["avatar"]) == ("弦巻マキ", "弦巻マキ.jpg")
     assert media_staging.read(clip["filename"]) == b"ID3mp3"
+
+
+def test_the_clip_to_listen_to_has_the_voice_avatar_as_its_cover(engine, monkeypatch, tmp_path):
+    """試聽音檔用角色頭像當封面，選角色時就看得到存進卡片後的頭像。"""
+    folder = tmp_path / "avatars"
+    folder.mkdir()
+    (folder / "弦巻マキ.jpg").write_bytes(JPEG)
+    monkeypatch.setattr(tts_service.avatar_service, "AVATARS_DIR", folder)
+    cb = Flow(engine).press("v:1")
+    (audio_call,) = cb.message.answer_audio.await_args_list
+    assert audio_call.kwargs["thumbnail"].data == JPEG
+    assert "弦巻マキ" in audio_call.kwargs["caption"]
+
+
+def test_a_voice_without_a_usable_avatar_has_no_cover(engine, monkeypatch, tmp_path):
+    folder = tmp_path / "avatars"
+    folder.mkdir()
+    (folder / "弦巻マキ.png").write_bytes(bytes([0x89]) + b"PNG")
+    monkeypatch.setattr(tts_service.avatar_service, "AVATARS_DIR", folder)
+    monkeypatch.setattr(tts_service.avatar_service, "web_avatars", lambda: ["弦巻マキ.png"])
+    cb = Flow(engine).press("v:1")
+    assert cb.message.answer_audio.await_args.kwargs["thumbnail"] is None
 
 
 def test_a_retry_is_shown(engine):

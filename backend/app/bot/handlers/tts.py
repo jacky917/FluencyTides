@@ -59,7 +59,7 @@ from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from app.infrastructure.anki.search import field_term
 from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
 from app.schemas.tg.deep_link import TTSAudioAction
-from app.services import tts_service
+from app.services import avatar_service, tts_service
 from app.services.media_commit import committed_media
 from app.services.media_staging import media_staging
 from app.services.note_service import NoteService
@@ -446,9 +446,36 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
             BufferedInputFile(audio, filename=f"{clip.speaker}.mp3"),
             title=flow.source.text[:60],
             performer=clip.speaker,
-            caption=f"要存進{field_label(flow.field_name)}嗎？",
+            thumbnail=_cover(clip.avatar),
+            caption=f"要存進{field_label(flow.field_name)}嗎？（說話者與頭像：{escape_tg(clip.speaker, 50)}）",
             reply_markup=_preview_keyboard(flow),
         )
+
+
+#: Telegram accepts an audio thumbnail only as a JPEG under 200 kB (and at most 320×320).
+#: Telegram 的音檔縮圖只接受 200 kB 以下的 JPEG（最大 320×320）。
+_COVER_MAX_BYTES = 200 * 1024
+
+
+def _cover(avatar: str) -> BufferedInputFile | None:
+    """Return the voice's avatar as the cover of the clip to listen to, or ``None`` when it cannot be one.
+
+    回傳角色頭像當試聽音檔的封面；不能當封面時回傳 ``None``。
+
+    The avatar folder holds 320×320 JPEGs cropped for the cards; anything else (a PNG, a large file, a missing file)
+    is simply left out, because the cover is only a nicety.
+
+    頭像資料夾放的是為卡片裁好的 320×320 JPEG；其他情況（PNG、太大、檔案不見）就不放封面，封面只是錦上添花。
+    """
+    path = avatar_service.avatar_path(avatar) if avatar else None
+    if path is None or path.suffix.lower() not in (".jpg", ".jpeg"):
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        logger.warning("AI 語音：讀不到頭像 %s，試聽音檔不放封面", path, exc_info=True)
+        return None
+    return BufferedInputFile(data, filename=path.name) if len(data) <= _COVER_MAX_BYTES else None
 
 
 @router.callback_query(F.data.regexp(r"^tts:[0-9a-f]+:save$"))

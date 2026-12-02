@@ -172,7 +172,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 1. `/start ttsaudio-…`：找卡片 → `tts_service.source_for` → `voice_choice`。不支援、沒有角色或連不上時直接回原因，不留下狀態。
 2. 回一則訊息：要念的文字（太長就截斷顯示），加角色按鈕（預設角色排第一，標 ⭐）與「取消」。階段 `TTSPhase.PICK` 存在 `UserState.action`，其餘內容（`_TTSFlow`：流程 ID、筆記、欄位、位置、文字與語言、角色清單、試聽檔）存在 `extra`。每個按鈕的 callback data 都是 `tts:{流程ID}:{動作}`，前一張卡的舊按鈕按了只會回「已過期」。
 3. 按角色：同一則訊息改成「⏳ 生成語音中…（弦巻マキ）」，重試時改成「⏳ 重試中（2/3）…」。階段先改成 `GENERATING`（在第一個 `await` 之前），並重新計算有效期限；這段期間再按任何按鈕都回「正在處理，請稍候」。
-4. 生成成功：用 `answer_audio` 傳 mp3 試聽，附按鈕「💾 存進卡片」「🔄 換角色重新生成」「✖️ 取消」。階段 `PREVIEW`。合成期間流程過期或被另一張卡取代時，丟掉剛合成的檔案並告知。
+4. 生成成功：用 `answer_audio` 傳 mp3 試聽（角色頭像是 320×320 的 JPEG 時當封面，說明裡寫出說話者與頭像），附按鈕「💾 存進卡片」「🔄 換角色重新生成」「✖️ 取消」。階段 `PREVIEW`。合成期間流程過期或被另一張卡取代時，丟掉剛合成的檔案並告知。
 5. 「存進卡片」：階段 `SAVING` → `committed_media` 把暫存檔存進 Anki，包住 `run_action("add_audio", …)`（失敗就撤回）→ 成功訊息，清掉狀態與暫存檔。
    - 試聽檔已經過期：回「已經過期，請重新選角色生成」，附角色按鈕。
    - Anki 暫時連不上：保留試聽檔，附「💾 再存一次」。
@@ -184,7 +184,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 ### 4.8 網頁
 
 - `ttsaudio` 加進 `WEB_DEEP_LINK_ACTIONS`；`planDeepLink` 新增 `tts-audio` 的計畫，`useCardDeepLinks` 打開 `TtsAudioDialog`。
-- `TtsAudioDialog`：顯示要念的文字 → 角色下拉（預設角色先選好）→「生成」→ `<audio>` 試聽 →「存進卡片」（`add_audio`，參數由 `lib/tts.ts` 的 `ttsSaveParams` 組）／「重新生成」。生成中按鈕停用並顯示「生成中…」。
+- `TtsAudioDialog`：顯示要念的文字 → 角色選擇（每個角色顯示頭像，和「加音檔」的頭像選項同一個元件；預設角色標 ⭐、先選好）→「生成」→ `<audio>` 試聽 →「存進卡片」（`add_audio`，參數由 `lib/tts.ts` 的 `ttsSaveParams` 組）／「重新生成」。生成中按鈕停用並顯示「生成中…」。
 - 錯誤：讀不到角色時顯示原因與「重試」；前端自己等太久（`ECONNABORTED`）時說「語音服務可能還在排隊」，不說連不到後端；試聽檔讀不到時顯示原因、停用「存進卡片」；存檔時試聽檔已過期就清掉試聽、請使用者重新生成。
 - 表達卡的 `index` 是 `none`：送 `add_audio` 時照送（handler 忽略）。
 
@@ -255,7 +255,7 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 |---|---|---|
 | R1 | NAS 的容器連不到 VoicePeak 的 VM（不同網段或防火牆） | P5 從容器裡實際打 `/health`；連不到時 TG／網頁會回 `TTS_UNREACHABLE`，其他功能不受影響 |
 | R2 | 正式機的 `.env` 沒設 `TTS_ENGINES__VOICEPEAK__BASE_URL` | 沒設時沒有任何引擎，按鈕回「日文還不支援 AI 語音」；設了但寫錯時回「語音引擎 … 的設定有誤」；上線前給 sudo 指令 |
-| R3 | 三個角色的頭像不在 NAS 上 | 沒有頭像時 `avatar` 空白，照樣能存；要不要放上 NAS 由你決定（授權只限個人使用） |
+| R3 | 三個角色的頭像不在 NAS 上 | 已放上（2026-12-03）；之後有新角色時，頭像資料夾裡沒有同名頭像就是 `avatar` 空白，照樣能存 |
 | R4 | 暫存區在 `/tmp`，重新部署會清掉 | 和網頁上傳一樣；試聽後過久才按「存進卡片」，TG 回「試聽的音檔已經過期…請重新選角色生成」並附角色按鈕，網頁清掉試聽、請使用者重新生成 |
 | R5 | `v2` 合回 `main` 時的衝突 | D7；預期衝突在 `config.py`、`.env.example`，以及 TTS 換成共用層 |
 
@@ -297,4 +297,4 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 ### 11.4 上線前要做的
 
 - 正式機後端的 `.env` 加 `TTS_ENGINES__VOICEPEAK__BASE_URL`（與 `TTS_DEFAULT_VOICES__JA`），sudo 指令另外給。
-- 三個角色的頭像要不要放上 NAS 的頭像資料夾，由使用者決定（授權只限個人使用）。
+- 三個角色的頭像（`フリモメン.jpg`、`弦巻マキ.jpg`、`水奈瀬コウ.jpg`，由 VOICEPEAK 立繪裁成 320×320）已在 2026-12-03 照使用者指示放上 NAS 的頭像資料夾（`/DATA/AppData/FluencyTides/backend/data/avatars`，不進版控；授權只限個人使用）。
