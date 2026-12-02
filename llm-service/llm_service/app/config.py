@@ -116,6 +116,17 @@ class Settings(BaseSettings):
         default="state",
         description="狀態目錄（預設模型的狀態檔放這裡）；容器內建議 /app/state 並掛到主機",
     )
+    LLMSVC_CLI_CONCURRENCY: int = Field(
+        default=0,
+        description=(
+            "命令列類端點（claude-code、antigravity）每個端點同時可以跑幾個生成；超過的排隊等。"
+            "0 表示用預設值 2（每次呼叫是一個數百 MB 的行程）"
+        ),
+    )
+    LLMSVC_HTTP_CONCURRENCY: int = Field(
+        default=0,
+        description="HTTP 類端點每個端點同時可以跑幾個生成；超過的排隊等。0 表示用預設值 8",
+    )
 
     # ====================================================================
     # 端點與白名單（鍵名沿用 FluencyTides 後端）

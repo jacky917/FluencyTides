@@ -16,6 +16,7 @@ import json
 from app.auth import AppKey
 from app.endpoints import Endpoint, ModelOption, load_endpoints, skipped_endpoints
 from app.readiness import endpoint_problem
+from app.runtime import RuntimeState
 from app.schemas import EndpointInfo, EndpointsResponse, LabelRule, ModelInfo, SkippedEndpoint
 from app.traits import default_effort, label_prefix, max_duration_seconds, traits_of
 
@@ -28,7 +29,7 @@ def _models(options: tuple[ModelOption, ...]) -> list[ModelInfo]:
     return [ModelInfo(name=option.name, efforts=list(option.efforts)) for option in options]
 
 
-def describe_endpoint(endpoint: Endpoint) -> EndpointInfo:
+def describe_endpoint(endpoint: Endpoint, runtime: RuntimeState | None = None) -> EndpointInfo:
     """Describe one endpoint in its published form.
 
     把一個端點寫成對外的形狀。
@@ -36,13 +37,15 @@ def describe_endpoint(endpoint: Endpoint) -> EndpointInfo:
     Args:
         endpoint: the endpoint
             端點
+        runtime: the service's live state, used to keep the readiness result for a short while
+            服務目前的狀態，用來把靜態檢查的結果保留一小段時間
 
     Returns:
         the description, without the key or the URL
         端點的描述，不含金鑰與網址
     """
     traits = traits_of(endpoint)
-    problem = endpoint_problem(endpoint)
+    problem = endpoint_problem(endpoint, runtime)
     return EndpointInfo(
         id=endpoint.id,
         type=endpoint.type,
@@ -78,7 +81,7 @@ def usable_endpoints(app_key: AppKey) -> list[Endpoint]:
     )
 
 
-def list_for(app_key: AppKey) -> EndpointsResponse:
+def list_for(app_key: AppKey, runtime: RuntimeState | None = None) -> EndpointsResponse:
     """Build the answer of ``GET /v1/endpoints`` for a key.
 
     替一把 key 建立 ``GET /v1/endpoints`` 的回答。
@@ -92,12 +95,14 @@ def list_for(app_key: AppKey) -> EndpointsResponse:
     Args:
         app_key: the application's key
             應用的 key
+        runtime: the service's live state, used to keep the readiness results for a short while
+            服務目前的狀態，用來把靜態檢查的結果保留一小段時間
 
     Returns:
         the endpoints this key may use, the skipped ones among them, and the content hash
         這把 key 可以用的端點、其中被跳過的，以及內容的雜湊
     """
-    endpoints = [describe_endpoint(endpoint) for endpoint in usable_endpoints(app_key)]
+    endpoints = [describe_endpoint(endpoint, runtime) for endpoint in usable_endpoints(app_key)]
     skipped = [
         SkippedEndpoint(id=endpoint_id, reason=reason)
         for endpoint_id, reason in sorted(skipped_endpoints().items())

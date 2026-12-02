@@ -56,7 +56,34 @@ Authorization: Bearer <這個應用的 key>
 - 請求與回應都是 UTF-8 的 JSON（`Content-Type: application/json`）。
 - 請求 body 有不認得的欄位時回 `422`，避免欄位名拼錯卻被悄悄忽略。
 
-### 2.4 錯誤
+### 2.4 請求 ID
+
+生成用的請求可以帶 `request_id`（建議用 UUID）。服務的 log、命令列呼叫的審計紀錄與回應都帶著它；沒帶時服務自己產生一個。
+
+- 成功的回應：body 的 `request_id`，以及 `X-Request-ID` 標頭。
+- 錯誤的回應：`X-Request-ID` 標頭（錯誤的 body 格式是固定的，不放請求 ID）。
+
+出問題時，用這個 ID 就能在兩邊的 log 對到同一個請求。
+
+### 2.5 等待時間與排隊
+
+生成是**同步**的：連線開著，等到結果回來。
+
+- 一次呼叫最久會跑多久，看 `GET /v1/endpoints` 的 `max_duration_seconds`。HTTP 類的端點約 300 秒；命令列類的端點可以到 1810 秒以上，平常是幾十秒。
+- 每個端點同時只跑固定數量的生成（`GET /v1/status` 的 `concurrency`），超過的排隊等，不會被拒絕。排隊的時間不算在 `max_duration_seconds` 裡。
+- **呼叫端的讀取逾時請設成 `max_duration_seconds` 再加一點餘裕。** 連線逾時則可以設得很短（幾秒）。
+- 連線中途斷掉，結果就丟了：服務那邊命令列的呼叫仍然會跑完，但呼叫端拿不到結果。
+
+### 2.6 重試
+
+服務自己會重試：連不上模型商、逾時、對方出錯時在網路層重試；空內容、壞 JSON、拒答時在內容層重試。這些都做完才會回錯誤。
+
+呼叫端要重試的只有一種情況：**請求根本沒有送到服務**（連線被拒、DNS 失敗、連線階段逾時）。其他情況請不要自動重送：
+
+- 等回應等到逾時、或送出後連線中斷：服務可能還在跑，重送會多花一次額度。
+- 服務回了錯誤：照 `retryable` 決定要不要稍後由上層重試，不要在 HTTP 客戶端這一層立刻重送。
+
+### 2.7 錯誤
 
 **所有**錯誤回應（包含 401、403、404、422、500）都是同一個格式：
 
@@ -104,8 +131,10 @@ Authorization: Bearer <這個應用的 key>
 | `PUT /v1/defaults/text` | 設定文字生成的預設模型 | 要 |
 | `PUT /v1/defaults/audio` | 設定帶音檔的生成的預設模型 | 要 |
 | `DELETE /v1/defaults/{slot}` | 拿掉用 API 設定的預設模型 | 要 |
+| `POST /v1/structured` | 結構化 JSON 生成 | 要 |
+| `POST /v1/check` | 試建檢查：這個組合能不能用 | 要 |
 
-生成用的端點（結構化、純文字、帶音檔）與試建檢查在後續版本加入，屬於相容的變更。
+純文字生成與帶音檔的生成在後續版本加入，屬於相容的變更。
 
 ---
 
@@ -290,6 +319,154 @@ Authorization: Bearer <這個應用的 key>
 #### `DELETE /v1/defaults/{slot}`
 
 `slot` 是 `text` 或 `audio`。拿掉這把 key 自己設的值（`scope=service` 時拿掉共用的值），退回下一層。本來就沒設也回 200。服務 `.env` 的初始值不能用 API 拿掉。
+
+### 4.5 `POST /v1/structured`
+
+用指定的端點、模型與 effort（或預設模型）生成一份符合 JSON Schema 的 JSON。
+
+請求：
+
+```json
+{
+  "endpoint": "claude-code",
+  "model": "opus",
+  "effort": "high",
+  "omit_effort": false,
+  "system_prompt": "你是一位專業的日語教師……",
+  "user_prompt": "……",
+  "response_schema": { "type": "object", "properties": { "word": { "type": "string" } }, "required": ["word"] },
+  "request_id": "5b0c5a0e-0d1c-4f0a-9a43-1f0e8a6f0c11",
+  "metadata": { "route_key": "jp_verb_pair" }
+}
+```
+
+| 欄位 | 必填 | 說明 |
+|---|---|---|
+| `endpoint` | 否 | 端點 ID。**和 `model` 一起給，或兩個都不給**：都不給就用預設模型（§4.4）；只給一個是 422 |
+| `model` | 否 | 模型名。`(model, effort)` 必須在這個端點的白名單內，否則 `LLM_CONFIG` |
+| `effort` | 否 | 思考深度。有給 `model` 時才能給。沒給時由服務決定（見下） |
+| `omit_effort` | 否 | `true` 表示明確不傳 effort。有給 `model` 時才能給，而且不能和 `effort` 同時給 |
+| `system_prompt` | 是 | 系統提示，原樣交給模型 |
+| `user_prompt` | 是 | 使用者輸入，原樣交給模型 |
+| `response_schema` | 是 | JSON Schema。可以直接給 Pydantic 的 `model_json_schema()`；`$defs`／`$ref` 由服務展平 |
+| `request_id` | 否 | 見 §2.4 |
+| `metadata` | 否 | 字串對字串的標記，只進 log 與審計紀錄，不影響生成 |
+
+**effort 的規則**
+
+| 請求 | 模型在白名單裡的寫法 | 結果 |
+|---|---|---|
+| 給了 `effort` | 寫了 effort（`opus@low\|high`） | 用請求的值；不在清單裡回 `LLM_CONFIG` |
+| 給了 `effort` | 沒寫 effort（`haiku`） | `LLM_CONFIG`：這個模型不使用 effort |
+| `omit_effort: true` | 沒寫 effort | 不傳 effort |
+| `omit_effort: true` | 寫了 effort | `LLM_CONFIG`：這個模型必須帶 effort |
+| 都沒給 | 寫了 effort | 用端點的預設 effort（`GET /v1/endpoints` 的 `default_effort`）；它不在這個模型的清單裡時回 `LLM_CONFIG` |
+| 都沒給 | 沒寫 effort | 不傳 effort |
+| 給了 `effort` | 端點不支援 effort | `LLM_CONFIG` |
+
+回應 200：
+
+```json
+{
+  "request_id": "5b0c5a0e-0d1c-4f0a-9a43-1f0e8a6f0c11",
+  "parsed_data": { "word": "海" },
+  "raw_content": "{\"word\": \"海\"}",
+  "model_label": "(claude-code)opus@high",
+  "endpoint": "claude-code",
+  "model": "opus",
+  "effort": "high",
+  "resolved_from": "request",
+  "attempt_count": 1,
+  "duration_ms": 35120
+}
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `parsed_data` | 解析後的 JSON |
+| `raw_content` | 模型回傳的原始文字 |
+| `model_label` | 實際用的模型的標籤（§6） |
+| `endpoint`、`model`、`effort` | **實際用的值**。`effort` 沒有傳給模型時為 `null` |
+| `resolved_from` | 這次的端點與模型是誰決定的：`request`（請求自己給的）、`app_default`（這把 key 設的預設）、`service_default`（整個服務共用的預設，或服務 `.env` 的初始值） |
+| `attempt_count` | 內容層一共試了幾次，從 1 起算 |
+| `duration_ms` | 服務處理這個請求花的毫秒數，含排隊等待 |
+
+不管模型是誰決定的，回應裡的 `endpoint`、`model`、`effort`、`model_label` 都是實際用的值。要記錄「這是哪個模型生成的」，請用回應裡的值，不要用送出前查到的預設。
+
+服務對模型的輸出做什麼檢查，取決於端點類型：
+
+| 端點類型 | 服務做的檢查 |
+|---|---|
+| `claude-code`、`antigravity` | 命令列工具自己強制 schema，服務再用 JSON Schema 複核一次；不合格時把原因附回提示再試 |
+| `openai`、`gemini-native` | 請模型商依 schema 輸出，服務只確認回來的是合法的 JSON 物件，不再對照 schema 複核 |
+
+所以**呼叫端仍然要自己驗證 `parsed_data`**（例如用 Pydantic 模型）。
+
+失敗時的狀態碼與代碼：
+
+| 情況 | 狀態碼 | `error_code` |
+|---|---|---|
+| 端點不存在、模型或 effort 不在白名單、金鑰沒設、找不到命令列工具 | 502 | `LLM_CONFIG` |
+| 沒有指定模型，服務也沒有設定預設模型；或預設模型現在用不了 | 502 | `LLM_CONFIG` |
+| 請求指定了這把 key 不能用的端點 | 403 | `LLM_CONFIG` |
+| `endpoint` 與 `model` 只給了一個、少了必填欄位、有不認得的欄位 | 422 | `LLM_REJECTED` |
+| 模型商那邊的失敗 | 502 | `LLM_UNREACHABLE`、`LLM_TIMEOUT`、`LLM_RATE_LIMITED`、`LLM_QUOTA`、`LLM_REJECTED`、`LLM_UPSTREAM` |
+| 模型拒答 | 502 | `LLM_REFUSAL` |
+| 重試用完仍沒有合格的輸出 | 502 | `LLM_RETRY_EXHAUSTED` |
+| 服務正在關機 | 503 | `LLM_UPSTREAM` |
+
+### 4.6 `POST /v1/check`
+
+確認一個端點、模型與 effort 的組合能不能用。適合在「把這個組合存成設定」之前呼叫。
+
+```json
+{ "endpoint": "claude-code", "model": "opus", "effort": "high", "omit_effort": false, "audio": false, "probe": "config" }
+```
+
+| 欄位 | 必填 | 說明 |
+|---|---|---|
+| `endpoint`、`model` | 是 | 要檢查的組合 |
+| `effort`、`omit_effort` | 否 | 規則同 §4.5 |
+| `audio` | 否 | `true` 表示檢查的是音訊白名單 |
+| `probe` | 否 | `config`（預設）或 `auth`，見下 |
+
+| `probe` | 做什麼 | 花不花額度 |
+|---|---|---|
+| `config` | 靜態檢查：端點存在、這把 key 可以用、組合在白名單內、金鑰有設、命令列工具找得到、token 的格式、工作目錄建得出來 | 不花 |
+| `auth` | 靜態檢查之外，再用這個模型送一個最小的真實請求，確認真的能通過認證 | **花**。只在使用者明確要求時用 |
+
+回應 200：
+
+```json
+{
+  "ok": true,
+  "model_label": "(claude-code)opus@high",
+  "endpoint": "claude-code",
+  "model": "opus",
+  "effort": "high",
+  "detail": {
+    "cli_path": "/home/apiuser/.local/bin/claude",
+    "effort": "high",
+    "oauth_token_configured": true,
+    "oauth_token_format_ok": true,
+    "oauth_token_format_error": null,
+    "cli_version": "2.1.0 (Claude Code)",
+    "account": { "status": "ok", "logged_in": true, "subscription_type": null, "auth_method": "oauth_token", "api_provider": "firstParty" }
+  }
+}
+```
+
+- **靜態檢查沒通過時回錯誤**（幾乎都是 `LLM_CONFIG`），不是 `ok: false`。
+- `detail` 的內容依端點類型而不同，呼叫端不該依賴特定的鍵一定存在：
+  - 命令列類端點：`cli_path`、`effort`、`cli_version`（讀不到時是 `cli_version_error`）、`account`。
+  - `claude-code` 另有 `oauth_token_configured`、`oauth_token_format_ok`、`oauth_token_format_error`。**不含 token 本身。**
+  - `account` 只有不會識別身分的欄位。以 token 認證時 `subscription_type` 是 `null`，而且 `logged_in: true` 只代表「token 有設定」；要確認 token 真的有效，用 `probe=auth`。
+  - HTTP 類端點：`probe=config` 時 `detail` 是空的。
+- `probe=auth` 時 `detail` 多一個 `auth_check`。那個請求失敗時**仍然回 200**（靜態檢查通過了），結果寫在裡面：
+
+```json
+{ "auth_check": { "status": "failed", "detail": "金鑰無效（401）", "error_code": "LLM_CONFIG" } }
+```
 
 ---
 

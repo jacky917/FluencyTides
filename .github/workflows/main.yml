@@ -10,11 +10,15 @@
 #   1. 偵測哪些路徑發生變更 (detect-changes)
 #   2. 後端：Lint + 測試 → Build & Push Docker Image → 觸發 Portainer stack webhook 重新佈署
 #   3. 前端：Type Check → Build & Push Docker Image → 觸發 Portainer stack webhook 重新佈署
+#   3b. LLM 服務：Lint + 測試 → Build & Push Docker Image → 觸發 Portainer stack webhook 重新佈署
+#       （llm-service/ 是獨立的子專案；它的 webhook secret 還沒設定時，部署這一步會跳過）
 #   4. deploy 輪詢後端 /api/health 與前端 /version.json，回報的 git_sha 等於本次 commit 才算成功
 #
 # 所需 GitHub Secrets (在 Settings → Secrets and variables → Actions 中設定)：
 #   - PORTAINER_WEBHOOK_BACKEND  : 後端 stack（fluencytides-backend）的 GitOps webhook URL
 #   - PORTAINER_WEBHOOK_FRONTEND : 前端 stack（fluencytides-frontend）的 GitOps webhook URL
+#   - PORTAINER_WEBHOOK_LLM_SERVICE : LLM 服務 stack（fluencytides-llm-service）的 GitOps webhook URL。
+#                                  stack 建好之前可以不設，部署時會跳過這一步並提醒
 #   - CF_ACCESS_CLIENT_ID        : Cloudflare Zero Trust Client ID
 #   - CF_ACCESS_CLIENT_SECRET    : Cloudflare Zero Trust Client Secret
 #
@@ -243,17 +247,59 @@ jobs:
           platforms: linux/amd64,linux/arm64
 
   # =============================================================================
+  # Job 5b: LLM 服務 Docker Image 建構 & 推送至 GHCR
+  # =============================================================================
+  llm-service-docker:
+    runs-on: ubuntu-latest
+    # 非 PR 且 LLM 服務有變更時執行；lint 與測試必須先通過
+    needs: [ detect-changes, llm-service-lint-test ]
+    if: needs.detect-changes.outputs.llm_service == 'true'
+    # 映像含 Claude Code CLI 的安裝層；arm64 在 QEMU 下建置，沒有快取時比較慢
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push LLM Service Image
+        uses: docker/build-push-action@v7
+        with:
+          # 建置範圍只有服務自己的資料夾：它不 import backend/ 的任何東西
+          context: ./llm-service/llm_service
+          file: ./llm-service/llm_service/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/jacky917/fluencytides-llm-service:latest
+            ghcr.io/jacky917/fluencytides-llm-service:${{ github.sha }}
+          # 寫入映像，GET /health 回報此值
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          # 和後端分開的快取範圍，兩個映像的快取不互相擠掉
+          cache-from: type=gha,scope=llm-service
+          cache-to: type=gha,mode=max,scope=llm-service
+          platforms: linux/amd64,linux/arm64
+
+  # =============================================================================
   # Job 6: 觸發 Portainer Webhook → 自動重新佈署容器
   # =============================================================================
   deploy:
     runs-on: ubuntu-latest
-    needs: [ detect-changes, backend-docker, frontend-docker ]
+    needs: [ detect-changes, backend-docker, frontend-docker, llm-service-docker ]
     # 使用 always() 確保即使某個 docker job 被 skip 也能執行
     # 條件：至少有一個 docker job 成功完成 (非 skip/failure)
     if: |
       always() &&
       github.event_name != 'pull_request' &&
-      (needs.backend-docker.result == 'success' || needs.frontend-docker.result == 'success')
+      (needs.backend-docker.result == 'success' || needs.frontend-docker.result == 'success' ||
+       needs.llm-service-docker.result == 'success')
     env:
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -294,6 +340,22 @@ jobs:
           EOF
           chmod +x "$RUNNER_TEMP/trigger_webhook.sh"
 
+      - name: Trigger LLM Service Redeploy
+        # 排在後端之前：新的後端要連得到服務才能生成。
+        # 服務不對外，CI 打不到它的 /health，所以這裡只觸發重建，不輪詢版本；
+        # 它上線了沒有，看後端 /api/health 回報的 llm_service（後端即時去問服務）。
+        # stack 還沒建（secret 沒設）時跳過並提醒，不讓整個部署失敗：
+        # v2 合回 main 的第一次，服務還是 deploy_remote.sh 建的那個容器在跑。
+        if: needs.llm-service-docker.result == 'success'
+        env:
+          WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_LLM_SERVICE }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::warning::PORTAINER_WEBHOOK_LLM_SERVICE 未設定：LLM 服務的映像已推送，但沒有觸發重新部署。請在 Portainer 建好 fluencytides-llm-service 的 stack 並設定這個 secret。"
+            exit 0
+          fi
+          "$RUNNER_TEMP/trigger_webhook.sh" llm-service "$WEBHOOK_URL"
+
       - name: Trigger Backend Redeploy
         # 僅當後端 image 成功推送時才觸發
         if: needs.backend-docker.result == 'success'
@@ -328,5 +390,6 @@ jobs:
           echo "  Commit:   ${{ github.sha }}"
           echo "  Branch:   ${{ github.ref_name }}"
           echo "  Backend:  ${{ needs.backend-docker.result }}"
+          echo "  LLM svc:  ${{ needs.llm-service-docker.result }}"
           echo "  Frontend: ${{ needs.frontend-docker.result }}"
           echo "============================================="

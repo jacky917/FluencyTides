@@ -859,21 +859,35 @@ LLM_ENDPOINTS__AUDIO__MODELS=["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemi
 
 依你的規範，正式機的 `.env` 不直接改；`v2` 第一次布建到正式機之前我會給完整的 sudo 指令（§9.0 的第 2 步）。正式機後端的 `.env` 在上線時只加不刪，搬走的舊鍵等跑穩才清。形狀大概是這樣（實際的鍵值到時候才填）：
 
+建服務的資料夾：
+
 ```bash
-sudo install -d -m 700 /DATA/AppData/LLMService
+sudo install -d -m 755 /DATA/AppData/LLMService
+```
+
+建 `.env`，擁有者與權限比照後端的 `.env`。`deploy_remote.sh` 是以登入的使用者執行 `docker compose`，由它讀 `env_file`，所以這個檔要和後端的 `.env` 一樣讀得到（不能是只有 root 能讀的 600）：
+
+```bash
+sudo install -m "$(stat -c %a /DATA/AppData/FluencyTides/backend/.env)" -o "$(stat -c %u /DATA/AppData/FluencyTides/backend/.env)" -g "$(stat -c %g /DATA/AppData/FluencyTides/backend/.env)" /dev/null /DATA/AppData/LLMService/.env
+```
+
+建 log 與狀態目錄。容器以 uid 1000 執行，這兩個目錄要讓它可以寫；狀態目錄之後會放 Codex 的登入憑證，權限收緊：
+
+```bash
+sudo install -d -m 755 -o 1000 -g 1000 /DATA/AppData/LLMService/logs
 ```
 
 ```bash
-sudo install -m 600 /dev/null /DATA/AppData/LLMService/.env
+sudo install -d -m 700 -o 1000 -g 1000 /DATA/AppData/LLMService/state
 ```
 
-```bash
-sudo install -d -m 700 /DATA/AppData/LLMService/state
-```
+備份後端的 `.env`（之後只加不刪）：
 
 ```bash
-sudo cp -p /DATA/AppData/FluencyTides/backend/.env /DATA/AppData/FluencyTides/backend/.env.bak-20261201
+sudo cp -p /DATA/AppData/FluencyTides/backend/.env /DATA/AppData/FluencyTides/backend/.env.bak-20261203
 ```
+
+`.env` 的內容照 `llm-service/llm_service/.env.example` 填；要填哪些值，等 L2 做完、後端的設定確定之後我會列出完整的對照。
 
 本機的 `backend/.env`（先備份）與 `backend/.env.example` 會在同一個階段一起改。
 
@@ -1315,7 +1329,7 @@ ruff check app scripts tests
 |---|---|
 | `detect-changes` | 多一個 filter：`llm-service/**` |
 | `llm-service-lint-test` | 比照 `backend-lint-test`：Python 3.13、`requirements.lock`、ruff、pytest |
-| `llm-service-docker` | 比照 `backend-docker`：建 `ghcr.io/jacky917/llm-service`，amd64＋arm64，帶 `GIT_SHA`。Claude Code CLI 的安裝層放在複製原始碼之前，和現在一樣吃快取 |
+| `llm-service-docker` | 比照 `backend-docker`：建 `ghcr.io/jacky917/fluencytides-llm-service`，amd64＋arm64，帶 `GIT_SHA`。Claude Code CLI 的安裝層放在複製原始碼之前，和現在一樣吃快取 |
 | `deploy` | 多一個 webhook（secret `PORTAINER_WEBHOOK_LLM_SERVICE`）與上線確認。這個 secret 還沒設定時跳過服務那一步，不讓整個部署失敗：合回 `main` 的第一次，服務的 stack 還不存在（§9.0 第 10 步） |
 
 上線確認的問題：服務不對外，CI 打不到它的 `/health`。做法是讓後端的 `/api/health` 多回一個 `llm_service.git_sha`（後端即時去問服務），CI 輪詢這個值。服務單獨部署時也適用。
@@ -1340,7 +1354,7 @@ compose 的形狀：
 name: llm-service
 services:
   llm-service:
-    image: ghcr.io/jacky917/llm-service:latest
+    image: ghcr.io/jacky917/fluencytides-llm-service:latest
     container_name: llm-service
     restart: unless-stopped
     env_file:
@@ -1431,7 +1445,7 @@ networks:
 | D12 | 純文字生成何時做 | **L5**，而且 CLI 兩項要實測後才知道做不做得到（§4.3） | 提前；或等真的有應用要用再做 |
 | D13 | 聽音檔的三種送法之間的差異 | **逐字保留**現在的擺法，只接受 §4.4 列的兩處不得不變的地方 | 趁機統一（例如 Gemini 也改用系統提示）：比較乾淨，但評分的結果可能跟著變，要另外比對 |
 | D14 | 設定錯誤從「建客戶端時」變成「呼叫時」才出現（§7.6） | **接受**；寫入設定前仍然用 `/v1/check` 檢查 | 每次建客戶端都先打一次 `/v1/check`：行為和現在完全一樣，但每次生成多一個請求 |
-| D15 | 名稱與埠 | 服務名 `llm-service`、埠 8100、映像 `ghcr.io/jacky917/llm-service`、主機目錄 `/DATA/AppData/LLMService` | 你有偏好的名字就換 |
+| D15 | 名稱與埠 | 服務名 `llm-service`、埠 8100、主機目錄 `/DATA/AppData/LLMService`。映像實作時改成 `ghcr.io/jacky917/fluencytides-llm-service`（§14.1） | 你有偏好的名字就換 |
 | D16 | 分支與順序 | **已決定**：以整合分支 `v2` 為基準，從 `v2` 開分支、做完合回 `v2`，不對 `main` 開 PR；`v2` 全部確認完才合回 `main`（§9.0） | — |
 | D17 | 預設模型的範圍（§4.10） | **每把 key 各自一份，沒設才用整個服務共用的**；改共用的那一層要管理權限 | 只有一份共用的：最簡單，但一個應用改了，其他應用跟著換模型 |
 | D18 | OpenAI 官方 API 的類型名（§2.1.1） | **新增 `openai-native`**，`openai` 保留原意（OpenAI 相容），現有 `.env` 的行不用改 | 把 `openai` 改名成 `openai-compatible`、官方的用 `openai`：名字最準，但現有的每一行都要改；或不另開類型，官方的繼續當成相容端點用（那就沒有 effort，也不是你說的七種） |
@@ -1497,8 +1511,8 @@ networks:
 
 | 階段 | 狀態 | commit | 備註 |
 |---|---|---|---|
-| L0 契約與骨架 | ✅ 完成（2026-12-02） | `feat: LLM 服務的骨架…（L0）` | 167 個測試；後端沒有動 |
-| L1 服務的文字生成 | 未開始 | | |
+| L0 契約與骨架 | ✅ 完成（2026-12-02） | `47d9a36` | 167 個測試；後端沒有動 |
+| L1 服務的文字生成 | ✅ 完成（2026-12-03） | `feat: LLM 服務的文字生成…（L1）` | 745 個測試；後端沒有動。映像還沒有實際建過（見 §14.2） |
 | L2 後端加上走 HTTP 的客戶端 | 未開始 | | |
 | L3 聽音檔的評分 | 未開始 | | |
 | L4 刪掉後端舊的那套 | 未開始 | | |
@@ -1518,3 +1532,22 @@ networks:
 | L0 | API key 沒寫 `ENDPOINTS` 時，這把 key 什麼端點都不能用（要開放全部得明確寫 `*`） | 這個服務握有訂閱 token，預設不該是全部開放 |
 | L0 | 路徑不存在、方法不對、服務內部錯誤（404／405／500）也用契約的錯誤格式回應 | 呼叫端一律看 body，不該有例外 |
 | L0 | `requirements.lock` 是從後端的鎖定檔取出服務需要的套件與版本，不是用 `uv` 重新解析 | 開發機沒有裝 `uv`。版本和後端完全相同；之後要升級時照 `requirements.txt` 開頭的指令重產 |
+| L1 | 客戶端一律由「端點＋模型」建立：`model` 與 `endpoint` 變成必填，拿掉讀 `LLM_PROVIDER`／`LLM_API_KEY`／`LLM_BASE_URL`／`LLM_MODEL_NAME` 的那條路 | 服務沒有後端那套舊式單組設定（§6.1）。生成、重試、分類的程式沒有動；搬過來的測試改成用端點建客戶端 |
+| L1 | 三則訊息的措辭變了：不支援 effort 時是「effort 僅 claude-code, antigravity 類端點支援（… 不支援）」；claude 不認得模型時把「請確認 LLM_MODEL_NAME 為…」改成「請確認模型名為…」 | 原本的句子提到後端的設定名，服務裡沒有那些設定。生成腳本比對的三個字串（`Quota`、跳句的識別字串、`PROHIBITED_CONTENT`）都沒有動 |
+| L1 | `anthropic` 的佔位客戶端沒有搬 | 服務裡還不能定義 `anthropic` 類的端點，佔位搬過來也走不到。N1 直接寫實作 |
+| L1 | 映像叫 `ghcr.io/jacky917/fluencytides-llm-service`，容器與 stack 叫 `fluencytides-llm-service`（計畫書 D15 原本寫 `ghcr.io/jacky917/llm-service`）。後端連的位址仍是 `http://llm-service:8100`（網路別名） | `deploy_remote.sh` 的映像名與容器名都是 `fluencytides-<目標>`，照這個規則就不用替服務另外寫一套；搬到獨立 repo 時再改名 |
+| L1 | 生成的回應與錯誤回應都帶 `X-Request-ID` 標頭 | 錯誤的 body 格式是固定的，放不進請求 ID；出問題時要能用它對兩邊的 log |
+| L1 | 併發上限的設定是兩個鍵（`LLMSVC_CLI_CONCURRENCY`、`LLMSVC_HTTP_CONCURRENCY`），不是每個端點各一個 | 端點 ID 可以有 `-`（`claude-code`），不適合當環境變數名的一部分；兩個鍵已經夠用 |
+| L1 | `POST /v1/check` 的 `probe=auth` 失敗時回 200，結果寫在 `detail.auth_check` | 靜態檢查通過了才會走到這一步；呼叫端要的是「探測的結果」，不是把探測失敗當成這個請求失敗 |
+| L1 | 主機上 `.env` 的權限不能是只有 root 能讀的 600（§6.1 的指令已更正） | `deploy_remote.sh` 是以登入的使用者執行 `docker compose`，由它讀 `env_file`；後端的 `.env` 現在就是這樣讀的 |
+| L1 | CI 部署服務時不輪詢版本 | 服務不對外，CI 打不到它的 `/health`。L2 會讓後端的 `/api/health` 回報服務的版本 |
+
+### 14.2 還沒有驗證的事
+
+| 事項 | 為什麼還沒驗證 | 什麼時候會知道 |
+|---|---|---|
+| 服務的映像建不建得起來 | 開發機沒有裝 Docker | 第一次在正式機執行 `./deploy_remote.sh llm-service` 時（§9.0 第 3 步）。那一步不影響正在跑的後端 |
+| 映像裡的 Claude Code CLI 能不能用 token 認證 | 同上，而且要花一點額度 | §9.0 第 4 步的 `probe=auth`，要你同意才跑 |
+| `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`，沒有實際連過正式機 | 同上 |
+| CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
+| Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |

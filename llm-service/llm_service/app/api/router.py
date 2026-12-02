@@ -13,16 +13,21 @@ import logging
 import os
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
-from app import defaults
+from app import defaults, diagnostics, generation
 from app.auth import AppKey, authenticate
 from app.catalog import describe_endpoint, list_for, usable_endpoints
 from app.config import CONTRACT_VERSION, SERVICE_NAME, SERVICE_VERSION
 from app.defaults import DefaultChoice
+from app.endpoints import Endpoint
 from app.errors import FailureKind, LLMServiceError, ServiceBaseError
 from app.errors.api import ApiError
+from app.readiness import trial_client
+from app.runtime import RuntimeState
 from app.schemas import (
+    CheckRequest,
+    CheckResponse,
     DefaultSlot,
     DefaultsResponse,
     EndpointsResponse,
@@ -32,6 +37,8 @@ from app.schemas import (
     SetAudioDefaultRequest,
     SetTextDefaultRequest,
     StatusResponse,
+    StructuredRequest,
+    StructuredResponse,
 )
 from app.selection import check_selection
 from app.traits import traits_of
@@ -44,9 +51,9 @@ router = APIRouter()
 # Baked in at image build time via the Dockerfile's GIT_SHA build arg.
 _UNKNOWN_SHA = "unknown"
 
-# 服務啟動的時間，給 /v1/status 用
-# When the service started, for /v1/status.
-_STARTED_AT = defaults.now_iso()
+# 回應帶著請求 ID 的標頭名
+# The response header that carries the request ID.
+REQUEST_ID_HEADER = "X-Request-ID"
 
 # 每個需要認證的路由都可能回這幾種錯誤
 # The error answers every authenticated route can give.
@@ -98,6 +105,30 @@ def current_app_key(authorization: Annotated[str | None, Header()] = None) -> Ap
 CurrentKey = Annotated[AppKey, Depends(current_app_key)]
 
 
+def current_runtime(request: Request) -> RuntimeState:
+    """Return the live state of the running service (a FastAPI dependency).
+
+    回傳執行中的服務目前的狀態（FastAPI 的依賴）。
+
+    Args:
+        request: the request being served
+            正在處理的請求
+
+    Returns:
+        the state kept on the application object; created on first use when the application was built without
+        its lifespan (as some tests do)
+        掛在應用物件上的狀態；應用沒有經過 lifespan 建立時（部分測試）在第一次用到時建立
+    """
+    runtime = getattr(request.app.state, "runtime", None)
+    if runtime is None:
+        runtime = RuntimeState()
+        request.app.state.runtime = runtime
+    return runtime
+
+
+CurrentRuntime = Annotated[RuntimeState, Depends(current_runtime)]
+
+
 @router.get(
     "/health",
     response_model=HealthResponse,
@@ -130,7 +161,7 @@ async def health() -> HealthResponse:
     ),
     tags=["端點"],
 )
-async def list_endpoints(app_key: CurrentKey) -> EndpointsResponse:
+async def list_endpoints(app_key: CurrentKey, runtime: CurrentRuntime) -> EndpointsResponse:
     """List the endpoints the calling key may use.
 
     列出呼叫的 key 可以用的端點。
@@ -138,12 +169,14 @@ async def list_endpoints(app_key: CurrentKey) -> EndpointsResponse:
     Args:
         app_key: the calling application's key
             呼叫的應用的 key
+        runtime: the service's live state
+            服務目前的狀態
 
     Returns:
         the endpoints, the skipped ones, and the content hash
         端點、被跳過的端點，以及內容的雜湊
     """
-    return list_for(app_key)
+    return list_for(app_key, runtime)
 
 
 @router.get(
@@ -154,7 +187,7 @@ async def list_endpoints(app_key: CurrentKey) -> EndpointsResponse:
     description="給儀表板與診斷用：每個端點的靜態檢查結果、進行中的請求數、最近一次成功與失敗。不打任何模型商。",
     tags=["服務"],
 )
-async def status(app_key: CurrentKey) -> StatusResponse:
+async def status(app_key: CurrentKey, runtime: CurrentRuntime) -> StatusResponse:
     """Report the state of the service and of the endpoints the calling key may use.
 
     回報服務的狀態，以及呼叫的 key 可以用的各端點的狀態。
@@ -162,6 +195,8 @@ async def status(app_key: CurrentKey) -> StatusResponse:
     Args:
         app_key: the calling application's key
             呼叫的應用的 key
+        runtime: the service's live state
+            服務目前的狀態
 
     Returns:
         the service's build and start time, and one entry per endpoint
@@ -169,14 +204,21 @@ async def status(app_key: CurrentKey) -> StatusResponse:
     """
     endpoints = []
     for endpoint in usable_endpoints(app_key):
-        info = describe_endpoint(endpoint)
+        info = describe_endpoint(endpoint, runtime)
+        state = runtime.state_of(endpoint)
         endpoints.append(
             EndpointStatus(
                 id=endpoint.id,
                 type=endpoint.type,
                 ready=info.ready,
                 problem=info.problem,
-                concurrency=traits_of(endpoint).concurrency,
+                in_flight=state.in_flight,
+                queued=state.queued,
+                concurrency=state.concurrency,
+                last_success_at=state.last_success_at,
+                last_failure_at=state.last_failure_at,
+                last_failure_code=state.last_failure_code,
+                detail=await _cli_detail(endpoint, runtime) if info.ready else {},
             )
         )
     return StatusResponse(
@@ -184,10 +226,40 @@ async def status(app_key: CurrentKey) -> StatusResponse:
         version=SERVICE_VERSION,
         contract_version=CONTRACT_VERSION,
         git_sha=git_sha(),
-        started_at=_STARTED_AT,
+        started_at=runtime.started_at,
         app=app_key.name,
         endpoints=endpoints,
     )
+
+
+async def _cli_detail(endpoint: Endpoint, runtime: RuntimeState) -> dict[str, object]:
+    """Describe the CLI behind an endpoint: its path, settings and version; empty for other endpoints.
+
+    描述端點背後的 CLI：路徑、設定與版本；其他端點為空。
+
+    The version is probed once and remembered until the service restarts; a failed probe is tried again next
+    time.
+
+    版本只探測一次，記到服務重啟為止；探測失敗的話下次再試。
+    """
+    if not traits_of(endpoint).is_cli:
+        return {}
+    try:
+        client = trial_client(endpoint)
+    except ServiceBaseError:
+        return {}
+    if client is None:
+        return {}
+    detail = diagnostics.describe_cli(client)
+    cli_path = detail.get("cli_path")
+    if isinstance(cli_path, str):
+        version = runtime.cli_version(cli_path)
+        if version is None:
+            version = await diagnostics.probe_cli_version(client)
+            if "cli_version" in version:
+                runtime.remember_cli_version(cli_path, version)
+        detail.update(version)
+    return detail
 
 
 # ============================================================================
@@ -466,3 +538,140 @@ async def delete_default(
         scope_name = "服務共用" if owner is None else "自己的"
         logger.info("預設模型已拿掉：應用 %s 拿掉 %s（%s）", app_key.name, slot, scope_name)
     return _defaults_view(app_key)
+
+
+# ============================================================================
+# 生成與試建檢查
+# ============================================================================
+
+
+@router.post(
+    "/v1/structured",
+    response_model=StructuredResponse,
+    responses={**_ERROR_RESPONSES, 503: {"model": ErrorResponse, "description": "服務正在關機"}},
+    summary="結構化 JSON 生成",
+    description=(
+        "用指定的端點、模型與 effort（或預設模型）生成一份符合 response_schema 的 JSON。"
+        "連線會開著等到結果回來；最久等多久看 GET /v1/endpoints 的 max_duration_seconds。"
+        "回應與錯誤回應都帶 X-Request-ID 標頭。"
+    ),
+    tags=["生成"],
+)
+async def structured(
+    body: StructuredRequest, request: Request, response: Response, app_key: CurrentKey, runtime: CurrentRuntime
+) -> StructuredResponse:
+    """Generate structured JSON.
+
+    生成結構化 JSON。
+
+    Args:
+        body: the choice of model, the prompts and the schema
+            模型的選擇、提示詞與 schema
+        request: the request being served (the request ID is noted on it for the error handlers)
+            正在處理的請求（請求 ID 記在上面，給錯誤處理用）
+        response: the response being built (the request ID header is set on it)
+            正在建立的回應（請求 ID 的標頭設在上面）
+        app_key: the calling application's key
+            呼叫的應用的 key
+        runtime: the service's live state
+            服務目前的狀態
+
+    Returns:
+        the parsed JSON, the raw text, and which model really produced it
+        解析後的 JSON、原始文字，以及實際是哪個模型生成的
+
+    Raises:
+        ApiError: with status 403 if the request names an endpoint this key may not use, or 503 while the
+            service is shutting down
+            若請求指定了這把 key 不能用的端點（403），或服務正在關機（503）
+        LLMServiceError: on any failed generation or configuration problem
+            任何生成失敗或設定問題
+    """
+    request_id = generation.new_request_id(body.request_id)
+    request.state.request_id = request_id
+    response.headers[REQUEST_ID_HEADER] = request_id
+    resolved = generation.resolve(
+        app_key, endpoint=body.endpoint, model=body.model, effort=body.effort, omit_effort=body.omit_effort
+    )
+    outcome = await generation.generate_structured(
+        runtime,
+        app_key,
+        resolved,
+        system_prompt=body.system_prompt,
+        user_prompt=body.user_prompt,
+        response_schema=body.response_schema,
+        request_id=request_id,
+        metadata=body.metadata,
+    )
+    selection = resolved.selection
+    return StructuredResponse(
+        request_id=request_id,
+        parsed_data=outcome.result.parsed_data,
+        raw_content=outcome.result.raw_content,
+        model_label=outcome.result.model_name,
+        endpoint=selection.endpoint.id,
+        model=selection.model,
+        effort=selection.effort,
+        resolved_from=resolved.resolved_from,  # type: ignore[arg-type]
+        attempt_count=outcome.result.attempt_count,
+        duration_ms=outcome.duration_ms,
+    )
+
+
+@router.post(
+    "/v1/check",
+    response_model=CheckResponse,
+    responses=_ERROR_RESPONSES,
+    summary="試建檢查",
+    description=(
+        "確認一個端點、模型與 effort 的組合能不能用。probe=config（預設）只做靜態檢查，不花額度："
+        "端點存在、這把 key 可以用、組合在白名單內、金鑰與命令列工具都在。"
+        "probe=auth 另外送一個最小的真實請求，會花額度。"
+        "靜態檢查沒通過時回錯誤；probe=auth 的請求失敗時仍回 200，結果寫在 detail.auth_check。"
+    ),
+    tags=["生成"],
+)
+async def check(body: CheckRequest, app_key: CurrentKey, runtime: CurrentRuntime) -> CheckResponse:
+    """Check that a combination of endpoint, model and effort can be used.
+
+    確認一個端點、模型與 effort 的組合能不能用。
+
+    Args:
+        body: the combination to check and how far to probe
+            要檢查的組合，以及要探測到什麼程度
+        app_key: the calling application's key
+            呼叫的應用的 key
+        runtime: the service's live state
+            服務目前的狀態
+
+    Returns:
+        the label of the combination and what the probes found
+        這個組合的標籤，以及探測的結果
+
+    Raises:
+        ApiError: with status 403 if this key may not use the endpoint
+            若這把 key 不能用這個端點，狀態碼 403
+        LLMServiceError: with kind ``CONFIG`` if a static check fails
+            若靜態檢查沒通過，類型為 ``CONFIG``
+    """
+    selection = check_selection(
+        app_key, body.endpoint, body.model, effort=body.effort, omit_effort=body.omit_effort, audio=body.audio
+    )
+    detail: dict[str, object] = {}
+    if not selection.audio:
+        client = generation.build_client(selection)
+        detail.update(diagnostics.describe_cli(client))
+        if "cli_path" in detail:
+            detail.update(await diagnostics.probe_cli_version(client))
+            detail["account"] = await diagnostics.probe_account(client)
+        if body.probe == "auth":
+            logger.info("認證探測（會花額度）：應用 %s，%s", app_key.name, selection.model_label)
+            async with runtime.slot(selection.endpoint):
+                detail["auth_check"] = await diagnostics.probe_auth(client)
+    return CheckResponse(
+        model_label=selection.model_label,
+        endpoint=selection.endpoint.id,
+        model=selection.model,
+        effort=selection.effort,
+        detail=detail,
+    )

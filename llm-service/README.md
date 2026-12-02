@@ -57,3 +57,30 @@ python -m pytest tests -q
 ```bash
 python scripts/export_openapi.py
 ```
+
+## 部署
+
+映像與容器的名字：
+
+| 項目 | 名字 |
+|---|---|
+| 映像 | `ghcr.io/jacky917/fluencytides-llm-service` |
+| 容器、compose 專案、Portainer stack | `fluencytides-llm-service` |
+| Docker 網路內的位址 | `http://llm-service:8100`（`fluencytides_net` 上的別名） |
+| 主機上的設定與資料 | `/DATA/AppData/LLMService/`（`.env`、`logs/`、`state/`） |
+
+服務不開埠到主機，也不經外網對外。
+
+用 repo 根目錄的腳本從開發機部署到正式機（在正式機上建映像，不經 CI）：
+
+```bash
+./deploy_remote.sh llm-service
+```
+
+退回上一版：
+
+```bash
+./deploy_remote.sh rollback llm-service
+```
+
+主機上第一次部署之前要先建好 `.env` 與兩個目錄，指令見 `docs/wip/llm_service_extraction_FEAT_2026-12-01.md` §6.1。

@@ -1,0 +1,311 @@
+"""Run one generation: decide the model, wait for a slot, call the client, record what happened.
+
+執行一次生成：決定模型、等空位、呼叫客戶端、記下結果。
+
+The API layer hands over a parsed request; this module is the only place that turns "an endpoint, a model and an
+effort (or none of them)" into a client call.
+
+API 層交過來的是解析好的請求；把「一個端點、模型與 effort（或都沒給）」變成一次客戶端呼叫，只在這個模組做。
+"""
+
+import logging
+import time
+import uuid
+from dataclasses import dataclass
+
+from app import defaults
+from app.auth import AppKey
+from app.errors import FailureKind, LLMServiceError, ServiceBaseError
+from app.errors.api import ApiError
+from app.factory import create_llm_client
+from app.providers.base import OMIT_EFFORT, BaseLLMClient, EffortArg
+from app.providers.context import RequestContext, request_scope
+from app.providers.result import LLMGenerateResult
+from app.runtime import RuntimeState
+from app.selection import Selection, check_selection
+from app.traits import traits_of
+
+logger = logging.getLogger(__name__)
+
+# 這次的端點與模型是誰決定的
+# Who decided the endpoint and the model of a request.
+RESOLVED_FROM_REQUEST = "request"
+RESOLVED_FROM_APP_DEFAULT = "app_default"
+RESOLVED_FROM_SERVICE_DEFAULT = "service_default"
+
+_SLOT_NAMES = {defaults.SLOT_TEXT: "文字", defaults.SLOT_AUDIO: "音訊"}
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """The choice a request ends up with, and who made it.
+
+    一個請求最後用的選擇，以及是誰決定的。
+
+    Attributes:
+        selection: the checked endpoint, model and effort
+            檢查過的端點、模型與 effort
+        resolved_from: ``request``, ``app_default`` or ``service_default``
+            ``request``、``app_default`` 或 ``service_default``
+    """
+
+    selection: Selection
+    resolved_from: str
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """A finished generation.
+
+    一次完成的生成。
+
+    Attributes:
+        request_id: the request ID
+            請求 ID
+        resolved: the choice that was used
+            實際用的選擇
+        result: what the client returned
+            客戶端回傳的結果
+        duration_ms: how long it took, queueing included
+            花了多久（含排隊）
+    """
+
+    request_id: str
+    resolved: Resolved
+    result: LLMGenerateResult
+    duration_ms: int
+
+
+def new_request_id(given: str | None) -> str:
+    """Return the caller's request ID, or a new one when none was given.
+
+    回傳呼叫端給的請求 ID；沒給時產生一個新的。
+
+    Args:
+        given: the caller's request ID, or ``None``
+            呼叫端給的請求 ID，或 ``None``
+
+    Returns:
+        the ID to use; a UUID when the caller gave none or gave only whitespace
+        要用的 ID；呼叫端沒給或只給了空白時是一個 UUID
+    """
+    return (given or "").strip() or str(uuid.uuid4())
+
+
+def resolve(
+    app_key: AppKey,
+    *,
+    endpoint: str | None,
+    model: str | None,
+    effort: str | None = None,
+    omit_effort: bool = False,
+    audio: bool = False,
+) -> Resolved:
+    """Decide which endpoint, model and effort a request uses.
+
+    決定一個請求用哪個端點、模型與 effort。
+
+    A request that names an endpoint and a model uses them. A request that names neither uses the default model:
+    the application's own, otherwise the one shared by the whole service. A default that no longer passes the
+    checks is reported; it is never replaced by another model.
+
+    指定了端點與模型的請求就用它們。兩個都沒指定的請求用預設模型：先看應用自己的，沒有才看整個服務共用的。不再
+    通過檢查的預設會被回報，不會換成別的模型。
+
+    Args:
+        app_key: the calling application's key
+            呼叫的應用的 key
+        endpoint: the endpoint ID from the request, or ``None``
+            請求裡的端點 ID，或 ``None``
+        model: the model name from the request, or ``None``
+            請求裡的模型名，或 ``None``
+        effort: the effort from the request, or ``None``
+            請求裡的 effort，或 ``None``
+        omit_effort: whether the request explicitly asks to send no effort
+            請求是否明確要求不傳 effort
+        audio: whether this is a request with an audio file (the audio allowlist and the ``audio`` default apply)
+            這是不是帶音檔的請求（適用音訊白名單與 ``audio`` 那一格預設）
+
+    Returns:
+        the checked choice and who made it
+        檢查過的選擇，以及是誰決定的
+
+    Raises:
+        ApiError: with status 403 if the request names an endpoint this key may not use
+            若請求指定了這把 key 不能用的端點，狀態碼 403
+        LLMServiceError: with kind ``CONFIG`` if the combination is not in the allowlist, no default is set, or
+            the default no longer works
+            若這個組合不在白名單內、沒有設定預設，或預設現在用不了，類型為 ``CONFIG``
+    """
+    if endpoint is not None and model is not None:
+        selection = check_selection(
+            app_key, endpoint, model, effort=effort, omit_effort=omit_effort, audio=audio
+        )
+        return Resolved(selection, RESOLVED_FROM_REQUEST)
+
+    slot = defaults.SLOT_AUDIO if audio else defaults.SLOT_TEXT
+    slot_name = _SLOT_NAMES[slot]
+    found = defaults.get_store().lookup(slot, app_key.name)
+    if found is None:
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
+            f"請求沒有指定端點與模型，而 LLM 服務也沒有設定{slot_name}的預設模型。"
+            f"請在請求裡帶 endpoint 與 model，或先用 PUT /v1/defaults/{slot} 設定。",
+        )
+    choice, source = found
+    try:
+        selection = check_selection(
+            app_key,
+            choice.endpoint,
+            choice.model,
+            effort=choice.effort,
+            omit_effort=choice.omit_effort,
+            audio=audio,
+        )
+    except (ApiError, ServiceBaseError) as error:
+        reason = error.error.message if isinstance(error, ApiError) else error.message
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
+            f"LLM 服務的{slot_name}預設模型（{choice.endpoint}／{choice.model}，來源 {source}）現在用不了：{reason}"
+            f"請改掉預設（PUT /v1/defaults/{slot}），或在請求裡明確帶 endpoint 與 model。",
+        ) from error
+    resolved_from = RESOLVED_FROM_APP_DEFAULT if source == defaults.SOURCE_APP else RESOLVED_FROM_SERVICE_DEFAULT
+    return Resolved(selection, resolved_from)
+
+
+def effort_argument(selection: Selection) -> EffortArg:
+    """Return the ``effort`` argument to build the client with for a checked choice.
+
+    回傳依檢查過的選擇建立客戶端時要給的 ``effort`` 參數。
+
+    Args:
+        selection: the checked choice
+            檢查過的選擇
+
+    Returns:
+        the effort in effect; ``OMIT_EFFORT`` when the endpoint takes efforts and this choice sends none;
+        ``None`` for endpoints that take no effort
+        生效的 effort；端點收 effort 而這個選擇不傳時是 ``OMIT_EFFORT``；不收 effort 的端點是 ``None``
+    """
+    if selection.effort is not None:
+        return selection.effort
+    return OMIT_EFFORT if traits_of(selection.endpoint).supports_effort else None
+
+
+def build_client(selection: Selection) -> BaseLLMClient:
+    """Build the client for a checked choice; nothing is sent to a provider.
+
+    依檢查過的選擇建立客戶端；不會送任何東西給模型商。
+
+    Args:
+        selection: the checked choice
+            檢查過的選擇
+
+    Returns:
+        the client
+        客戶端
+
+    Raises:
+        LLMServiceError: with kind ``CONFIG`` if the client cannot be built (a missing key, a missing executable,
+            a malformed token)
+            若客戶端建不出來（金鑰沒設、找不到執行檔、token 格式不對），類型為 ``CONFIG``
+    """
+    client = create_llm_client(
+        endpoint=selection.endpoint.id, model=selection.model, effort=effort_argument(selection)
+    )
+    if client.model_label != selection.model_label:
+        # 兩處算出來的標籤不一樣：以客戶端的為準（它是實際送出請求的那一方），並留下紀錄
+        # The two places disagree on the label: the client's wins, and the disagreement is logged.
+        logger.error(
+            "模型標籤不一致：端點目錄算出 %s，客戶端算出 %s；以客戶端的為準。",
+            selection.model_label,
+            client.model_label,
+        )
+    return client
+
+
+async def generate_structured(
+    runtime: RuntimeState,
+    app_key: AppKey,
+    resolved: Resolved,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    response_schema: dict[str, object],
+    request_id: str,
+    metadata: dict[str, str],
+) -> Outcome:
+    """Generate structured JSON with the resolved choice.
+
+    用決定好的選擇生成結構化 JSON。
+
+    Waits for a free slot on the endpoint when it is busy; the wait counts toward the duration.
+
+    端點忙的時候會等空位；等待的時間算在耗時裡。
+
+    Args:
+        runtime: the service's live state
+            服務目前的狀態
+        app_key: the calling application's key
+            呼叫的應用的 key
+        resolved: the choice to use
+            要用的選擇
+        system_prompt: the system prompt, passed to the model as it is
+            系統提示，原樣交給模型
+        user_prompt: the user input, passed to the model as it is
+            使用者輸入，原樣交給模型
+        response_schema: the JSON Schema the answer must conform to
+            回答必須符合的 JSON Schema
+        request_id: the request ID
+            請求 ID
+        metadata: the caller's labels; they only go to logs and audit records
+            呼叫端給的標記；只進 log 與審計紀錄
+
+    Returns:
+        the finished generation
+        完成的生成
+
+    Raises:
+        LLMServiceError: on any failure; the kind and code say which
+            任何失敗；類型與代碼說明是哪一種
+    """
+    selection = resolved.selection
+    endpoint = selection.endpoint
+    if runtime.closing:
+        raise ApiError(503, LLMServiceError.of(FailureKind.UPSTREAM, "LLM 服務正在關機，請稍後再試。"))
+    started = time.monotonic()
+    context = RequestContext(request_id=request_id, app=app_key.name, metadata=metadata, audit=app_key.audit)
+    labels = " ".join(f"{key}={value}" for key, value in sorted(metadata.items()))
+    try:
+        client = build_client(selection)
+        async with runtime.slot(endpoint):
+            with request_scope(context):
+                result = await client.generate_structured_data(system_prompt, user_prompt, response_schema)
+    except ServiceBaseError as error:
+        runtime.record_failure(endpoint, error.error_code)
+        logger.warning(
+            "生成失敗 request_id=%s app=%s 模型=%s 代碼=%s 耗時=%dms %s",
+            request_id,
+            app_key.name,
+            selection.model_label,
+            error.error_code,
+            int((time.monotonic() - started) * 1000),
+            labels,
+        )
+        raise
+    except Exception:
+        runtime.record_failure(endpoint, LLMServiceError.error_code)
+        raise
+    duration_ms = int((time.monotonic() - started) * 1000)
+    runtime.record_success(endpoint)
+    logger.info(
+        "生成完成 request_id=%s app=%s 模型=%s 來源=%s 嘗試=%d 耗時=%dms %s",
+        request_id,
+        app_key.name,
+        result.model_name,
+        resolved.resolved_from,
+        result.attempt_count,
+        duration_ms,
+        labels,
+    )
+    return Outcome(request_id=request_id, resolved=resolved, result=result, duration_ms=duration_ms)

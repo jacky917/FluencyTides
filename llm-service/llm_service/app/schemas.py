@@ -9,7 +9,7 @@ Field descriptions are part of the published contract, so they are written for t
 寫給呼叫這個服務的人看的。
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -283,7 +283,7 @@ class EndpointStatus(BaseModel):
     last_success_at: str | None = Field(default=None, description="最近一次成功的時間（ISO 8601）")
     last_failure_at: str | None = Field(default=None, description="最近一次失敗的時間（ISO 8601）")
     last_failure_code: str | None = Field(default=None, description="最近一次失敗的錯誤代碼")
-    detail: dict[str, str] = Field(default_factory=dict, description="額外的資訊，例如 CLI 的路徑與版本")
+    detail: dict[str, Any] = Field(default_factory=dict, description="額外的資訊，例如命令列工具的路徑與版本")
 
 
 class StatusResponse(BaseModel):
@@ -299,3 +299,155 @@ class StatusResponse(BaseModel):
     started_at: str = Field(..., description="服務啟動的時間（ISO 8601）")
     app: str = Field(..., description="這把 key 屬於哪個應用")
     endpoints: list[EndpointStatus] = Field(..., description="這把 key 可以用的端點的狀態，依 ID 排序")
+
+
+# ============================================================================
+# 生成
+# ============================================================================
+
+
+class ModelChoice(BaseModel):
+    """Which endpoint, model and effort a request asks for; shared by every request that names a model.
+
+    一個請求要用哪個端點、模型與 effort；所有指定模型的請求共用。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: str | None = Field(
+        default=None,
+        min_length=1,
+        description="端點 ID。和 model 一起給，或兩個都不給（都不給就用預設模型）",
+    )
+    model: str | None = Field(
+        default=None,
+        min_length=1,
+        description="模型名。(model, effort) 必須在這個端點的白名單內",
+    )
+    effort: str | None = Field(
+        default=None,
+        description=(
+            "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，"
+            "沒寫的就不傳）"
+        ),
+    )
+    omit_effort: bool = Field(
+        default=False,
+        description="true 表示明確不傳 effort。有給 model 時才能給，而且不能和 effort 同時給",
+    )
+
+    @model_validator(mode="after")
+    def _consistent_choice(self) -> "ModelChoice":
+        """Refuse a choice that is only half given, or an effort without a model.
+
+        拒絕只給一半的選擇，或沒有模型卻給了 effort。
+
+        Raises:
+            ValueError: if only one of ``endpoint`` and ``model`` is given, ``effort`` and ``omit_effort`` are
+                both given, or an effort is given while the default model is used
+                若 ``endpoint`` 與 ``model`` 只給了一個、``effort`` 與 ``omit_effort`` 同時給，或用預設模型時
+                卻給了 effort
+        """
+        if (self.endpoint is None) != (self.model is None):
+            raise ValueError("endpoint 與 model 要一起給，或兩個都不給（都不給就用預設模型）")
+        if self.omit_effort and self.effort:
+            raise ValueError("effort 與 omit_effort 不能同時給")
+        if self.model is None and (self.effort or self.omit_effort):
+            raise ValueError("沒有指定 model 時不能給 effort 或 omit_effort：effort 跟著預設模型走")
+        return self
+
+
+class StructuredRequest(ModelChoice):
+    """The body of ``POST /v1/structured``.
+
+    ``POST /v1/structured`` 的 body。
+    """
+
+    system_prompt: str = Field(..., description="系統提示，原樣交給模型")
+    user_prompt: str = Field(..., description="使用者輸入，原樣交給模型")
+    response_schema: dict[str, Any] = Field(
+        ...,
+        description="回答必須符合的 JSON Schema。可以直接給 Pydantic 的 model_json_schema()，$defs／$ref 由服務展平",
+    )
+    request_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="呼叫端產生的請求 ID（建議 UUID）；服務的 log、審計與回應都帶著它。沒給時服務自己產生",
+    )
+    metadata: dict[str, str] = Field(
+        default_factory=dict,
+        description="呼叫端給的標記（字串對字串），只進 log 與審計，不影響生成。例如 {\"route_key\": \"jp_verb_pair\"}",
+    )
+
+
+class StructuredResponse(BaseModel):
+    """The answer of ``POST /v1/structured``.
+
+    ``POST /v1/structured`` 的回答。
+
+    Whoever decided the model, ``endpoint``, ``model``, ``effort`` and ``model_label`` are always the values
+    that were really used.
+
+    不管模型是誰決定的，``endpoint``、``model``、``effort``、``model_label`` 回的都是實際用的值。
+    """
+
+    request_id: str = Field(..., description="請求 ID")
+    parsed_data: dict[str, Any] = Field(..., description="解析後的 JSON")
+    raw_content: str = Field(..., description="模型回傳的原始文字")
+    model_label: str = Field(..., description="實際用的模型的標籤，例如 (claude-code)opus@high")
+    endpoint: str = Field(..., description="實際用的端點 ID")
+    model: str = Field(..., description="實際用的模型名")
+    effort: str | None = Field(default=None, description="實際生效的 effort；沒有傳給模型時為 null")
+    resolved_from: Literal["request", "app_default", "service_default"] = Field(
+        ...,
+        description=(
+            "這次的端點與模型是誰決定的：request（請求自己給的）、app_default（這把 key 設的預設）、"
+            "service_default（整個服務共用的預設或 .env 的初始值）"
+        ),
+    )
+    attempt_count: int = Field(..., description="內容層一共試了幾次（從 1 起算）")
+    duration_ms: int = Field(..., description="服務處理這個請求花的毫秒數，含排隊等待")
+
+
+# ============================================================================
+# 試建檢查
+# ============================================================================
+
+
+class CheckRequest(ModelChoice):
+    """The body of ``POST /v1/check``.
+
+    ``POST /v1/check`` 的 body。
+    """
+
+    endpoint: str = Field(..., min_length=1, description="端點 ID")
+    model: str = Field(..., min_length=1, description="模型名")
+    audio: bool = Field(default=False, description="true 表示檢查的是音訊白名單（帶音檔的生成要用的模型）")
+    probe: Literal["config", "auth"] = Field(
+        default="config",
+        description=(
+            "config（預設）：只做靜態檢查，不花額度。auth：另外送一個最小的真實請求確認真的能認證，"
+            "會花額度，只在使用者明確要求時用"
+        ),
+    )
+
+
+class CheckResponse(BaseModel):
+    """The answer of ``POST /v1/check`` when the static checks pass.
+
+    靜態檢查通過時 ``POST /v1/check`` 的回答。
+    """
+
+    ok: Literal[True] = True
+    model_label: str = Field(..., description="這個組合的模型標籤")
+    endpoint: str = Field(..., description="端點 ID")
+    model: str = Field(..., description="模型名")
+    effort: str | None = Field(default=None, description="會生效的 effort；不傳給模型時為 null")
+    detail: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "額外的資訊。命令列類端點有 cli_path、cli_version（或 cli_version_error）、account；"
+            "claude-code 另有 oauth_token_configured 等。probe=auth 時多一個 auth_check"
+            "（status 是 ok 或 failed）"
+        ),
+    )

@@ -1,0 +1,36 @@
+# =========================
+# LLM service .dockerignore
+# =========================
+
+# 1. 機密（絕對不能包進映像）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 2. Python 虛擬環境、快取與編譯檔
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 3. 執行產物：log、審計紀錄、狀態檔、命令列工具的工作目錄
+logs/
+state/
+*.log
+.claude_code_workdir/
+.antigravity_workdir/
+.antigravity_workdir_home/
+
+# 4. 映像裡用不到的東西
+tests/
+docs/
+.git/
+.gitignore
+.vscode/
+.idea/

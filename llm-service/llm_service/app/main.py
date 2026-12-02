@@ -26,12 +26,13 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import defaults
-from app.api.router import router
+from app.api.router import REQUEST_ID_HEADER, router
 from app.auth import load_app_keys
 from app.config import CONTRACT_VERSION, SERVICE_NAME, SERVICE_VERSION, settings
 from app.endpoints import log_endpoint_summary
 from app.errors import FailureKind, LLMServiceError, ServiceBaseError
 from app.errors.api import ApiError
+from app.runtime import RuntimeState
 from app.schemas import ErrorResponse
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def setup_logging() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     """Log what the service was configured with when it starts.
 
     服務啟動時記下它載入了哪些設定。
@@ -98,17 +99,22 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("沒有設定任何 API key（LLMSVC_API_KEYS__<應用>__KEY），所有需要認證的請求都會被拒絕。")
     store = defaults.get_store()
     logger.info("預設模型的狀態檔：%s（版本 %d）", store.path, store.version)
+    runtime = RuntimeState()
+    application.state.runtime = runtime
     yield
+    runtime.closing = True
     logger.info("%s 關閉", SERVICE_NAME)
 
 
-def _error_json(status_code: int, error: ServiceBaseError, *, details: str | None = None) -> JSONResponse:
-    """Build the JSON response for an error.
+def _error_json(request: Request, status_code: int, error: ServiceBaseError) -> JSONResponse:
+    """Build the JSON response for an error, with the request ID header when the request has one.
 
-    替一個錯誤建立 JSON 回應。
+    替一個錯誤建立 JSON 回應；請求有 ID 時帶上請求 ID 的標頭。
     """
-    body = ErrorResponse.from_error(error, details=details)
-    return JSONResponse(status_code=status_code, content=body.model_dump(mode="json"))
+    body = ErrorResponse.from_error(error)
+    request_id = getattr(request.state, "request_id", None)
+    headers = {REQUEST_ID_HEADER: request_id} if request_id else None
+    return JSONResponse(status_code=status_code, content=body.model_dump(mode="json"), headers=headers)
 
 
 def create_app() -> FastAPI:
@@ -132,25 +138,25 @@ def create_app() -> FastAPI:
     application.include_router(router)
 
     @application.exception_handler(ApiError)
-    async def _api_error(_request: Request, exc: ApiError) -> JSONResponse:
+    async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
         """Answer a request the API layer turned down, with the status code it chose.
 
         回應被 API 層擋下的請求，用它選的狀態碼。
         """
         logger.warning("請求被拒絕（%d %s）：%s", exc.status_code, exc.error.error_code, exc.error.message)
-        return _error_json(exc.status_code, exc.error)
+        return _error_json(request, exc.status_code, exc.error)
 
     @application.exception_handler(ServiceBaseError)
-    async def _service_error(_request: Request, exc: ServiceBaseError) -> JSONResponse:
+    async def _service_error(request: Request, exc: ServiceBaseError) -> JSONResponse:
         """Answer a failed generation or a configuration problem with the error's own status code.
 
         回應生成失敗或設定問題，用錯誤本身的狀態碼。
         """
         logger.warning("請求失敗（%s）：%s", exc.error_code, exc.message)
-        return _error_json(exc.status_code, exc)
+        return _error_json(request, exc.status_code, exc)
 
     @application.exception_handler(RequestValidationError)
-    async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         """Answer a malformed request with 422 and ``LLM_REJECTED``.
 
         以 422 與 ``LLM_REJECTED`` 回應格式不對的請求。
@@ -159,26 +165,27 @@ def create_app() -> FastAPI:
             f"{'.'.join(str(part) for part in error.get('loc', ()) if part != 'body') or '請求'}：{error.get('msg')}"
             for error in exc.errors()
         )
-        return _error_json(422, LLMServiceError.of(FailureKind.REJECTED, f"LLM 服務：請求的格式不對（{problems}）。"))
+        message = f"LLM 服務：請求的格式不對（{problems}）。"
+        return _error_json(request, 422, LLMServiceError.of(FailureKind.REJECTED, message))
 
     @application.exception_handler(StarletteHTTPException)
-    async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         """Answer framework-level errors (an unknown path, a wrong method) in the contract's format.
 
         以契約的格式回應框架層的錯誤（路徑不存在、方法不對）。
         """
-        return _error_json(
-            exc.status_code, LLMServiceError.of(FailureKind.REJECTED, f"LLM 服務：{exc.status_code} {exc.detail}。")
-        )
+        message = f"LLM 服務：{exc.status_code} {exc.detail}。"
+        return _error_json(request, exc.status_code, LLMServiceError.of(FailureKind.REJECTED, message))
 
     @application.exception_handler(Exception)
-    async def _unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+    async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         """Answer an error nobody expected with 500, keeping the traceback in the log only.
 
         以 500 回應沒有人預期的錯誤；traceback 只留在 log。
         """
         logger.exception("未預期的錯誤")
-        return _error_json(500, LLMServiceError(f"LLM 服務內部錯誤（{type(exc).__name__}），詳見服務的 log。"))
+        message = f"LLM 服務內部錯誤（{type(exc).__name__}），詳見服務的 log。"
+        return _error_json(request, 500, LLMServiceError(message))
 
     return application
 

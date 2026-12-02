@@ -1,0 +1,49 @@
+name: fluencytides-llm-service
+services:
+  llm-service:
+    image: ghcr.io/jacky917/fluencytides-llm-service:latest
+    container_name: fluencytides-llm-service
+    restart: unless-stopped
+
+    # 【部署】v2 期間由 repo 根目錄的 deploy_remote.sh 部署（./deploy_remote.sh llm-service）；
+    # 合回 main 之後由 Portainer 的 Git stack 管理。stack 的名稱要和上面的 name 相同
+    # （fluencytides-llm-service），Portainer 接手的才是同一個容器。
+    #
+    # 【不開埠到主機】這個服務握有所有模型商的金鑰與訂閱 token，只在 Docker 網路內使用：
+    # 後端以 http://llm-service:8100 連進來（見下面 networks 的 aliases）。不要加 ports，
+    # 也不要經 Cloudflare Tunnel 對外。其他主機上的應用要用時，才把埠開到區網。
+
+    # 機密：金鑰、token 與各應用的 API key 都在主機的這個檔（chmod 600）。
+    # Portainer 在自己的容器內執行 compose，所以 /DATA/AppData/LLMService 必須以相同路徑掛進 Portainer。
+    # env_file 只在「容器建立」時讀：改了 .env 之後要重新部署（或重跑 deploy_remote.sh），單純 restart 不會重讀。
+    env_file:
+      - /DATA/AppData/LLMService/.env
+
+    environment:
+      - TZ=Asia/Tokyo
+      # 容器內的固定路徑，不受 .env 影響：狀態檔與 log 都落在下面掛出去的目錄
+      - LLMSVC_STATE_DIR=/app/state
+      - LOG_FILE_PATH=/app/logs/llm-service.log
+      - LLM_CLAUDE_CODE_AUDIT_DIR=/app/logs/claude_code_audit
+      - LLM_ANTIGRAVITY_AUDIT_DIR=/app/logs/antigravity_audit
+
+    volumes:
+      # log 與命令列呼叫的審計紀錄（完整的提示詞與回答）。容器以 uid 1000 執行，主機的目錄要讓它可以寫
+      - /DATA/AppData/LLMService/logs:/app/logs
+      # 預設模型的狀態檔；之後 Codex 的登入憑證也在這裡，所以目錄權限要收緊
+      - /DATA/AppData/LLMService/state:/app/state
+
+    # 每次命令列呼叫是一個數百 MB 的行程。主機記憶體吃緊的話可以加上限，數值要配合
+    # LLMSVC_CLI_CONCURRENCY（預設 2）；設太低會讓命令列工具在生成途中被系統結束。
+    # mem_limit: 3g
+
+    networks:
+      fluencytides_net:
+        aliases:
+          # 後端連這個名字，不連容器名：容器名帶著專案前綴，之後搬到獨立的 repo 也不用改呼叫端
+          - llm-service
+
+# 與後端、前端共用的外部網路（已經存在，不由這份 compose 建立）
+networks:
+  fluencytides_net:
+    external: true

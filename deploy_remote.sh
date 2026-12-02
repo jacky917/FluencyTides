@@ -7,8 +7,14 @@
 #          containers, without GitHub Actions.
 # =========================================================
 # 用法 / Usage（在 repo 根目錄或任何子目錄執行皆可）：
-#   ./deploy_remote.sh [frontend|backend|all] [選項]
-#   ./deploy_remote.sh rollback <frontend|backend> [映像標籤]
+#   ./deploy_remote.sh [frontend|backend|llm-service|all] [選項]
+#   ./deploy_remote.sh rollback <frontend|backend|llm-service> [映像標籤]
+#
+# 目標 / Targets:
+#   frontend      前端（nginx 靜態網頁）
+#   backend       後端（FastAPI＋Telegram Bot）
+#   llm-service   LLM 服務（llm-service/llm_service；後端經它呼叫模型）
+#   all           三個都部署，順序是 LLM 服務 → 後端 → 前端（後端要連得到服務才能生成）
 #
 # 選項 / Options:
 #   --ref <git ref>   部署指定的 commit／分支／標籤（預設：目前的 HEAD）
@@ -22,6 +28,7 @@
 #   REMOTE_DIR    正式機上放原始碼與鎖檔的目錄（預設登入使用者的 ~/fluencytides-deploy；
 #                 /DATA/AppData 屬於 root，一般使用者不能寫）
 #   REMOTE_DATA   正式機上的資料目錄，讀後端 .env 用（預設 /DATA/AppData/FluencyTides）
+#   LLM_SERVICE_DATA  正式機上 LLM 服務的資料目錄，只用來確認 .env 已經放好（預設 /DATA/AppData/LLMService）
 #
 # 流程 / Flow:
 #   1. 決定要部署的 commit（HEAD、--ref，或 --allow-dirty 的工作區快照）
@@ -30,7 +37,8 @@
 #      a. 把「目前容器正在用的映像」打上 pre-<舊 commit> 標籤，作為回滾點
 #      b. docker build（GIT_SHA=要部署的 commit；沿用主機上的建置快取）
 #      c. docker compose up --force-recreate 只重建這個容器
-#      d. 輪詢 /version.json（前端）或 /api/health（後端），確認回報的 git_sha 就是這次的 commit
+#      d. 輪詢 /version.json（前端）、/api/health（後端）或容器內的 /health（LLM 服務），
+#         確認回報的 git_sha 就是這次的 commit
 #   4. 回滾：rollback 會把指定（預設最新）的 pre-* 標籤改回 :latest 並重建容器
 #
 # 注意 / Notes:
@@ -39,6 +47,10 @@
 #   - 前端的 API_SECRET_KEY 由 Portainer 注入；重建前會從目前的前端容器讀出（讀不到時改讀
 #     後端的 .env），只寫入正式機上權限 600 的暫存檔，用完即刪，不會顯示或傳回開發機。
 #   - 後端的設定一律讀正式機上的 $REMOTE_DATA/backend/.env（與 docker-compose.yml 相同）。
+#   - LLM 服務的設定讀正式機上的 $LLM_SERVICE_DATA/.env；這個檔與 logs、state 兩個目錄要先建好
+#     （指令見 docs/wip/llm_service_extraction_FEAT_2026-12-01.md §6.1）。服務不開埠到主機，
+#     所以確認上線時是進容器裡打 /health。
+#   - LLM 服務的 Portainer stack 要等合回 main 之後才建；在那之前這支腳本建的容器就是正式機在用的那一個。
 #   - 原本在正式機上執行的 deploy_local.sh 保留不動，兩者互不依賴。
 # =========================================================
 
@@ -47,6 +59,7 @@ set -euo pipefail
 DEPLOY_HOST="${DEPLOY_HOST:-}"
 REMOTE_DIR="${REMOTE_DIR:-}"
 REMOTE_DATA="${REMOTE_DATA:-/DATA/AppData/FluencyTides}"
+LLM_SERVICE_DATA="${LLM_SERVICE_DATA:-/DATA/AppData/LLMService}"
 IMAGE_PREFIX="ghcr.io/jacky917/fluencytides"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30)
 
@@ -78,13 +91,16 @@ if [ "${1:-}" = "rollback" ]; then
     COMMAND="rollback"
     shift
     TARGET="${1:-}"
-    [ "$TARGET" = "frontend" ] || [ "$TARGET" = "backend" ] || die "rollback 要指定 frontend 或 backend"
+    case "$TARGET" in
+        frontend|backend|llm-service) ;;
+        *) die "rollback 要指定 frontend、backend 或 llm-service" ;;
+    esac
     shift
     ROLLBACK_TAG="${1:-}"
 else
     while [ $# -gt 0 ]; do
         case "$1" in
-            frontend|backend|all) TARGET="$1" ;;
+            frontend|backend|llm-service|all) TARGET="$1" ;;
             --ref) shift; REF="${1:-}"; [ -n "$REF" ] || die "--ref 需要一個 git ref" ;;
             --allow-dirty) ALLOW_DIRTY=1 ;;
             --prune) PRUNE=1 ;;
@@ -159,11 +175,20 @@ fi
 # ---------------------------------------------------------
 # ssh 會把參數接成一行字串，空字串會消失、讓後面的參數錯位，所以每個參數都先加上引號
 # ssh joins arguments into one string; quote each so empty ones survive.
-REMOTE_ARGS=$(printf ' %q' "$COMMAND" "$TARGET" "${SHA:-}" "$PRUNE" "$REMOTE_DIR" "$REMOTE_DATA" "$IMAGE_PREFIX" "$ROLLBACK_TAG")
+REMOTE_ARGS=$(printf ' %q' "$COMMAND" "$TARGET" "${SHA:-}" "$PRUNE" "$REMOTE_DIR" "$REMOTE_DATA" "$IMAGE_PREFIX" "$ROLLBACK_TAG" "$LLM_SERVICE_DATA")
 ssh_run "bash -s --$REMOTE_ARGS" <<'REMOTE'
 set -euo pipefail
-COMMAND=$1 TARGET=$2 SHA=$3 PRUNE=$4 WORKDIR=$5 DATA=$6 PREFIX=$7 ROLLBACK_TAG=$8
+COMMAND=$1 TARGET=$2 SHA=$3 PRUNE=$4 WORKDIR=$5 DATA=$6 PREFIX=$7 ROLLBACK_TAG=$8 LLM_DATA=$9
 SRC="$WORKDIR/src"
+
+# 每個目標的建置範圍（Dockerfile 與 docker-compose.yml 所在的資料夾）
+# The build context of each target (where its Dockerfile and docker-compose.yml live)
+context_dir() {
+    case "$1" in
+        llm-service) echo "$SRC/llm-service/llm_service" ;;
+        *) echo "$SRC/$1" ;;
+    esac
+}
 
 # 同一時間只允許一個部署 / One deployment at a time
 mkdir -p "$WORKDIR"
@@ -178,8 +203,16 @@ endpoint() {
 }
 
 # 容器目前回報的 commit；查不到時為空字串 / The commit the container reports
+# LLM 服務不開埠到主機，所以進容器裡打它自己的 /health（映像裡有 curl）
+# The LLM service publishes no port, so its /health is asked from inside the container.
 live_sha() {
-    curl -fsS -m 5 "$(endpoint "$1")" 2>/dev/null | sed -n 's/.*"git_sha" *: *"\([^"]*\)".*/\1/p' || true
+    local body
+    if [ "$1" = "llm-service" ]; then
+        body=$(docker exec "fluencytides-$1" curl -fsS -m 5 http://127.0.0.1:8100/health 2>/dev/null) || true
+    else
+        body=$(curl -fsS -m 5 "$(endpoint "$1")" 2>/dev/null) || true
+    fi
+    printf '%s' "$body" | sed -n 's/.*"git_sha" *: *"\([^"]*\)".*/\1/p' || true
 }
 
 # 只重建這一個容器 / Recreate just this container
@@ -197,7 +230,15 @@ recreate() {
             up -d --no-deps --force-recreate --pull never 2>&1 | tail -3
         rm -f "$envfile"
     else
-        docker compose -f "$SRC/backend/docker-compose.yml" \
+        if [ "$target" = "llm-service" ] && [ ! -r "$LLM_DATA/.env" ]; then
+            # docker compose 是以這個登入使用者的身分讀 env_file 的（和後端的 .env 一樣）：
+            # 檔案不存在或讀不到，下面的 up 會直接失敗，所以先講清楚缺什麼
+            # docker compose reads env_file as this login user; say what is missing before it fails.
+            echo "❌ 讀不到 $LLM_DATA/.env（不存在，或這個使用者沒有讀取權限）。" >&2
+            echo "   LLM 服務的 .env 與 logs、state 目錄要先建好，見 docs/wip/llm_service_extraction_FEAT_2026-12-01.md §6.1" >&2
+            return 1
+        fi
+        docker compose -f "$(context_dir "$target")/docker-compose.yml" \
             up -d --no-deps --force-recreate --pull never 2>&1 | tail -3
     fi
 }
@@ -237,7 +278,7 @@ deploy_one() {
     tag_rollback_point "$target"
     echo "   🔨 建置映像..."
     docker build --quiet --build-arg GIT_SHA="$SHA" \
-        -t "$PREFIX-$target:latest" -t "$PREFIX-$target:$SHA" "$SRC/$target" > /dev/null
+        -t "$PREFIX-$target:latest" -t "$PREFIX-$target:$SHA" "$(context_dir "$target")" > /dev/null
     echo "   ♻️  重建容器..."
     recreate "$target"
     wait_live "$target" "$SHA"
@@ -254,7 +295,7 @@ if [ "$COMMAND" = "rollback" ]; then
     echo "⏪ 回滾 $TARGET → $image:$tag"
     docker image inspect "$image:$tag" > /dev/null
     docker tag "$image:$tag" "$image:latest"
-    [ -f "$SRC/$TARGET/docker-compose.yml" ] || { echo "❌ $SRC 沒有 compose 檔，請先部署過一次" >&2; exit 1; }
+    [ -f "$(context_dir "$TARGET")/docker-compose.yml" ] || { echo "❌ $SRC 沒有 compose 檔，請先部署過一次" >&2; exit 1; }
     recreate "$TARGET"
     wait_live "$TARGET" ""
     exit 0
@@ -265,7 +306,9 @@ git -C "$SRC" checkout --quiet --force --detach "$SHA"
 git -C "$SRC" clean --quiet -fdx
 
 case "$TARGET" in
-    all) deploy_one backend; deploy_one frontend ;;
+    # 先部署 LLM 服務：新的後端沒有它就不能生成
+    # The LLM service goes first; the new backend cannot generate without it.
+    all) deploy_one llm-service; deploy_one backend; deploy_one frontend ;;
     *) deploy_one "$TARGET" ;;
 esac
 
