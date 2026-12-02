@@ -38,62 +38,8 @@ from types import FrameType
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-
-class LLMEndpointSettings(BaseModel):
-    """Raw, **unvalidated** settings for one custom LLM endpoint in ``.env`` (``LLM_ENDPOINTS__<ID>__<FIELD>``).
-
-    ``.env`` 中一個自訂 LLM 端點的**未驗證**原始設定（``LLM_ENDPOINTS__<ID>__<欄位>``）。
-
-    Deliberately not validated at all, down to the field types (``models`` / ``safety_settings`` are
-    ``Any``: values from ``.env`` are raw strings, which pydantic-settings does not try to parse). A
-    single bad endpoint must not stop the whole backend from starting: ``MODELS`` that is not JSON,
-    ``SAFETY_SETTINGS`` that is not a boolean, and misspelled field names (collected into
-    ``model_extra`` by ``extra="allow"``) are all checked when ``app/infrastructure/llm/endpoints.py``
-    loads them, which skips that endpoint and logs an ERROR.
-
-    這裡刻意不做任何驗證，連型別都原樣收下（``models`` / ``safety_settings`` 為
-    ``Any``：從 ``.env`` 來的是原始字串，pydantic-settings 不會嘗試解析）。寫錯一個
-    端點不該讓整個後端起不來——``MODELS`` 不是 JSON、``SAFETY_SETTINGS`` 不是布林、
-    欄位名拼錯（``extra="allow"`` 收進 ``model_extra``），都在
-    ``app/infrastructure/llm/endpoints.py`` 載入時檢查，跳過該端點並記 ERROR。
-
-    Attributes:
-        type: the endpoint type, ``openai`` (OpenAI-compatible) or ``gemini-native``
-            ``openai``（OpenAI 相容）或 ``gemini-native``
-        base_url: the OpenAI-compatible endpoint URL; not used by ``gemini-native``
-            OpenAI 相容端點網址；``gemini-native`` 不使用
-        api_key: the API key
-            API 金鑰
-        models: the whitelist, written in ``.env`` as a JSON array; each item is ``model`` or
-            ``model@effort1|effort2``
-            白名單，``.env`` 中寫成 JSON 陣列，每項為 ``模型`` 或 ``模型@effort1|effort2``
-        safety_settings: whether to send ``safety_settings`` (``true`` / ``false``); when unset,
-            endpoints whose ID is google / openai do not send it and the rest do. Only applies to the
-            openai type.
-            是否送 ``safety_settings``（``true`` / ``false``）；未設時 ID 為 google / openai 者不送、
-            其餘送。只對 openai 類有效。
-        audio_models: the whitelist of models that can listen to audio (capability routing's
-            ``audio_llm``), as a JSON array without efforts
-            能聽音檔的模型白名單（能力路由的 ``audio_llm``），JSON 陣列，不帶 effort
-        audio_transport: how an openai-type endpoint receives audio: ``input_audio`` (default,
-            OpenAI's audio input) or ``image_url`` (disguised as an image, for relays that accept
-            only images)
-            openai 類送音檔的方式：``input_audio``（預設，OpenAI 的音訊輸入）或 ``image_url``
-            （偽裝成圖片，給只收圖片的中轉站）
-    """
-
-    model_config = ConfigDict(frozen=True, extra="allow")
-
-    type: str = "openai"
-    base_url: str | None = None
-    api_key: SecretStr | None = None
-    models: Any = ()
-    safety_settings: Any = None
-    audio_models: Any = ()
-    audio_transport: str | None = None
 
 
 class Settings(BaseSettings):
@@ -133,12 +79,14 @@ class Settings(BaseSettings):
             是否使用 HTTPS 連線 MinIO
         MINIO_DEFAULT_BUCKET: the default MinIO bucket name
             MinIO 預設儲存桶名稱
-        LLM_API_KEY: the OpenAI-compatible API key
-            OpenAI 相容 API 金鑰
-        LLM_BASE_URL: the OpenAI-compatible API base URL
-            OpenAI 相容 API 端點 URL
-        LLM_MODEL_NAME: the LLM model name
-            LLM 模型名稱
+        LLM_SERVICE_URL: the URL of the LLM service, which holds the model providers' keys and clients
+            LLM 服務的網址；模型商的金鑰與客戶端都在那個服務
+        LLM_SERVICE_API_KEY: this backend's API key for the LLM service
+            這個後端在 LLM 服務的 API key
+        LLM_PROVIDER: the endpoint ID used when the DB stores no route setting (the ``.env`` layer)
+            DB 沒有存任何路由設定時用的端點 ID（``.env`` 那一層）
+        LLM_MODEL_NAME: the model name of the ``.env`` layer
+            ``.env`` 那一層的模型名
         VOICEPEAK_EXECUTABLE_PATH: the path to the VOICEPEAK CLI executable
             VOICEPEAK CLI 執行檔路徑
         VOICEPEAK_DEFAULT_NARRATOR: the default VOICEPEAK narrator character
@@ -151,9 +99,6 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
-        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；目前只有
-        # LLM_ENDPOINTS 是巢狀欄位，其他設定不受影響。此後新增的設定名不可含 "__"
-        env_nested_delimiter="__",
     )
 
     # ====================================================================
@@ -508,35 +453,9 @@ class Settings(BaseSettings):
             return set()
 
     # ====================================================================
-    # LLM（文字生成）設定：OpenAI 相容端點與各 provider 共用
+    # LLM（文字生成）設定
     # ====================================================================
-    LLM_API_KEY: str | None = Field(
-        default=None,
-        description="OpenAI 相容 API 金鑰（例如 Gemini API Key）；gemini-native 也用這把",
-    )
-    LLM_BASE_URL: str | None = Field(
-        default=None,
-        description="OpenAI 相容 API 端點 URL",
-    )
-    LLM_MODEL_NAME: str = Field(
-        default="gemini-2.0-flash",
-        description="LLM 預設模型名稱",
-    )
-    LLM_PROVIDER: str = Field(
-        default="google",
-        description=(
-            "LLM 服務商名稱：google / openai / 其他中轉名走 OpenAI 相容端點；"
-            "claude-code / antigravity / gemini-native 走各自的客戶端（anthropic 目前為佔位，設定即報錯）"
-            "（非 google / openai 則會自動在產出結果冠上服務商前綴）"
-        ),
-    )
-    LLM_PARSE_BATCH_SIZE: int = Field(
-        default=20,
-        description="LLM 進行劇本批次解析時，一次抓取的台詞數量 (預設 20 句)",
-    )
-
-    # --- LLM 服務（llm-service/）---
-    # 模型商的金鑰、SDK 與命令列工具都在 LLM 服務那邊；後端只經 HTTP 呼叫它。
+    # 模型商的金鑰、網址、命令列工具與白名單都在 LLM 服務（llm-service/）的 .env；後端只經 HTTP 呼叫它。
     # 契約見 llm-service/llm_service/docs/design/api_reference.md
     LLM_SERVICE_URL: str = Field(
         default="",
@@ -549,126 +468,29 @@ class Settings(BaseSettings):
         default="",
         description="這個後端在 LLM 服務的 API key（對應服務 .env 的 LLMSVC_API_KEYS__<應用>__KEY）",
     )
-
-    # --- 多端點與白名單（模型路由計畫 llm_model_routing_FEAT_2026-10-15.md D5）---
-    # 上方 LLM_PROVIDER / LLM_BASE_URL / LLM_API_KEY / LLM_MODEL_NAME 那組仍是
-    # 「.env 那一層」的預設，並自動合成為一個端點；要讓管理介面能選 .env 預設
-    # 以外的端點或模型時才需要這裡。三個欄位都原樣收下，格式錯誤由
-    # app/infrastructure/llm/endpoints.py 載入時記 ERROR，不會讓後端起不來。
-    # 型別刻意寫成 dict[str, Any] | Any：dict 讓巢狀變數照常組成字典；| Any 讓頂層
-    # 直接設值（LLM_ENDPOINTS= / =foo / =[]）原樣通過、不讓 Settings() 失敗；值也是
-    # Any，LLM_ENDPOINTS__FOO=bar 這類結構錯誤同樣交給 endpoints.py 逐一驗證後跳過
-    LLM_ENDPOINTS: dict[str, Any] | Any = Field(
-        default_factory=dict,
-        description="自訂端點：LLM_ENDPOINTS__<ID>__TYPE / BASE_URL / API_KEY / MODELS / SAFETY_SETTINGS",
+    # 「.env 那一層」：DB（cfg_capability_routes）沒有存任何設定時用的端點與模型。
+    # LLM 服務也要列出這個端點與模型，因為它在每個請求都會檢查自己的白名單
+    LLM_PROVIDER: str = Field(
+        default="google",
+        description=(
+            "文字生成在 .env 那一層用的端點 ID（LLM 服務 .env 定義的端點，例如 google、claude-code、"
+            "自訂的中轉站 ID）。卡片標籤的前綴由 LLM 服務依端點決定"
+        ),
     )
-    LLM_CLAUDE_CODE_MODELS: Any = Field(
-        default=(),
-        description='claude-code 端點的白名單（JSON 陣列），每項為 "模型" 或 "模型@low|high"',
+    LLM_MODEL_NAME: str = Field(
+        default="gemini-2.0-flash",
+        description="文字生成在 .env 那一層用的模型名；要在 LLM 服務那個端點的白名單內",
     )
-    LLM_ANTIGRAVITY_MODELS: Any = Field(
-        default=(),
-        description='antigravity 端點的白名單（JSON 陣列），每項為 "基底名" 或 "基底名@low|high"',
+    LLM_PARSE_BATCH_SIZE: int = Field(
+        default=20,
+        description="LLM 進行劇本批次解析時，一次抓取的台詞數量 (預設 20 句)",
     )
 
-    # --- claude-code provider 專屬設定 ---
-    # 僅在 LLM_PROVIDER=claude-code 時生效；其他 provider 完全不讀取這些值。
-    LLM_CLAUDE_CODE_CLI_PATH: str = Field(
-        default="",
-        description="claude 執行檔的絕對路徑；留空則自動探測（~/.local/bin → PATH → 桌面版路徑）",
-    )
-    LLM_CLAUDE_CODE_EFFORT: str = Field(
-        default="high",
-        description=(
-            "claude -p 的推理力度，可用 low/medium/high/xhigh/max。"
-            "注意 CLI 對非法值會靜默回退，故由 ClaudeCodeLLMClient 於初始化時白名單驗證"
-        ),
-    )
-    LLM_CLAUDE_CODE_WORKDIR: str = Field(
-        default="",
-        description="CLI 執行時的專用空工作目錄；留空則為 backend/.claude_code_workdir",
-    )
-    LLM_CLAUDE_CODE_TIMEOUT_SECONDS: float = Field(
-        default=900.0,
-        description="單次 claude -p 呼叫的超時秒數（CLI 內建結構化重試最壞情況約 190 秒）",
-    )
-    LLM_CLAUDE_CODE_AUDIT_DIR: str = Field(
-        default="logs/claude_code_audit",
-        description="每次呼叫的 prompt/answer/meta 落盤目錄；留空則關閉審計",
-    )
-    LLM_CLAUDE_CODE_OAUTH_TOKEN: str = Field(
-        default="",
-        description=(
-            "headless 環境（容器/伺服器）用的長效 OAuth token（由已登入機器執行 "
-            "`claude setup-token` 產生）。留空＝桌機模式：剔除環境中的 "
-            "CLAUDE_CODE_OAUTH_TOKEN、強制走落盤憑證；非空＝注入此值供 CLI 認證。"
-            "token 等同訂閱憑證，務必只放在部署主機的 .env 並限制檔案權限"
-        ),
-    )
-
-    # --- antigravity provider 專屬設定 ---
-    # 僅在 LLM_PROVIDER=antigravity 時生效；其他 provider 完全不讀取這些值。
-    LLM_ANTIGRAVITY_CLI_PATH: str = Field(
-        default="",
-        description=(
-            "agy 執行檔的絕對路徑；留空則自動探測"
-            "（~/.local/bin → PATH → Windows 的 %LOCALAPPDATA%\\agy\\bin）"
-        ),
-    )
-    LLM_ANTIGRAVITY_EFFORT: str = Field(
-        default="high",
-        description=(
-            "agy 的推理力度，可用 low/medium/high/xhigh/max（agy 1.3.5）。"
-            "由 AntigravityLLMClient 於初始化時白名單驗證"
-        ),
-    )
-    LLM_ANTIGRAVITY_WORKDIR: str = Field(
-        default="",
-        description=(
-            "CLI 執行時的專用空工作目錄；留空則為 backend/.antigravity_workdir。"
-            "必須與 claude-code 的分開：agy 在 workspace 內寫檔不需許可，"
-            "留下的檔案會污染共用者依賴的空 cwd"
-        ),
-    )
-    LLM_ANTIGRAVITY_TIMEOUT_SECONDS: float = Field(
-        default=900.0,
-        description=(
-            "單次 agy 呼叫的超時秒數；--print-timeout 設為此值減 30 秒，讓 CLI 先以結構化錯誤結束。"
-            "每次呼叫整體耗時實測 8–163 秒（模型本身只佔 2–4 秒），不宜調低"
-        ),
-    )
-    LLM_ANTIGRAVITY_AUDIT_DIR: str = Field(
-        default="logs/antigravity_audit",
-        description="每次呼叫的 prompt/answer/meta 落盤目錄；留空則關閉審計",
-    )
-    LLM_ANTIGRAVITY_ISOLATE_HOME: bool = Field(
-        default=True,
-        description=(
-            "是否把 agy 的 HOME / USERPROFILE 指向專用目錄（工作目錄旁的 *_home，"
-            "每次呼叫累積一個會話檔、不自動清理）。"
-            "agy 的 print 模式會讀 ~/.gemini/GEMINI.md 並把會話存在 ~/.gemini 下，"
-            "隔離可避免使用者層級規則污染生成。Windows 實測憑證在系統 keyring、"
-            "隔離後認證照常；若在其他平台隔離後無法認證，設為 false"
-        ),
-    )
-
-    AUDIO_API_KEY: str | None = Field(
-        default=None,
-        description="語音處理專用的 API 金鑰（Gemini Native 或 OpenAI 相容皆共用此金鑰）",
-    )
-    AUDIO_BASE_URL: str | None = Field(
-        default=None,
-        description="語音處理專用的 API 端點 URL (僅 OpenAI 相容 API 或代理需要)",
-    )
     AUDIO_MODEL_NAME: str = Field(
         default="gemini-2.5-flash",
-        description="語音評估模型名稱 (Gemini 或 OpenAI 共用)；能力路由 audio_llm 的 .env 預設",
-    )
-    AUDIO_MODELS: Any = Field(
-        default=(),
         description=(
-            '內建 audio 端點（由 AUDIO_* 合成）可選的音訊模型白名單（JSON 陣列，例如 ["gemini-3.5-flash"]）；'
-            "AUDIO_MODEL_NAME 一律加入。這些模型也可當 audio 端點的文字模型（stt_llm 評分、建卡）"
+            "聽音檔評分的模型名；能力路由 audio_llm 的 .env 預設，由 LLM 服務裡 ID 為 audio 的端點處理"
+            "（要在那個端點的音訊白名單內）"
         ),
     )
 
@@ -678,13 +500,10 @@ class Settings(BaseSettings):
     AUDIO_EVALUATOR_PROVIDER: str = Field(
         default="gemini_native",
         description=(
-            "語音評分器的供應商選擇。"
-            "可選值: 'gemini_native' (Google 原生 SDK)、'openai' (OpenAI 相容 API)、"
-            "'proxy' (第三方中轉)、'stt_diff' (本地 Whisper + difflib 零成本比對)、"
-            "'stt_llm' (本地 Whisper + 純文字 LLM 低成本評分)。"
-            "策略模式允許在不修改業務邏輯的前提下切換供應商。"
-            "能力路由 audio_eval 的 .env 預設：gemini_native / openai / proxy 對應策略 listen，"
-            "其餘照名；也決定內建 audio 端點的類型（見 endpoints.py）"
+            "錄音評分的策略；能力路由 audio_eval 的 .env 預設。"
+            "可選值: 'gemini_native' / 'openai' / 'proxy'（三個都是策略 listen：模型直接聽音檔，"
+            "用哪一家由 LLM 服務的 audio 端點決定）、'stt_diff' (本地 Whisper + difflib 零成本比對)、"
+            "'stt_llm' (本地 Whisper + 純文字 LLM 低成本評分)"
         ),
     )
 
@@ -711,7 +530,8 @@ class Settings(BaseSettings):
         default="gemini-2.5-flash",
         description=(
             "stt_llm 模式專用的純文字評分模型 (與多模態 AUDIO_MODEL_NAME 脫鉤)；"
-            "錄音評分（語音用途與語音全域 *voice）的 llm 能力在 .env 那一層用 audio 端點加上這個模型"
+            "錄音評分（語音用途與語音全域 *voice）的 llm 能力在 .env 那一層用 LLM 服務的 audio 端點加上這個模型"
+            "（要在那個端點的文字白名單內）"
         ),
     )
 

@@ -2,7 +2,7 @@
 pytest 共用設定。Shared pytest configuration.
 
 - 確保 backend 根目錄在 sys.path 中
-- 預設隔離 LLM 路由：不讀開發機 .env 的自訂端點、不讀真實 DB
+- 預設隔離 LLM 路由：不連開發機 .env 指的 LLM 服務、不讀真實 DB
 - 共用 fixture：``llm_route_db``（暫存 ``cfg_capability_routes`` 表）、``llm_whitelist``（常用白名單）、
   ``declare_route_key``（測試期間宣告用途鍵）
 
@@ -34,35 +34,36 @@ _REAL_FETCH_CHOICES = _routing._fetch_choices
 
 @pytest.fixture(autouse=True)
 def _no_local_llm_endpoints():
-    """Ignore the developer's endpoint settings so results never depend on the local .env.
+    """Keep the developer's LLM settings out of the tests, and never reach a real LLM service.
 
-    忽略開發機 .env 裡的端點設定，讓結果不受本機 .env 影響。
+    不讓開發機 .env 的 LLM 設定影響測試，也絕不連到真的 LLM 服務。
 
-    Custom endpoints and the CLI allowlists are emptied, and every
-    ``AUDIO_*`` / ``STT_*`` setting goes back to its declared default, the
-    same as CI, which has no .env. ``create_llm_client()`` first checks
-    whether ``LLM_PROVIDER`` names an entry in ``LLM_ENDPOINTS``, so one
-    extra local endpoint would send tests that patch only ``LLM_PROVIDER``
-    down the endpoint path. The built-in ``audio`` endpoint is built from
-    ``AUDIO_*`` and becomes selectable once ``AUDIO_API_KEY`` is set, so a
-    local key would add it to every endpoint list and model menu. Tests
-    that need these settings patch them themselves.
+    ``LLM_SERVICE_URL`` and ``LLM_SERVICE_API_KEY`` are emptied, so a request to the LLM service fails at once
+    with "not configured" instead of reaching whatever the local ``.env`` points to; the endpoint catalog starts
+    empty (unavailable). Every ``AUDIO_*`` / ``STT_*`` setting goes back to its declared default, the same as CI,
+    which has no ``.env``. Tests that need endpoints use :func:`llm_whitelist` or install a
+    ``tests.fake_llm_service.FakeLLMService`` themselves.
 
-    自訂端點與 CLI 白名單清空，所有 ``AUDIO_*`` / ``STT_*`` 設定還原成宣告的預設值，和沒有
-    .env 的 CI 相同。``create_llm_client()`` 會先看 ``LLM_PROVIDER`` 是否指向
-    ``LLM_ENDPOINTS``，本機 .env 多寫一組端點，就會讓只 patch 了 ``LLM_PROVIDER`` 的測試改走
-    端點路徑。內建的 ``audio`` 端點由 ``AUDIO_*`` 組成，填了 ``AUDIO_API_KEY`` 就變成可選，
-    本機的金鑰會讓它出現在每份端點清單與模型選單裡。需要這些設定的測試自行 patch。
+    ``LLM_SERVICE_URL`` 與 ``LLM_SERVICE_API_KEY`` 清空，所以對 LLM 服務的請求會立刻以「未設定」失敗，不會連到
+    本機 ``.env`` 指的那個服務；端點目錄從空的（不可用）開始。所有 ``AUDIO_*`` / ``STT_*`` 設定還原成宣告的
+    預設值，和沒有 ``.env`` 的 CI 相同。需要端點的測試用 ``llm_whitelist``，或自己裝一個
+    ``tests.fake_llm_service.FakeLLMService``。
     """
+    from app.api import health
     from app.core.config import Settings, settings
+    from app.infrastructure.llm import catalog
 
     with ExitStack() as stack:
-        for name, value in {"LLM_ENDPOINTS": {}, "LLM_CLAUDE_CODE_MODELS": (), "LLM_ANTIGRAVITY_MODELS": ()}.items():
-            stack.enter_context(mock.patch.object(settings, name, value))
+        for name in ("LLM_SERVICE_URL", "LLM_SERVICE_API_KEY"):
+            stack.enter_context(mock.patch.object(settings, name, ""))
         for name, field in Settings.model_fields.items():
             if name.startswith(("AUDIO_", "STT_")):
                 stack.enter_context(mock.patch.object(settings, name, field.default))
+        catalog.reset()
+        health.reset_llm_service_cache()
         yield
+        catalog.reset()
+        health.reset_llm_service_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -120,41 +121,24 @@ def llm_route_db(tmp_path):
 
 
 @pytest.fixture
-def llm_whitelist(tmp_path):
-    """常用的 .env 白名單：舊式 google ＋中轉站 yinli（m1, m2）＋ claude-code（opus@low|high、sonnet@high、haiku）。
+def llm_whitelist():
+    """常用的白名單：google（.env 那一層）＋中轉站 yinli（m1, m2）＋ claude-code（opus@low|high、sonnet@high、haiku）。
 
-    CLI 的工作目錄指到暫存目錄、關閉審計，執行檔路徑以假值取代，讓「試建客戶端」在測試中
-    可以成功。
+    端點定義在 LLM 服務，所以這裡裝的是一個照契約回應的假服務，並把它的端點清單放進後端的端點目錄；``.env``
+    那一層指向 google / gemini-3.5-flash。「試建檢查」（``POST /v1/check``）由假服務回答，不會呼叫任何模型。
 
-    A typical whitelist with the CLI paths faked so trial builds succeed.
+    A typical allowlist, served by a fake LLM service whose endpoint list is already in the backend's catalog.
+
+    Yields:
+        假服務（可以改它的 ``endpoints`` 再 ``publish()``，或用 ``queue()`` 排下一個回應）。The fake service.
     """
-    from pydantic import SecretStr
+    from app.core.config import settings
+    from tests.fake_llm_service import WHITELIST_ENDPOINTS, FakeLLMService
 
-    from app.core.config import LLMEndpointSettings, settings
-    from app.infrastructure.llm.claude_code_client import ClaudeCodeLLMClient
-
-    values = {
-        "LLM_PROVIDER": "google",
-        "LLM_MODEL_NAME": "gemini-3.5-flash",
-        "LLM_API_KEY": "legacy-key",
-        "LLM_BASE_URL": "https://legacy.example/v1",
-        "LLM_ENDPOINTS": {
-            "yinli": LLMEndpointSettings(
-                base_url="https://yinli.example/v1", api_key=SecretStr("sk-yinli-secret"), models=("m1", "m2")
-            ),
-        },
-        "LLM_CLAUDE_CODE_MODELS": ("opus@low|high", "sonnet@high", "haiku"),
-        "LLM_ANTIGRAVITY_MODELS": (),
-        "LLM_CLAUDE_CODE_EFFORT": "high",
-        "LLM_CLAUDE_CODE_OAUTH_TOKEN": "",
-        "LLM_CLAUDE_CODE_WORKDIR": str(tmp_path / "cc"),
-        "LLM_CLAUDE_CODE_AUDIT_DIR": "",
-    }
-    with ExitStack() as stack:
-        for name, value in values.items():
-            stack.enter_context(mock.patch.object(settings, name, value))
-        stack.enter_context(mock.patch.object(ClaudeCodeLLMClient, "_resolve_cli_path", return_value="/fake/claude"))
-        yield
+    service = FakeLLMService(WHITELIST_ENDPOINTS)
+    with service.installed(), mock.patch.multiple(settings, LLM_PROVIDER="google", LLM_MODEL_NAME="gemini-3.5-flash"):
+        service.publish()
+        yield service
 
 
 @pytest.fixture

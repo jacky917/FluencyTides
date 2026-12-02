@@ -14,15 +14,15 @@ order and caching live in :mod:`app.infrastructure.llm.routing`.
 
 | capability | provider | model | allowlist source |
 |---|---|---|---|
-| ``llm`` | LLM endpoint ID | endpoint text models (may carry effort) | ``LLM_ENDPOINTS__<ID>__MODELS`` etc. |
-| ``audio_llm`` | audio endpoint ID | endpoint audio models | ``LLM_ENDPOINTS__<ID>__AUDIO_MODELS``, ``AUDIO_MODELS`` |
+| ``llm`` | LLM endpoint ID | endpoint text models (may carry effort) | the LLM service's endpoint list |
+| ``audio_llm`` | audio endpoint ID | endpoint audio models | the LLM service's endpoint list |
 | ``stt`` | ``whisper`` | Whisper models | ``STT_MODELS`` + ``STT_MODEL_NAME`` |
 | ``audio_eval`` | ``listen`` / ``stt_diff`` / ``stt_llm`` | none | fixed list in code (route key may narrow) |
 
 | 能力 | provider | 模型 | 白名單來源 |
 |---|---|---|---|
-| ``llm`` | LLM 端點 ID | 端點的文字模型（可帶 effort） | ``LLM_ENDPOINTS__<ID>__MODELS`` 等 |
-| ``audio_llm`` | 能聽音檔的端點 ID | 端點的音訊模型 | ``LLM_ENDPOINTS__<ID>__AUDIO_MODELS``、``AUDIO_MODELS`` |
+| ``llm`` | LLM 端點 ID | 端點的文字模型（可帶 effort） | LLM 服務的端點清單 |
+| ``audio_llm`` | 能聽音檔的端點 ID | 端點的音訊模型 | LLM 服務的端點清單 |
 | ``stt`` | ``whisper`` | Whisper 模型 | ``STT_MODELS``＋``STT_MODEL_NAME`` |
 | ``audio_eval`` | 策略 ``listen`` / ``stt_diff`` / ``stt_llm`` | 無 | 程式中的固定清單（用途鍵可再限縮） |
 
@@ -31,6 +31,16 @@ are each resolved with the same route key. This module imports no client class.
 
 ``audio_eval`` 只記策略；策略需要的其他能力（``STRATEGY_CAPABILITIES``）以同一個用途鍵
 各自解析。本模組不 import 任何客戶端類別。
+
+The endpoints and their allowlists are defined in the LLM service; this module reads the copy the backend keeps
+in memory (:mod:`app.infrastructure.llm.endpoints`). While that copy is unavailable (the service could not be
+reached since startup), :func:`check_choice` accepts every ``llm`` / ``audio_llm`` choice: nothing can be
+compared, and the service checks its own allowlist again on every request. Writers of settings must therefore
+make sure the list is available before they check a new value.
+
+端點與白名單定義在 LLM 服務；本模組讀的是後端放在記憶體的那一份（``app.infrastructure.llm.endpoints``）。那一份
+不可用時（啟動以來一直連不上服務），``check_choice`` 對 ``llm`` / ``audio_llm`` 的選擇一律放行：沒有東西可以
+比對，而服務在每個請求都會再檢查自己的白名單。所以寫入設定的地方要先確定清單可用，再檢查新的值。
 """
 
 from dataclasses import dataclass
@@ -40,6 +50,7 @@ from app.infrastructure.llm.endpoints import (
     AUDIO_ENDPOINT_ID,
     Endpoint,
     ModelOption,
+    catalog_available,
     coerce_entries,
     get_endpoint,
     list_audio_endpoints,
@@ -309,11 +320,11 @@ def audio_text_default() -> RouteChoice | None:
     回傳錄音評分的 ``llm`` 在 ``.env`` 那一層的預設：audio 端點加上 ``STT_LLM_MODEL_NAME``。
 
     The default is the audio endpoint plus ``STT_LLM_MODEL_NAME``, the same as ``stt_llm`` before capability
-    routing (credentials stay ``AUDIO_*``), so using Claude Code for card building does not also switch
-    recording evaluation to Claude Code.
+    routing, so using Claude Code for card building does not also switch recording evaluation to Claude Code.
+    The LLM service must define an endpoint named ``audio`` whose text allowlist contains that model.
 
-    與能力路由之前的 ``stt_llm`` 相同（憑證沿用 ``AUDIO_*``），不會因為建卡用 Claude Code
-    就把錄音評分也改成 Claude Code。
+    與能力路由之前的 ``stt_llm`` 相同，不會因為建卡用 Claude Code 就把錄音評分也改成 Claude Code。LLM 服務要有
+    一個叫 ``audio`` 的端點，而且它的文字白名單裡有這個模型。
 
     Returns:
         the default choice; ``None`` when ``STT_LLM_MODEL_NAME`` is blank (falling back to ``LLM_*``)
@@ -338,9 +349,11 @@ def check_choice(
 
     檢查一組選擇是否在白名單內。
 
-    An unknown capability is reported as a reason rather than raised.
+    An unknown capability is reported as a reason rather than raised. While the endpoint list of the LLM service
+    is unavailable, every ``llm`` / ``audio_llm`` choice is accepted (see the module docstring).
 
-    未知的能力以原因回報，不拋例外。
+    未知的能力以原因回報，不拋例外。LLM 服務的端點清單不可用時，``llm`` / ``audio_llm`` 的選擇一律放行（見模組
+    說明）。
 
     Args:
         capability: the capability
@@ -357,11 +370,13 @@ def check_choice(
     if capability == CAPABILITY_LLM:
         return _check_llm(choice)
     if capability == CAPABILITY_AUDIO_LLM:
+        if not catalog_available():
+            return None
         endpoint = get_endpoint(choice.endpoint)
         if endpoint is None:
             return f"端點 '{choice.endpoint}' 不存在"
         if not endpoint.listed:
-            return f"端點 '{choice.endpoint}' 不可選（{endpoint.api_key_setting} 未設定或僅供 .env 那一層使用）"
+            return f"端點 '{choice.endpoint}' 不可選（{_unlisted_reason(endpoint)}）"
         if not endpoint.audio_models:
             return f"端點 '{choice.endpoint}' 沒有音訊模型白名單，不能聽音檔"
         return _check_model(endpoint.find_audio_model(choice.model), choice, f"端點 '{endpoint.id}' 音訊模型")
@@ -383,12 +398,22 @@ def check_choice(
     return f"不支援的能力 '{capability}'"
 
 
+def _unlisted_reason(endpoint: Endpoint) -> str:
+    """Say why the LLM service does not offer an endpoint for selection.
+
+    說明 LLM 服務為什麼沒有把一個端點列為可選。
+    """
+    return endpoint.problem or "LLM 服務沒有把它列為可選"
+
+
 def _check_llm(choice: RouteChoice) -> str | None:
+    if not catalog_available():
+        return None
     endpoint = get_endpoint(choice.endpoint)
     if endpoint is None:
         return f"端點 '{choice.endpoint}' 不存在"
     if not endpoint.listed:
-        return f"端點 '{choice.endpoint}' 僅供 .env 那一層使用，不可選擇"
+        return f"端點 '{choice.endpoint}' 不可選（{_unlisted_reason(endpoint)}）"
     option = endpoint.find_model(choice.model)
     if option is None:
         return f"模型 '{choice.model}' 不在端點 '{endpoint.id}' 的白名單"

@@ -141,7 +141,6 @@ def test_label_is_known_before_any_request_and_matches_the_service(service, endp
     client = RemoteLLMClient(endpoint_id=endpoint_id, model=model, effort=effort)
 
     assert client.model_label == label and client.effort == effective_effort
-    assert client._formatted_model_name == label
     assert service.requests == []
     if effort != "low" or model != "claude-opus-5":
         assert _generate(client).model_name == label
@@ -184,7 +183,7 @@ def test_building_a_client_sends_nothing_and_checks_only_what_is_local(service):
 
     assert service.requests == []
     assert isinstance(client, BaseLLMClient)
-    assert (client.provider, client.model_name, client.endpoint) == ("claude-code", "not-in-allowlist", None)
+    assert (client.provider, client.model_name) == ("claude-code", "not-in-allowlist")
 
 
 @pytest.mark.parametrize(

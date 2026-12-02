@@ -31,6 +31,11 @@ applies. For ``llm``, the .env layer builds the client with ``create_llm_client(
 the same call as before routing was introduced. The .env defaults of the other capabilities are in
 :func:`~app.infrastructure.llm.capabilities.env_default`.
 
+The allowlists of ``llm`` and ``audio_llm`` come from the LLM service's endpoint list
+(:mod:`app.infrastructure.llm.catalog`). Every resolution that reads the DB first makes sure that list is fresh
+(it is fetched again when older than a minute). While the list is unavailable, DB layers are used without the
+allowlist check; the service checks again on every request.
+
 A route key may give a capability its own ``.env`` default at declaration (``env_defaults``). The ``llm`` of the
 voice side defaults to the audio endpoint plus ``STT_LLM_MODEL_NAME`` (``audio_text_default``), not the
 ``LLM_PROVIDER`` used for card creation.
@@ -69,6 +74,10 @@ DB 的各層必須在白名單內，否則跳過並記 WARNING；.env 那一層�
 以不帶任何參數的 ``create_llm_client()`` 建立客戶端——與導入路由前的呼叫完全相同。其他能力的
 .env 預設見 ``capabilities.env_default``。
 
+``llm`` 與 ``audio_llm`` 的白名單來自 LLM 服務的端點清單（``app.infrastructure.llm.catalog``）。每一次會讀 DB 的
+解析都會先確定那份清單夠新（超過一分鐘就重抓）。清單不可用時，DB 的各層不比對白名單就採用；服務在每個請求都會
+再檢查一次。
+
 用途鍵可在宣告時為某個能力另給 ``.env`` 預設（``env_defaults``）。語音那一邊的 ``llm`` 預設為
 audio 端點加上 ``STT_LLM_MODEL_NAME``（``audio_text_default``），不跟著建卡用的 ``LLM_PROVIDER``。
 
@@ -90,8 +99,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.config import settings
-from app.core.exceptions import FailureKind, LLMServiceError
-from app.infrastructure.llm import factory
+from app.core.exceptions import LLMServiceError
+from app.infrastructure.llm import catalog, factory
 from app.infrastructure.llm.base import OMIT_EFFORT, BaseLLMClient
 from app.infrastructure.llm.capabilities import (
     CAPABILITIES,
@@ -106,6 +115,7 @@ from app.infrastructure.llm.capabilities import (
 )
 from app.infrastructure.llm.capabilities import check_choice as check_capability_choice
 from app.infrastructure.llm.endpoints import env_endpoint_id
+from app.infrastructure.llm.remote_client import RemoteLLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -852,6 +862,9 @@ async def _load_choices() -> tuple[Snapshot, bool]:
         ``(設定, 是否讀取成功)``
     """
     global _db_failing
+    # 白名單來自 LLM 服務的端點清單：先確定它夠新（還新的時候不會發請求，失敗也不會拋例外）
+    # The allowlists come from the LLM service; make sure the list is fresh (no request while it is, never raises).
+    await catalog.refresh()
     if _choices_cache is not None:
         return _choices_cache, True
     try:
@@ -914,65 +927,10 @@ async def stored_choices_strict() -> Snapshot:
         sqlalchemy.exc.TimeoutError: likewise, on a connection-pool timeout
             同上，連線池逾時
     """
+    await catalog.refresh()
     if _choices_cache is not None:
         return copy_snapshot(_choices_cache)
     return copy_snapshot(await _fetch_and_cache())
-
-
-# ----------------------------------------------------------------------
-# 客戶端模組 import 失敗的分類（Import failures；生成路徑與管理介面共用）
-# ----------------------------------------------------------------------
-
-
-def is_internal_import(error: ImportError) -> bool:
-    """Return whether the failed import is one of the project's own modules (``app.*``).
-
-    回傳 import 失敗的是否為專案自己的模組（``app.*``）。
-
-    That is a programming error (a mistyped registry module name or import name, a renamed provider), not a missing
-    package or version mismatch in the deployment. ``name`` is filled in by the import machinery (the missing
-    module, or ``X`` when ``from X import Y`` fails); ``None`` means the exception was raised by hand, usually a
-    third-party package saying "a dependency is missing", which is treated as a deployment problem.
-
-    那是程式錯誤（註冊表模組名、import 名稱打錯、provider 改名），不是部署少裝套件或版本不符。
-    ``name`` 由 import 機制填入（缺的模組，或 ``from X import Y`` 失敗時的 ``X``）；為 None 表示
-    例外是手動拋出的——通常是第三方套件自己說「缺某個依賴」，視為部署問題。
-
-    Args:
-        error: the import failure
-            import 失敗的例外
-
-    Returns:
-        ``True`` if the failing module is under ``app``
-        失敗的模組屬於 ``app`` 時為 ``True``
-    """
-    return (error.name or "").split(".")[0] == "app"
-
-
-def describe_import_error(endpoint_id: str, error: ImportError) -> str:
-    """Describe a third-party import failure: not installed, or an incompatible / unloadable version.
-
-    第三方套件 import 失敗的說明：沒裝（``ModuleNotFoundError``），或版本不符、無法載入。
-
-    "Not installed" is a ``ModuleNotFoundError``; any other ``ImportError`` (for example
-    ``cannot import name 'X' from 'google.genai'``) counts as an incompatible or unloadable version.
-
-    沒裝為 ``ModuleNotFoundError``；其他 ``ImportError``（例如 ``cannot import name 'X' from 'google.genai'``）
-    視為版本不符或無法載入。
-
-    Args:
-        endpoint_id: the endpoint ID, for the message
-            端點 ID（訊息用）
-        error: the import failure
-            import 失敗的例外
-
-    Returns:
-        the description
-        說明文字
-    """
-    if isinstance(error, ModuleNotFoundError):
-        return f"端點 '{endpoint_id}' 需要的套件未安裝（{error.name or error}）"
-    return f"端點 '{endpoint_id}' 需要的套件版本不符或無法載入（{error}）"
 
 
 # ----------------------------------------------------------------------
@@ -1088,28 +1046,22 @@ async def client_for(route_key: str) -> BaseLLMClient:
 
     依用途鍵建立 LLM 客戶端。
 
-    The ``env`` layer builds it with ``create_llm_client()`` without arguments, exactly as before routing was
-    introduced (when the route key declares its own ``.env`` default, that default's endpoint and model are used
-    instead); a DB layer names the endpoint, model, and effort (passing ``OMIT_EFFORT`` when the model takes no
-    effort). When building from a DB layer (or a route key's declared ``.env`` default) fails, it does not fall
-    back to the next layer (that would hide the configuration error): it logs an ERROR, attaches the routing
-    context to the exception with ``add_note``, and raises it with type and message unchanged.
+    The ``env`` layer builds it with ``create_llm_client()`` without arguments (when the route key declares its
+    own ``.env`` default, that default's endpoint and model are used instead); a DB layer names the endpoint,
+    model, and effort (passing ``OMIT_EFFORT`` when the model takes no effort).
 
-    When the third-party package an endpoint needs is missing or has the wrong version (``ImportError``), or the CLI
-    working directory cannot be created (``OSError``), the error is converted to ``LLMServiceError`` on any layer,
-    with a message giving the use, the layer, and the reason, so the generation side can tell which setting it is
-    and how to fix it, and it takes the same handling as other LLM errors. If the failing import is one of the
-    project's own modules (a programming error), it propagates as usual.
+    Building a client sends nothing to the LLM service, so a wrong setting (an endpoint the service does not
+    know, a model outside its allowlist, a missing key) shows up on the first generation, not here. It does not
+    fall back to the next layer then (that would hide the configuration error): the client logs an ERROR and
+    attaches the routing context to the exception with ``add_note``, and the error is raised with type and
+    message unchanged.
 
-    ``env`` 層以不帶參數的 ``create_llm_client()`` 建立，與導入路由前完全相同（用途鍵另給了
-    ``.env`` 預設時改用它的端點與模型）；DB 層指定端點、模型與 effort（模型不使用 effort 時
-    傳 ``OMIT_EFFORT``）。DB 層（或用途鍵宣告的 ``.env`` 預設）建立失敗時不退回下一層
-    （那會把設定錯誤藏起來）：記 ERROR，並以 ``add_note`` 把路由脈絡附在例外上，型別與訊息不變地拋出。
+    ``env`` 層以不帶參數的 ``create_llm_client()`` 建立（用途鍵另給了 ``.env`` 預設時改用它的端點與模型）；DB 層
+    指定端點、模型與 effort（模型不使用 effort 時傳 ``OMIT_EFFORT``）。
 
-    端點需要的第三方套件沒裝或版本不符（``ImportError``）、CLI 工作目錄建不起來（``OSError``）
-    時，不論哪一層都轉成 ``LLMServiceError``，訊息帶用途、層與原因——生成端才看得出是哪個
-    設定、能怎麼修，也走與其他 LLM 錯誤相同的處理。import 失敗的若是專案自己的模組（程式
-    錯誤）照常拋出。
+    建立客戶端不會送任何東西給 LLM 服務，所以設定有誤（服務不認得的端點、不在白名單的模型、金鑰沒設）是在第一次
+    生成時才出現，不是在這裡。那時候不退回下一層（那會把設定錯誤藏起來）：客戶端記 ERROR，並以 ``add_note`` 把
+    路由脈絡附在例外上，型別與訊息不變地拋出。
 
     Args:
         route_key: the route key
@@ -1120,17 +1072,23 @@ async def client_for(route_key: str) -> BaseLLMClient:
         LLM 客戶端
 
     Raises:
-        LLMServiceError: if client initialization fails, a third-party package the endpoint needs cannot be loaded,
-            or the CLI working directory cannot be created
-            若客戶端初始化失敗、端點需要的第三方套件無法載入，或 CLI 工作目錄建不起來
+        LLMServiceError: with kind ``CONFIG`` if no endpoint or model can be decided (the setting in effect has
+            an empty endpoint or model)
+            若決定不出端點或模型（生效的設定裡端點或模型是空的），類型為 ``CONFIG``
     """
     return client_from(await resolve(route_key))
 
 
 def client_from(resolved: ResolvedRoute) -> BaseLLMClient:
-    """Build the client from a resolution result of the ``llm`` capability (error handling: see :func:`client_for`).
+    """Build the client from a resolution result of the ``llm`` capability (see :func:`client_for`).
 
-    依 ``llm`` 能力的解析結果建立客戶端（錯誤處理見 ``client_for``）。
+    依 ``llm`` 能力的解析結果建立客戶端（見 ``client_for``）。
+
+    The route key is sent with every request of the client as the ``route_key`` label, so the LLM service's logs
+    and audit records say which use a generation was for.
+
+    用途鍵會以 ``route_key`` 這個標記跟著客戶端的每個請求送出，LLM 服務的 log 與審計紀錄才看得出一次生成是哪個
+    用途的。
 
     Args:
         resolved: the resolution result of the ``llm`` capability
@@ -1155,42 +1113,33 @@ def client_from(resolved: ResolvedRoute) -> BaseLLMClient:
         resolved.rejected or "無", resolved.db_unavailable,
     )
     choice = resolved.effective_choice
+    context = (
+        f"LLM 用途 '{route_key}' 依 {resolved.source} 層設定（{resolved.endpoint} / {resolved.model} / "
+        f"{resolved.effort}）無法生成：設定有誤；可到管理介面改設或恢復預設。"
+    )
     try:
         if choice is None:
-            return factory.create_llm_client()
-        if resolved.choice is None:
-            # 用途鍵宣告的 .env 預設：effort 沿用該 provider 的預設
-            return factory.create_llm_client(endpoint=choice.endpoint, model=choice.model)
-        return factory.create_llm_client(
-            endpoint=choice.endpoint,
-            model=choice.model,
-            effort=choice.effort if choice.effort is not None else OMIT_EFFORT,
-        )
+            client = factory.create_llm_client()
+        elif resolved.choice is None:
+            # 用途鍵宣告的 .env 預設：effort 交給 LLM 服務用該端點的預設
+            # A route key's declared .env default: the service uses the endpoint's default effort.
+            client = factory.create_llm_client(endpoint=choice.endpoint, model=choice.model)
+        else:
+            client = factory.create_llm_client(
+                endpoint=choice.endpoint,
+                model=choice.model,
+                effort=choice.effort if choice.effort is not None else OMIT_EFFORT,
+            )
     except LLMServiceError as error:
         if choice is None:
             raise
-        context = (
-            f"LLM 用途 '{route_key}' 依 {resolved.source} 層設定（{choice.endpoint} / {choice.model} / "
-            f"{choice.effort}）建立客戶端失敗；可到管理介面改設或恢復預設。"
-        )
         logger.error(context)
         error.add_note(context)
         raise
-    except ImportError as error:
-        if is_internal_import(error):
-            raise
-        context = (
-            f"LLM 用途 '{route_key}' 依 {resolved.source} 層設定（{resolved.endpoint} / {resolved.model}）"
-            f"無法建立客戶端：{describe_import_error(resolved.endpoint, error)}；"
-            "請補裝套件，或到管理介面改用其他端點。"
-        )
-        logger.error(context, exc_info=True)
-        raise LLMServiceError.of(FailureKind.CONFIG, context) from error
-    except OSError as error:
-        # CLI 類客戶端建構時會建立工作目錄（cli_base），掛載或權限有誤時拋 OSError
-        context = (
-            f"LLM 用途 '{route_key}' 依 {resolved.source} 層設定（{resolved.endpoint} / {resolved.model}）"
-            f"無法建立客戶端：無法建立 CLI 工作目錄或檔案（{error}）；請檢查工作目錄的路徑與權限。"
-        )
-        logger.error(context, exc_info=True)
-        raise LLMServiceError.of(FailureKind.CONFIG, context) from error
+    if isinstance(client, RemoteLLMClient):
+        client.with_metadata(route_key=route_key)
+        # 純 .env 那一層（沒有用途鍵自己的預設）不附脈絡：那不是管理介面改得到的設定
+        # The plain .env layer gets no note: the admin UI cannot change that setting.
+        if choice is not None:
+            client.config_failure_note = context
+    return client

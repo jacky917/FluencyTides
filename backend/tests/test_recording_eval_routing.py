@@ -1,8 +1,8 @@
 """錄音評分的能力路由測試（能力路由計畫 capability_routing_FEAT_2026-10-19.md R2）。
 
 Tests for capability routing R2: the ``audio_llm`` / ``stt`` / ``audio_eval``
-capabilities, their whitelists and ``.env`` defaults, the built-in ``audio``
-endpoint, building the recording evaluator from the routes of a route key
+capabilities, their whitelists and ``.env`` defaults, the ``audio`` endpoint
+of the LLM service, building the recording evaluator from the routes of a route key
 (the key → the voice global ``*voice`` → ``.env``, and the global switch), the evaluator cache, and validation of
 writes. Acceptance (plan §9): the three strategies can be switched through
 settings and persist across a restart; trilingual and dialog cards can use
@@ -15,21 +15,18 @@ from contextlib import ExitStack
 from unittest import mock
 
 import pytest
-from pydantic import SecretStr
 
-from app.core.config import LLMEndpointSettings, settings
+from app.core.config import settings
 from app.core.exceptions import AudioEvaluatorUnavailableError, InvalidRouteError, RouteNotFoundError
 from app.infrastructure.audio_evaluator import factory as audio_factory
-from app.infrastructure.audio_evaluator.gemini_client import GeminiNativeAudioEvaluator
-from app.infrastructure.audio_evaluator.openai_client import OpenAIAudioEvaluator
-from app.infrastructure.audio_evaluator.proxy_client import ProxyAudioEvaluator
+from app.infrastructure.audio_evaluator.remote_evaluator import RemoteListenEvaluator
 from app.infrastructure.audio_evaluator.stt_diff_evaluator import STTDiffEvaluator
 from app.infrastructure.audio_evaluator.stt_llm_evaluator import STTLLMEvaluator
-from app.infrastructure.llm import routing
+from app.infrastructure.llm import catalog, routing
 from app.infrastructure.llm.capabilities import RouteChoice, check_choice, list_providers
-from app.infrastructure.llm.endpoints import get_endpoint, load_endpoints
-from app.infrastructure.llm.gemini_native_client import GeminiNativeLLMClient
+from app.infrastructure.llm.remote_client import RemoteLLMClient
 from app.infrastructure.llm.routing import Route
+from tests.fake_llm_service import WHITELIST_ENDPOINTS, FakeLLMService, endpoint, error_response
 from app.schemas.llm.speaking import AudioEvaluationResult
 from app.services import capability_route_service, recording_eval
 
@@ -47,24 +44,36 @@ def _patched(**values):
     return stack
 
 
+AUDIO_MODELS = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.1-pro-preview")
+
+
+def _audio_endpoint(**overrides) -> dict:
+    """LLM 服務裡叫 audio 的端點：三個能聽音檔的模型；文字白名單另外多一個 stt_llm 用的評分模型。"""
+    return endpoint(
+        "audio", "gemini-native", (*AUDIO_MODELS, "gemini-2.5-flash"), audio_models=AUDIO_MODELS, **overrides
+    )
+
+
 @pytest.fixture
 def audio_env():
-    """生產環境相似的設定：Google 金鑰（gemini_native）、Whisper 伺服器、三個可選的音訊模型。"""
+    """生產環境相似的設定：LLM 服務有一個 audio 端點（gemini-native）、Whisper 伺服器、三個可選的音訊模型。
+
+    Yields:
+        假的 LLM 服務（端點清單已在後端的端點目錄裡）。The fake LLM service.
+    """
+    service = FakeLLMService([*WHITELIST_ENDPOINTS, _audio_endpoint()])
     with _patched(
         AUDIO_EVALUATOR_PROVIDER="gemini_native",
-        AUDIO_API_KEY="google-key",
-        AUDIO_BASE_URL=None,
         AUDIO_MODEL_NAME="gemini-3.5-flash",
-        AUDIO_MODELS=json.dumps(["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.1-pro-preview"]),
         STT_LLM_MODEL_NAME="gemini-2.5-flash",
         STT_SERVER_URL=STT_URL,
         STT_MODEL_NAME="Systran/faster-whisper-large-v3",
         STT_MODELS=json.dumps(["Systran/faster-whisper-small"]),
         STT_API_KEY="speaches",
-    ), mock.patch("app.infrastructure.audio_evaluator.gemini_client.genai.Client"), \
-         mock.patch("app.infrastructure.llm.gemini_native_client.genai.Client"):
+    ), service.installed():
+        service.publish()
         audio_factory.clear_cache()
-        yield
+        yield service
         audio_factory.clear_cache()
 
 
@@ -79,70 +88,33 @@ def _rows(**rows):
 
 
 # ----------------------------------------------------------------------
-# 內建 audio 端點與白名單（§6.3、§6.4）
+# 能聽音檔的端點與白名單（§6.3、§6.4；端點定義在 LLM 服務）
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("provider", "base_url", "endpoint_type", "transport"),
-    [
-        ("gemini_native", "https://ignored.example/v1", "gemini-native", None),
-        ("openai", None, "openai", "input_audio"),
-        ("proxy", "https://relay.example/v1", "openai", "image_url"),
-        ("stt_llm", None, "openai", "input_audio"),
-        ("stt_diff", "https://relay.example/v1", "openai", "input_audio"),
-    ],
-)
-def test_audio_endpoint_type_follows_the_old_provider(audio_env, provider, base_url, endpoint_type, transport):
-    """audio 端點的類型與送音檔方式沿用 AUDIO_EVALUATOR_PROVIDER 原本的意思。"""
-    with _patched(AUDIO_EVALUATOR_PROVIDER=provider, AUDIO_BASE_URL=base_url):
-        endpoint = get_endpoint("audio")
-    assert endpoint is not None
-    assert (endpoint.type, endpoint.audio_transport) == (endpoint_type, transport)
-    if endpoint_type == "openai":
-        assert endpoint.base_url == (base_url or "https://api.openai.com/v1")
+def test_audio_providers_are_the_endpoints_with_audio_models(audio_env):
+    """audio_llm 可選的是 LLM 服務列出的、有音訊白名單的端點；只列音訊模型，不列文字模型。"""
+    audio_env.endpoints.append(endpoint("relay", "openai", ("m1",), audio_models=("audio-1",), audio_transport="image_url"))
+    audio_env.publish()
 
+    options = {option.id: option for option in list_providers("audio_llm")}
 
-def test_audio_endpoint_whitelists(audio_env):
-    """音訊白名單＝AUDIO_MODELS＋AUDIO_MODEL_NAME；文字白名單另加 STT_LLM_MODEL_NAME。"""
-    endpoint = get_endpoint("audio")
-    assert [o.name for o in endpoint.audio_models] == ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.1-pro-preview"]
-    assert [o.name for o in endpoint.models] == [*[o.name for o in endpoint.audio_models], "gemini-2.5-flash"]
-    assert endpoint.listed
-
-
-def test_audio_endpoint_without_key_is_not_selectable(audio_env):
-    """沒有 AUDIO_API_KEY：audio 端點還在（.env 那一層用到時報金鑰未設定），但不可選。"""
-    with _patched(AUDIO_API_KEY=None):
-        assert get_endpoint("audio").listed is False
-        assert list_providers("audio_llm") == []
-        problem = check_choice("audio_llm", RouteChoice("audio", "gemini-3.5-flash", None))
-    assert problem is not None and "AUDIO_API_KEY" in problem
-
-
-def test_custom_endpoint_audio_models_and_transport():
-    """自訂端點以 AUDIO_MODELS 標明能聽音檔的模型，AUDIO_TRANSPORT 決定送音檔的方式。"""
-    endpoints = {
-        "relay": LLMEndpointSettings(
-            base_url="https://relay.example/v1", api_key=SecretStr("k"), models=("m1",),
-            audio_models=json.dumps(["audio-1"]), audio_transport="image_url",
-        ),
-        "plain": LLMEndpointSettings(base_url="https://plain.example/v1", api_key=SecretStr("k"), models=("m1",)),
-    }
-    with _patched(LLM_ENDPOINTS=endpoints):
-        loaded = load_endpoints()
-        options = {option.id: option for option in list_providers("audio_llm")}
-    assert [o.name for o in loaded["relay"].audio_models] == ["audio-1"]
-    assert loaded["relay"].audio_transport == "image_url"
-    assert loaded["plain"].audio_models == () and "plain" not in options
+    assert sorted(options) == ["audio", "relay"]  # yinli、google、claude-code 沒有音訊白名單
+    assert [o.name for o in options["audio"].models] == list(AUDIO_MODELS)
     assert [o.name for o in options["relay"].models] == ["audio-1"]
+    assert check_choice("audio_llm", RouteChoice("audio", "gemini-3.5-flash", None)) is None
+    assert "音訊模型" in check_choice("audio_llm", RouteChoice("audio", "gemini-2.5-flash", None))
+    assert "沒有音訊模型白名單" in check_choice("audio_llm", RouteChoice("yinli", "m1", None))
 
 
-def test_custom_endpoint_cannot_take_the_audio_id():
-    """audio 是保留 ID：自訂端點不能用它（避免頂替內建 audio 端點）。"""
-    endpoints = {"audio": LLMEndpointSettings(base_url="https://x.example/v1", api_key=SecretStr("k"), models=("m",))}
-    with _patched(LLM_ENDPOINTS=endpoints, AUDIO_API_KEY="google-key"):
-        assert get_endpoint("audio").type == "gemini-native"
+def test_audio_endpoint_the_service_does_not_offer_is_not_selectable(audio_env):
+    """服務沒有列為可選的 audio 端點（例如金鑰沒設）：不出現在選單，寫入時說得出服務給的原因。"""
+    audio_env.endpoints = [_audio_endpoint(listed=False, problem="LLM_ENDPOINTS__AUDIO__API_KEY 未設定")]
+    audio_env.publish()
+
+    assert list_providers("audio_llm") == []
+    problem = check_choice("audio_llm", RouteChoice("audio", "gemini-3.5-flash", None))
+    assert problem is not None and "LLM_ENDPOINTS__AUDIO__API_KEY 未設定" in problem
 
 
 def test_stt_whitelist_and_strategies(audio_env):
@@ -207,7 +179,7 @@ def test_dotted_keys_do_not_inherit(declare_route_key):
         assert routing.allowed_strategies("shadow_test") == {"stt_diff"}
         assert routing.allowed_strategies("shadow_test.branch") is None
         assert routing.declared_default_for("shadow_test", "llm") == RouteChoice("audio", "x", None)
-        with _patched(AUDIO_API_KEY="google-key", STT_LLM_MODEL_NAME="gemini-2.5-flash"):
+        with _patched(STT_LLM_MODEL_NAME="gemini-2.5-flash"):
             assert routing.declared_default_for("shadow_test.branch", "llm") == RouteChoice(
                 "audio", "gemini-2.5-flash", None
             )
@@ -234,21 +206,33 @@ def test_each_capability_belongs_to_one_global(declare_route_key):
 
 
 def test_env_defaults_keep_the_old_behaviour(audio_env):
-    """沒有任何設定：gemini_native＋AUDIO_MODEL_NAME 直接聽音檔（與能力路由之前相同）。"""
+    """沒有任何設定：audio 端點＋AUDIO_MODEL_NAME 直接聽音檔（與能力路由之前相同），經由 LLM 服務。"""
     evaluator, plan = _evaluator(COACH)
-    assert isinstance(evaluator, GeminiNativeAudioEvaluator)
-    assert evaluator._model_name == "gemini-3.5-flash"
+    assert isinstance(evaluator, RemoteListenEvaluator)
+    assert (evaluator.endpoint_id, evaluator.model_name) == ("audio", "gemini-3.5-flash")
     assert plan.strategy_name == "listen" and plan.strategy.source == "env"
+    assert audio_env.requests == []  # 建評分器不會送任何東西給服務
 
 
-@pytest.mark.parametrize(
-    ("provider", "base_url", "cls"),
-    [("openai", None, OpenAIAudioEvaluator), ("proxy", "https://relay.example/v1", ProxyAudioEvaluator)],
-)
-def test_env_openai_and_proxy(audio_env, provider, base_url, cls):
-    with _patched(AUDIO_EVALUATOR_PROVIDER=provider, AUDIO_BASE_URL=base_url):
-        evaluator, _ = _evaluator(COACH)
-    assert type(evaluator) is cls
+@pytest.mark.parametrize("provider", ["gemini_native", "openai", "proxy"])
+def test_env_listen_providers_all_use_the_audio_endpoint(audio_env, provider):
+    """AUDIO_EVALUATOR_PROVIDER 的 gemini_native / openai / proxy 都是「直接聽音檔」：用哪一家、怎麼送音檔，
+    由 LLM 服務的 audio 端點決定，後端建出來的是同一種評分器。"""
+    with _patched(AUDIO_EVALUATOR_PROVIDER=provider):
+        evaluator, plan = _evaluator(COACH)
+    assert type(evaluator) is RemoteListenEvaluator and plan.strategy_name == "listen"
+
+
+def test_listen_evaluator_sends_the_recording_to_the_service_with_its_route_key(audio_env):
+    """評分時把錄音交給 LLM 服務：請求指定路由選的端點與模型，並帶著自己的用途鍵。"""
+    evaluator, _ = _evaluator(COACH)
+    result = _run(evaluator.evaluate_audio(b"OggS-fake", "a.ogg", "請評分", "情境", ["參考答案"]))
+
+    [sent] = audio_env.audio_requests()
+    assert (sent["request"]["endpoint"], sent["request"]["model"]) == ("audio", "gemini-3.5-flash")
+    assert sent["request"]["metadata"] == {"route_key": COACH}
+    assert sent["audio"]["content"] == b"OggS-fake"
+    assert result.score == 80
 
 
 def test_text_global_does_not_reach_recording_eval(audio_env):
@@ -274,8 +258,9 @@ def test_stt_llm_text_model_defaults_to_the_audio_endpoint(audio_env):
          _rows(**{f"{VOICE}|audio_eval": RouteChoice("stt_llm", "", None)}):
         evaluator, plan = _evaluator(TRILINGUAL)
     assert isinstance(evaluator, STTLLMEvaluator)
-    assert isinstance(evaluator._llm, GeminiNativeLLMClient)
+    assert isinstance(evaluator._llm, RemoteLLMClient)
     assert (evaluator._llm.provider, evaluator._llm.model_name) == ("audio", "gemini-2.5-flash")
+    assert evaluator._llm.metadata == {"route_key": TRILINGUAL}
     assert evaluator._whisper.model_name == "Systran/faster-whisper-large-v3"
     assert plan.routes["llm"].source == "env"
 
@@ -292,7 +277,7 @@ def test_trilingual_and_dialog_cards_use_different_strategies(audio_env):
         coach, coach_plan = _evaluator(COACH)
         trilingual, trilingual_plan = _evaluator(TRILINGUAL)
 
-    assert isinstance(coach, GeminiNativeAudioEvaluator) and coach._model_name == "gemini-3.1-pro-preview"
+    assert isinstance(coach, RemoteListenEvaluator) and coach.model_name == "gemini-3.1-pro-preview"
     assert coach_plan.strategy.source == "route"
     assert isinstance(trilingual, STTLLMEvaluator)
     assert trilingual._llm.model_name == "gemini-3.1-flash-lite"
@@ -319,7 +304,7 @@ def test_voice_switch_makes_every_card_use_the_voice_global(audio_env):
     del rows[f"{routing.VOICE_GLOBAL_ROUTE_KEY}|{routing.SWITCH_CAPABILITY}"]
     with _rows(**rows):
         evaluator, plan = _evaluator(TRILINGUAL)
-    assert isinstance(evaluator, GeminiNativeAudioEvaluator) and evaluator._model_name == "gemini-3.1-pro-preview"
+    assert isinstance(evaluator, RemoteListenEvaluator) and evaluator.model_name == "gemini-3.1-pro-preview"
     assert (plan.strategy.source, plan.strategy.forced) == ("route", False)
 
 
@@ -342,14 +327,14 @@ def test_text_switch_overrides_text_uses_only(audio_env, declare_route_key):
 @pytest.mark.parametrize("strategy", ["listen", "stt_diff", "stt_llm"])
 def test_each_strategy_switches_through_settings(audio_env, strategy):
     """驗收：三種策略都能經設定切換。"""
-    expected = {"listen": GeminiNativeAudioEvaluator, "stt_diff": STTDiffEvaluator, "stt_llm": STTLLMEvaluator}
+    expected = {"listen": RemoteListenEvaluator, "stt_diff": STTDiffEvaluator, "stt_llm": STTLLMEvaluator}
     with _rows(**{f"{COACH}|audio_eval": RouteChoice(strategy, "", None)}):
         evaluator, _ = _evaluator(COACH)
     assert type(evaluator) is expected[strategy]
 
 
 def test_evaluator_is_cached_until_a_setting_changes(audio_env):
-    """同一組設定重用同一個評分器；寫入或刪除設定（快取世代改變）後重建。"""
+    """同一個用途的同一組設定重用同一個評分器；寫入或刪除設定（快取世代改變）後重建。"""
     first, _ = _evaluator(COACH)
     again, _ = _evaluator(COACH)
     routing.invalidate_cache()
@@ -358,14 +343,23 @@ def test_evaluator_is_cached_until_a_setting_changes(audio_env):
     assert rebuilt is not first
 
 
+def test_each_route_key_gets_its_own_evaluator(audio_env):
+    """設定相同的兩個用途各有自己的評分器：每個請求帶的用途鍵才不會是別人的。"""
+    coach, _ = _evaluator(COACH)
+    trilingual, _ = _evaluator(TRILINGUAL)
+
+    assert coach is not trilingual
+    assert (coach._metadata, trilingual._metadata) == ({"route_key": COACH}, {"route_key": TRILINGUAL})
+
+
 @pytest.mark.parametrize(
     ("values", "fragment"),
     [
         ({"AUDIO_EVALUATOR_PROVIDER": "bogus"}, "策略 'bogus' 無效"),
-        ({"AUDIO_API_KEY": None}, "AUDIO_API_KEY 未設定"),
+        ({"AUDIO_MODEL_NAME": ""}, "聽音檔的模型未設定"),
         ({"AUDIO_EVALUATOR_PROVIDER": "stt_diff", "STT_SERVER_URL": None}, "STT_SERVER_URL 未設定"),
     ],
-    ids=["unknown-strategy", "no-audio-key", "no-stt-server"],
+    ids=["unknown-strategy", "no-audio-model", "no-stt-server"],
 )
 def test_unbuildable_evaluator_says_which_setting(audio_env, values, fragment):
     """建不出評分器：AudioEvaluatorUnavailableError 說明是哪個能力、哪一層、哪個設定。"""
@@ -373,6 +367,33 @@ def test_unbuildable_evaluator_says_which_setting(audio_env, values, fragment):
         _evaluator(COACH)
     assert fragment in caught.value.message
     assert "/setconfig" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    ("endpoints", "fragment"),
+    [
+        (WHITELIST_ENDPOINTS, "端點 'audio' 不存在"),
+        ([endpoint("audio", "openai", ("gemini-2.5-flash",))], "不能聽音檔"),
+    ],
+    ids=["no-audio-endpoint", "endpoint-without-audio-models"],
+)
+def test_audio_endpoint_missing_in_the_service_says_so(audio_env, endpoints, fragment):
+    """.env 那一層要用的 audio 端點，LLM 服務沒有定義（或它不能聽音檔）：建評分器時就說得出來。"""
+    audio_env.endpoints = list(endpoints)
+    audio_env.publish()
+
+    with pytest.raises(AudioEvaluatorUnavailableError) as caught:
+        _evaluator(COACH)
+    assert fragment in caught.value.message and "audio_llm" in caught.value.message
+
+
+def test_listen_evaluator_is_built_unchecked_without_a_catalog(audio_env):
+    """抓不到 LLM 服務的端點清單：不檢查端點就建評分器（不能因為服務暫時停擺就說設定有誤），由服務在評分時把關。"""
+    catalog.reset()
+    with _patched(LLM_SERVICE_URL=""):
+        evaluator, _ = _evaluator(COACH)
+
+    assert isinstance(evaluator, RemoteListenEvaluator)
 
 
 def test_stt_llm_scores_with_the_routed_llm(audio_env):
@@ -423,7 +444,7 @@ def test_switch_is_stored_and_keeps_route_settings(llm_route_db, llm_whitelist, 
     _run(capability_route_service.set_global_switch(VOICE, False, updated_by="api"))
     audio_factory.clear_cache()
     evaluator, plan = _evaluator(TRILINGUAL)
-    assert isinstance(evaluator, GeminiNativeAudioEvaluator) and plan.strategy.source == "route"
+    assert isinstance(evaluator, RemoteListenEvaluator) and plan.strategy.source == "route"
 
 
 def test_switch_only_exists_on_globals(llm_route_db, llm_whitelist):
@@ -452,18 +473,21 @@ def test_invalid_writes_are_rejected(llm_route_db, llm_whitelist, audio_env, key
     assert fragment in caught.value.message
 
 
-def test_audio_llm_write_is_trial_built(llm_route_db, llm_whitelist, audio_env):
-    """audio_llm 寫入前試建評分器：建不起來（例如套件版本不符）就拒絕，不寫入。"""
-    error = ImportError("cannot import name 'Client' from 'google.genai'", name="google.genai")
-    with mock.patch.object(audio_factory, "build_listen_evaluator", side_effect=error), \
-         pytest.raises(InvalidRouteError, match="試建工具失敗"):
+def test_audio_llm_write_is_checked_by_the_service(llm_route_db, llm_whitelist, audio_env):
+    """audio_llm 寫入前請 LLM 服務做試建檢查（檢查的是音訊白名單）：沒通過（例如沒有 FFmpeg）就拒絕，不寫入。"""
+    audio_env.queue("/v1/check", error_response(502, "LLM_CONFIG", "找不到 FFmpeg。", "config", False))
+    with pytest.raises(InvalidRouteError, match="試建工具失敗：找不到 FFmpeg。"):
         _run(capability_route_service.set_route(
             VOICE, "audio", "gemini-3.1-flash-lite", None, updated_by="api", capability="audio_llm",
         ))
     view = _run(capability_route_service.set_route(
         VOICE, "audio", "gemini-3.1-flash-lite", None, updated_by="api", capability="audio_llm",
     ))
+
     assert view.label == "(audio)gemini-3.1-flash-lite"
+    assert [(body["model"], body["audio"]) for body in audio_env.bodies("/v1/check")] == [
+        ("gemini-3.1-flash-lite", True)
+    ] * 2
 
 
 def test_listing_shows_every_capability_with_its_source(llm_route_db, llm_whitelist, audio_env):

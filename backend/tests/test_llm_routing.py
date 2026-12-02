@@ -1,37 +1,36 @@
 """LLM 模型路由測試（模型路由計畫 D1 / D2 / D4）。
 
 Tests for route-key declaration, the route → global → ``.env`` resolution
-order, whitelist enforcement on stored rows, the in-process cache, the
-DB-failure fallback (database errors only), and how resolved settings reach
-the factory.
+order, whitelist enforcement on stored rows (the whitelist is the LLM
+service's endpoint list), the in-process cache, the DB-failure fallback
+(database errors only), and how resolved settings reach the factory and the
+LLM service.
 """
 
 import asyncio
 import importlib
 import logging
-from contextlib import ExitStack
 from unittest import mock
 
 import pytest
-from pydantic import SecretStr
 from sqlalchemy.exc import InvalidRequestError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
-from app.core.config import LLMEndpointSettings, settings
-from app.core.exceptions import LLMServiceError
+from app.core.config import settings
+from app.core.exceptions import FailureKind, LLMServiceError
 from app.infrastructure.database.models import CapabilityRouteSetting
-from app.infrastructure.llm import routing
+from app.infrastructure.llm import catalog, routing
 from app.infrastructure.llm.base import OMIT_EFFORT
-from app.infrastructure.llm.claude_code_client import ClaudeCodeLLMClient
-from app.infrastructure.llm.client import LLMClient
+from app.infrastructure.llm.remote_client import RemoteLLMClient
 from app.infrastructure.llm.routing import (
     GLOBAL_ROUTE_KEY,
     Route,
     RouteChoice,
     list_route_keys,
 )
+from tests.fake_llm_service import FakeLLMService, endpoint, error_response
 
 # conftest 的 autouse fixture 會把 _fetch_choices 換成空結果；真表測試要用原函式
 _REAL_FETCH_CHOICES = routing._fetch_choices
@@ -59,28 +58,21 @@ def _isolated_declarations():
         del routing._DECLARED[key]
 
 
+def _endpoints() -> list[dict]:
+    return [
+        endpoint("claude-code", "claude-code", ("opus@low|high", "haiku")),
+        endpoint("google", "openai", ("gemini-3.5-flash",)),
+        endpoint("yinli", "openai", ("m1", "m2")),
+    ]
+
+
 @pytest.fixture
 def whitelist():
-    """.env：google（舊式）＋中轉站 yinli＋claude-code 白名單。"""
-    values = {
-        "LLM_PROVIDER": "google",
-        "LLM_MODEL_NAME": "gemini-3.5-flash",
-        "LLM_API_KEY": "legacy-key",
-        "LLM_BASE_URL": "https://legacy.example/v1",
-        "LLM_ENDPOINTS": {
-            "yinli": LLMEndpointSettings(
-                base_url="https://yinli.example/v1",
-                api_key=SecretStr("k"),
-                models=("m1", "m2"),
-            ),
-        },
-        "LLM_CLAUDE_CODE_MODELS": ("opus@low|high", "haiku"),
-        "LLM_ANTIGRAVITY_MODELS": (),
-    }
-    with ExitStack() as stack:
-        for name, value in values.items():
-            stack.enter_context(mock.patch.object(settings, name, value))
-        yield
+    """LLM 服務列出的端點：google（.env 那一層）＋中轉站 yinli＋claude-code 白名單；清單已在後端的端點目錄裡。"""
+    service = FakeLLMService(_endpoints())
+    with service.installed(), mock.patch.multiple(settings, LLM_PROVIDER="google", LLM_MODEL_NAME="gemini-3.5-flash"):
+        service.publish()
+        yield service
 
 
 def _rows(**choices: RouteChoice):
@@ -265,13 +257,39 @@ def test_row_outside_whitelist_falls_back(whitelist, choice, fragment, caplog):
 
 
 def test_unlisted_endpoint_is_reported_distinctly(whitelist):
-    """只供 .env 那一層的端點（LLM_PROVIDER 留空）與「不存在」分開報。"""
-    with mock.patch.object(settings, "LLM_PROVIDER", ""), \
-         _rows(jp_verb_pair=RouteChoice("", "gemini-3.5-flash", None)):
+    """服務沒有列為可選的端點與「不存在」分開報，並帶上服務說的原因。"""
+    whitelist.endpoints.append(endpoint("hidden", "openai", ("m1",), listed=False, problem="API_KEY 未設定"))
+    whitelist.publish()
+    with _rows(jp_verb_pair=RouteChoice("hidden", "m1", None)):
         resolved = _resolve("jp_verb_pair")
 
     assert resolved.source == "env"
-    assert "僅供 .env 那一層使用" in resolved.rejected[0].reason
+    assert "端點 'hidden' 不可選（API_KEY 未設定）" in resolved.rejected[0].reason
+
+
+def test_without_a_catalog_db_rows_are_used_unchecked():
+    """抓不到 LLM 服務的端點清單：DB 的設定不比對白名單就採用（不能因為服務停擺就把設定丟掉）；
+    最後把關的是服務。"""
+    with _rows(jp_verb_pair=RouteChoice("anything", "any-model", "max")):
+        resolved = _resolve("jp_verb_pair")
+
+    assert catalog.current() is None
+    assert (resolved.source, resolved.endpoint, resolved.model, resolved.effort) == (
+        "route", "anything", "any-model", "max",
+    )
+    assert resolved.rejected == ()
+
+
+def test_resolution_fetches_the_catalog_when_there_is_none():
+    """解析之前會先確定端點清單夠新：沒有清單就去抓，抓到之後白名單立刻生效。"""
+    service = FakeLLMService(_endpoints())
+    with service.installed(), _rows(jp_verb_pair=RouteChoice("yinli", "m9", None)):
+        resolved = _resolve("jp_verb_pair")
+        again = _resolve("jp_verb_pair")
+
+    assert service.paths() == ["/v1/endpoints"]
+    assert resolved.source == again.source == "env"
+    assert "模型 'm9' 不在端點 'yinli' 的白名單" in resolved.rejected[0].reason
 
 
 def test_both_layers_invalid_fall_back_to_env(whitelist):
@@ -419,9 +437,9 @@ def test_db_layer_passes_endpoint_model_effort(whitelist, choice, expected_effor
 
 
 def test_db_layer_construction_failure_raises_with_context(whitelist, caplog):
-    """DB 層建立失敗（如 CLI 不在）不退回 .env：記 ERROR 補路由脈絡後原樣拋出。"""
+    """DB 層建立失敗（存的模型是空的）不退回 .env：記 ERROR 補路由脈絡後原樣拋出。"""
     route = routing.route("test.fail", "測試", {"llm"})
-    error = LLMServiceError("找不到 claude 執行檔")
+    error = LLMServiceError("模型名為空")
     with _rows(**{"test.fail": RouteChoice("claude-code", "opus", "high")}), \
          mock.patch.object(routing.factory, "create_llm_client", side_effect=error), \
          caplog.at_level(logging.ERROR, logger=routing.__name__), \
@@ -432,37 +450,6 @@ def test_db_layer_construction_failure_raises_with_context(whitelist, caplog):
     assert "LLM 用途 'test.fail' 依 route 層設定" in caplog.text
     # 脈絡也跟著例外走（handler / TG 回報時看得到是哪個設定造成的）
     assert any("test.fail" in note for note in getattr(exc_info.value, "__notes__", []))
-
-
-@pytest.mark.parametrize(
-    ("rows", "layer"),
-    [({"test.pkg": RouteChoice("claude-code", "opus", "high")}, "route"), ({}, "env")],
-    ids=["db-layer", "env-layer"],
-)
-def test_missing_third_party_package_becomes_llm_error_with_context(whitelist, caplog, rows, layer):
-    """端點需要的第三方套件沒裝：不論哪一層都轉成 LLMServiceError，訊息帶用途、層與套件名，
-    生成端看得出是哪個設定、能怎麼修（原本是裸的 ModuleNotFoundError，沒有路由脈絡）。"""
-    route = routing.route("test.pkg", "測試", {"llm"})
-    error = ModuleNotFoundError("No module named 'jsonschema'", name="jsonschema")
-    with _rows(**rows), \
-         mock.patch.object(routing.factory, "create_llm_client", side_effect=error), \
-         caplog.at_level(logging.ERROR, logger=routing.__name__), \
-         pytest.raises(LLMServiceError) as exc_info:
-        asyncio.run(route.client())
-
-    message = str(exc_info.value)
-    assert f"LLM 用途 'test.pkg' 依 {layer} 層設定" in message and "套件未安裝（jsonschema）" in message
-    assert exc_info.value.__cause__ is error
-    assert message in caplog.text
-
-
-def test_missing_internal_module_is_not_disguised(whitelist):
-    """import 失敗的是專案自己的模組：程式錯誤，照常拋出原本的例外。"""
-    route = routing.route("test.internal", "測試", {"llm"})
-    error = ModuleNotFoundError("No module named 'app.infrastructure.llm.nope'", name="app.infrastructure.llm.nope")
-    with mock.patch.object(routing.factory, "create_llm_client", side_effect=error), \
-         pytest.raises(ModuleNotFoundError):
-        asyncio.run(route.client())
 
 
 # ----------------------------------------------------------------------
@@ -539,42 +526,97 @@ def test_no_corpus_connection_falls_back_to_env(whitelist, caplog):
 
 
 # ----------------------------------------------------------------------
-# 端到端：DB 選擇 → 用途鍵 → 真實工廠與客戶端（不 mock 工廠）
+# 端到端：DB 選擇 → 用途鍵 → 真實工廠與客戶端 → 假的 LLM 服務（不 mock 工廠）
 # ----------------------------------------------------------------------
 
+_SCHEMA: dict[str, object] = {"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]}
 
-def test_db_choice_builds_real_relay_client(whitelist):
-    """DB 選了中轉站：route.client() 建出用該端點網址與金鑰的 LLMClient，標籤前綴為端點 ID。"""
+
+def _generate(client):
+    return asyncio.run(client.generate_structured_data("system", "user", _SCHEMA))
+
+
+def test_db_choice_builds_a_client_for_that_endpoint(whitelist):
+    """DB 選了中轉站：route.client() 建出指向該端點與模型的客戶端，標籤前綴為端點 ID，請求帶著用途鍵。"""
     route = routing.route("test.e2e_relay", "測試", {"llm"})
     with _rows(**{"test.e2e_relay": RouteChoice("yinli", "m1", None)}):
         client = asyncio.run(route.client())
+        result = _generate(client)
 
-    assert isinstance(client, LLMClient)
-    assert str(client._client.base_url) == "https://yinli.example/v1/"
-    assert client._client.api_key == "k"
-    assert client.model_label == "(yinli)m1"
+    body = whitelist.bodies("/v1/structured")[0]
+    assert isinstance(client, RemoteLLMClient)
+    assert client.model_label == result.model_name == "(yinli)m1"
+    assert (body["endpoint"], body["model"], body["metadata"]) == ("yinli", "m1", {"route_key": "test.e2e_relay"})
 
 
-def test_db_choice_without_effort_omits_cli_flag(whitelist, tmp_path):
-    """DB 選了不帶 effort 的 CLI 模型：真實客戶端的命令列沒有 --effort，標籤沒有 @。"""
+def test_db_choice_without_effort_tells_the_service_to_send_none(whitelist):
+    """DB 選了不帶 effort 的 CLI 模型：請求明確要求不傳 effort，標籤沒有 @。"""
     route = routing.route("test.e2e_cli", "測試", {"llm"})
-    with _rows(**{"test.e2e_cli": RouteChoice("claude-code", "haiku", None)}), \
-         mock.patch.object(settings, "LLM_CLAUDE_CODE_WORKDIR", str(tmp_path / "cc")), \
-         mock.patch.object(settings, "LLM_CLAUDE_CODE_AUDIT_DIR", ""), \
-         mock.patch.object(settings, "LLM_CLAUDE_CODE_OAUTH_TOKEN", ""), \
-         mock.patch.object(ClaudeCodeLLMClient, "_resolve_cli_path", return_value="/fake/claude"):
+    with _rows(**{"test.e2e_cli": RouteChoice("claude-code", "haiku", None)}):
         client = asyncio.run(route.client())
-        command = client._build_command("SYS", "{}")
+        _generate(client)
 
-    assert "--effort" not in command
+    body = whitelist.bodies("/v1/structured")[0]
+    assert body.get("omit_effort") is True and "effort" not in body
     assert client.model_label == "(claude-code)haiku"
 
 
+def test_env_layer_lets_the_service_pick_the_default_effort(whitelist):
+    """.env 那一層：請求不帶 effort 也不帶 omit_effort，由服務用端點的預設；標籤已經算進那個預設。"""
+    route = routing.route("test.e2e_env", "測試", {"llm"})
+    with _rows(), mock.patch.multiple(settings, LLM_PROVIDER="claude-code", LLM_MODEL_NAME="opus"):
+        client = asyncio.run(route.client())
+        result = _generate(client)
+
+    body = whitelist.bodies("/v1/structured")[0]
+    assert "effort" not in body and "omit_effort" not in body
+    assert client.model_label == result.model_name == "(claude-code)opus@high"
+
+
+def test_config_failure_at_generation_carries_the_route_context(whitelist, caplog):
+    """服務在生成時回報設定有誤（例如金鑰沒設）：不退回下一層，例外原樣拋出、補上是哪個用途的哪一層設定。"""
+    route = routing.route("test.cfgfail", "測試", {"llm"})
+    whitelist.queue("/v1/structured", error_response(502, "LLM_CONFIG", "API_KEY 未設定。", "config", False))
+    with _rows(**{"test.cfgfail": RouteChoice("yinli", "m1", None)}), \
+         caplog.at_level(logging.ERROR, logger="app.infrastructure.llm.remote_client"):
+        client = asyncio.run(route.client())
+        with pytest.raises(LLMServiceError) as exc_info:
+            _generate(client)
+
+    assert exc_info.value.kind is FailureKind.CONFIG and exc_info.value.message == "API_KEY 未設定。"
+    assert any("LLM 用途 'test.cfgfail' 依 route 層設定" in note for note in exc_info.value.__notes__)
+    assert "LLM 用途 'test.cfgfail' 依 route 層設定（yinli / m1 / None）" in caplog.text
+
+
+def test_other_failures_at_generation_get_no_route_context(whitelist):
+    """不是設定的問題（額度、上游錯誤）：不附路由脈絡，改設定也沒有用。"""
+    route = routing.route("test.quota", "測試", {"llm"})
+    whitelist.queue("/v1/structured", error_response(502, "LLM_QUOTA_EXCEEDED", "Quota exceeded", "quota", False))
+    with _rows(**{"test.quota": RouteChoice("yinli", "m1", None)}):
+        client = asyncio.run(route.client())
+        with pytest.raises(LLMServiceError) as exc_info:
+            _generate(client)
+
+    assert not getattr(exc_info.value, "__notes__", [])
+
+
+def test_env_layer_config_failure_gets_no_route_context(whitelist):
+    """.env 那一層的設定有誤：原樣拋出，不加路由脈絡（那不是管理介面改得到的設定）。"""
+    route = routing.route("test.envcfg", "測試", {"llm"})
+    whitelist.queue("/v1/structured", error_response(502, "LLM_CONFIG", "API_KEY 未設定。", "config", False))
+    with _rows():
+        client = asyncio.run(route.client())
+        with pytest.raises(LLMServiceError) as exc_info:
+            _generate(client)
+
+    assert not getattr(exc_info.value, "__notes__", [])
+
+
 def test_env_layer_construction_failure_is_raised_unchanged(whitelist):
-    """.env 那一層建立失敗（金鑰沒設、找不到 CLI）：與導入路由前相同，原樣拋出同一個 LLMServiceError，
+    """.env 那一層建立失敗（LLM_MODEL_NAME 是空的）：原樣拋出同一個 LLMServiceError，
     不加路由脈絡（沒有 DB 設定可改），也不會因為沒有選擇而變成 AttributeError。"""
     route = routing.route("test.envfail", "測試", {"llm"})
-    error = LLMServiceError("API_KEY 未設定")
+    error = LLMServiceError("模型名為空")
     with _rows(), \
          mock.patch.object(routing.factory, "create_llm_client", side_effect=error), \
          pytest.raises(LLMServiceError) as exc_info:
@@ -582,19 +624,3 @@ def test_env_layer_construction_failure_is_raised_unchanged(whitelist):
 
     assert exc_info.value is error
     assert not getattr(exc_info.value, "__notes__", [])
-
-
-def test_cli_workdir_failure_becomes_llm_error_with_context(whitelist, caplog):
-    """CLI 工作目錄建不起來（掛載或權限有誤，OSError）：轉成帶用途與層的 LLMServiceError，
-    不是沒有脈絡的 500。"""
-    route = routing.route("test.workdir", "測試", {"llm"})
-    error = PermissionError(13, "Permission denied", "/app/.claude_code_workdir")
-    with _rows(**{"test.workdir": RouteChoice("claude-code", "opus", "high")}), \
-         mock.patch.object(routing.factory, "create_llm_client", side_effect=error), \
-         caplog.at_level(logging.ERROR, logger=routing.__name__), \
-         pytest.raises(LLMServiceError) as exc_info:
-        asyncio.run(route.client())
-
-    message = str(exc_info.value)
-    assert "LLM 用途 'test.workdir' 依 route 層設定" in message and "無法建立 CLI 工作目錄" in message
-    assert exc_info.value.__cause__ is error

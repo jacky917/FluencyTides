@@ -23,8 +23,7 @@ from functools import cache
 import httpx
 
 from app.core.config import settings
-from app.infrastructure.llm.factory import resolve_client_class
-from app.infrastructure.llm.labels import build_model_label
+from app.infrastructure.llm.factory import create_llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -51,16 +50,16 @@ def local_llm_model_label() -> str:
 
     Derive the ``.env``-layer label from the local settings.
 
+    標籤規則（前綴、要從模型名去掉的前綴、預設 effort）在 LLM 服務的端點清單裡。這個行程抓過清單
+    （``scripts.common.llm_client.create_script_llm_client``）就照清單算；沒抓過時只能照單純的
+    ``(端點)模型`` 算，命令列類的端點會少掉 ``@effort``、模型名也不去前綴。
+    The label rule lives in the LLM service's endpoint list. If this process has fetched the list the label
+    follows it; otherwise it follows the plain rule ``(endpoint)model``.
+
     Returns:
-        str: 例如 ``(claude-code)opus-5@medium``；google/openai 等 provider 維持裸模型名。
+        str: 例如 ``(claude-code)opus-5@medium``；google/openai 等端點維持裸模型名。
     """
-    client_cls = resolve_client_class(settings.LLM_PROVIDER)
-    return build_model_label(
-        settings.LLM_PROVIDER,
-        settings.LLM_MODEL_NAME,
-        client_cls.default_effort(),
-        strip_prefix=client_cls.MODEL_LABEL_STRIP_PREFIX,
-    )
+    return create_llm_client().model_label
 
 
 def _fetch_backend_label(route_key: str) -> str:

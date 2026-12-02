@@ -32,10 +32,13 @@ from typing import Any
 
 from app.core.exceptions import LLMServiceError
 from app.infrastructure.llm import service_api
-from app.infrastructure.llm.endpoints import ModelOption
-from app.infrastructure.llm.labels import build_model_label
+from app.infrastructure.llm.endpoints import Endpoint, ModelOption
 
 logger = logging.getLogger(__name__)
+
+#: An endpoint of the catalog; the class lives in :mod:`app.infrastructure.llm.endpoints`.
+#: 目錄裡的一個端點；類別定義在 ``app.infrastructure.llm.endpoints``。
+CatalogEndpoint = Endpoint
 
 #: How long a fetched catalog is used before it is fetched again, in seconds.
 #: 抓回來的目錄用多久之後再抓一次（秒）。
@@ -45,159 +48,6 @@ MAX_AGE_SECONDS = 60.0
 #: connection attempt to every single generation.
 #: 抓取失敗之後隔多久才再問一次（秒）：服務停擺時，不該讓每一次生成都多一次連線嘗試。
 RETRY_AFTER_FAILURE_SECONDS = 15.0
-
-
-@dataclass(frozen=True)
-class CatalogEndpoint:
-    """One endpoint as the LLM service describes it; it carries no key and no URL.
-
-    LLM 服務描述的一個端點；不含金鑰與網址。
-
-    Attributes:
-        id: the endpoint ID, the value requests name
-            端點 ID，請求裡指定的就是它
-        type: the endpoint type (``openai``, ``gemini-native``, ``claude-code``, ``antigravity``, …)
-            端點類型（``openai``、``gemini-native``、``claude-code``、``antigravity``…）
-        models: the allowlist for text generation
-            文字生成的白名單
-        audio_models: the models that can listen to audio; empty when the endpoint cannot
-            能聽音檔的模型；端點不能聽音檔時為空
-        audio_transport: how an openai-type endpoint receives audio; ``None`` for other types
-            openai 類端點送音檔的方式；其他類型為 ``None``
-        listed: whether the endpoint should be offered for selection
-            該不該把這個端點列為可選
-        supports_effort: whether requests to this endpoint may carry an effort
-            對這個端點的請求能不能帶 effort
-        default_effort: the effort the service uses when a request gives none and the model takes efforts
-            請求沒給 effort、而模型使用 effort 時，服務會用的值
-        label_prefix: what the service puts in front of a model label for this endpoint (``(claude-code)``, or an
-            empty string)
-            服務在這個端點的模型標籤前面加的字串（``(claude-code)``，或空字串）
-        strip_model_prefix: the model-name prefix the service removes in labels (``claude-``, or an empty string)
-            服務在標籤裡從模型名去掉的前綴（``claude-``，或空字串）
-        max_duration_seconds: the longest one call can run, not counting time in the queue; ``None`` when the
-            service did not say
-            一次呼叫最久會跑多久，不含排隊；服務沒說時為 ``None``
-        ready: whether the endpoint passed the service's static checks
-            這個端點有沒有通過服務的靜態檢查
-        problem: why it did not pass, or ``None``
-            沒通過的原因，或 ``None``
-    """
-
-    id: str
-    type: str
-    models: tuple[ModelOption, ...] = ()
-    audio_models: tuple[ModelOption, ...] = ()
-    audio_transport: str | None = None
-    listed: bool = True
-    supports_effort: bool = False
-    default_effort: str | None = None
-    label_prefix: str = ""
-    strip_model_prefix: str = ""
-    max_duration_seconds: float | None = None
-    ready: bool = True
-    problem: str | None = None
-
-    def find_model(self, name: str) -> ModelOption | None:
-        """Return the model named ``name`` in the allowlist.
-
-        回傳白名單中名為 ``name`` 的模型。
-
-        Args:
-            name: the model name to look up
-                要查找的模型名
-
-        Returns:
-            the matching model, or ``None`` if it is not in the allowlist
-            符合的模型；不在白名單時為 ``None``
-        """
-        return next((option for option in self.models if option.name == name), None)
-
-    def find_audio_model(self, name: str) -> ModelOption | None:
-        """Return the model named ``name`` in the audio allowlist.
-
-        回傳音訊白名單中名為 ``name`` 的模型。
-
-        Args:
-            name: the model name to look up
-                要查找的模型名
-
-        Returns:
-            the matching model, or ``None`` if it is not in the audio allowlist
-            符合的模型；不在音訊白名單時為 ``None``
-        """
-        return next((option for option in self.audio_models if option.name == name), None)
-
-    def allows(self, model: str, effort: str | None) -> bool:
-        """Return whether ``(model, effort)`` is in the allowlist.
-
-        回傳 ``(model, effort)`` 是否在白名單內。
-
-        Args:
-            model: the model name
-                模型名
-            effort: the effort, or ``None``
-                effort，或 ``None``
-
-        Returns:
-            ``True`` if the model is listed and accepts the effort
-            模型在白名單內且接受該 effort 時為 ``True``
-        """
-        option = self.find_model(model)
-        return option is not None and option.allows(effort)
-
-    def effective_effort(self, model: str, effort: str | None, *, omit_effort: bool = False) -> str | None:
-        """Return the effort the service puts into effect for a request, by the service's own rule.
-
-        依服務自己的規則，回傳一個請求實際會生效的 effort。
-
-        A given effort is used as it is. With none given, a model the allowlist lists with efforts (or a model
-        that is not in the allowlist at all) gets the endpoint's default effort, and a model listed without
-        efforts gets none.
-
-        有給 effort 就用它。沒給時，白名單寫了 effort 的模型（或根本不在白名單的模型）用端點的預設 effort；沒寫
-        effort 的模型不傳。
-
-        Args:
-            model: the model name
-                模型名
-            effort: the effort the request carries, or ``None``
-                請求帶的 effort，或 ``None``
-            omit_effort: whether the request explicitly sends no effort
-                請求是否明確不傳 effort
-
-        Returns:
-            the effort in effect, stripped and lowercased; ``None`` when none reaches the model
-            生效的 effort（去空白、小寫）；不傳給模型時為 ``None``
-        """
-        if omit_effort or not self.supports_effort:
-            return None
-        if effort:
-            return effort.strip().lower()
-        option = self.find_model(model)
-        if option is not None and not option.efforts:
-            return None
-        return self.default_effort
-
-    def label(self, model: str, effort: str | None) -> str:
-        """Build the model label the service reports for a model and the effort in effect.
-
-        組出服務對某個模型與生效的 effort 會回報的模型標籤。
-
-        Args:
-            model: the model name
-                模型名
-            effort: the effort in effect (see :meth:`effective_effort`), or ``None``
-                生效的 effort（見 :meth:`effective_effort`），或 ``None``
-
-        Returns:
-            ``label_prefix`` + the model name without ``strip_model_prefix`` + ``@effort`` when there is one
-            ``label_prefix``＋去掉 ``strip_model_prefix`` 的模型名＋（有 effort 時）``@effort``
-        """
-        # 前綴由服務決定（空字串表示不加）；其餘的組法和 labels.build_model_label 相同
-        # The prefix is the service's decision; the rest is assembled as labels.build_model_label does.
-        bare = build_model_label("", model, effort, strip_prefix=self.strip_model_prefix)
-        return f"{self.label_prefix}{bare}"
 
 
 @dataclass(frozen=True)

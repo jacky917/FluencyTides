@@ -9,6 +9,7 @@ application, and that a write takes effect for the resolver.
 import asyncio
 from unittest import mock
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,7 +19,8 @@ from app.api.capability_routes import router
 from app.core.config import settings
 from app.core.exceptions import FluencyTidesError
 from app.infrastructure.database.models import CapabilityRouteSetting
-from app.infrastructure.llm import factory, routing
+from app.infrastructure.llm import routing
+from tests.fake_llm_service import error_response
 
 KEY = "test.api"
 
@@ -127,18 +129,26 @@ def test_put_malformed_body_is_framework_422(client):
     assert isinstance(response.json()["detail"], list)
 
 
-@pytest.mark.parametrize(
-    "error",
-    [ModuleNotFoundError("No module named 'google.genai'", name="google.genai"), PermissionError("denied")],
-    ids=["missing-package", "workdir-not-writable"],
-)
-def test_put_trial_build_failure_is_422(client, error):
-    """試建時缺套件或工作目錄不可寫：422（不是 500），且不寫入。"""
-    with mock.patch.object(factory, "create_llm_client", side_effect=error):
-        response = client.put(f"/api/v1/capability-routes/{KEY}/llm", json={"provider": "yinli", "model": "m1"})
+def test_put_trial_check_failure_is_422(client, llm_whitelist):
+    """LLM 服務的試建檢查沒通過（金鑰沒設、找不到 CLI）：422（不是 500），且不寫入。"""
+    llm_whitelist.queue("/v1/check", error_response(502, "LLM_CONFIG", "API_KEY 未設定。", "config", False))
 
-    assert response.status_code == 422
-    assert "試建客戶端失敗" in response.json()["message"]
+    response = client.put(f"/api/v1/capability-routes/{KEY}/llm", json={"provider": "yinli", "model": "m1"})
+
+    assert (response.status_code, response.json()["error_code"]) == (422, "INVALID_ROUTE")
+    assert response.json()["message"] == "試建客戶端失敗：API_KEY 未設定。"
+    assert _llm(client.get("/api/v1/capability-routes").json(), KEY)["stored"] is None
+
+
+def test_put_is_503_when_the_llm_service_cannot_check(client, llm_whitelist):
+    """LLM 服務連不上，新的值沒辦法檢查：503（不是 422，設定本身沒有不合格），且不寫入。"""
+    llm_whitelist.queue("/v1/endpoints", *[httpx.ConnectError("refused")] * 3)
+    llm_whitelist.queue("/v1/check", *[httpx.ConnectError("refused")] * 3)
+
+    response = client.put(f"/api/v1/capability-routes/{KEY}/llm", json={"provider": "yinli", "model": "m1"})
+
+    assert (response.status_code, response.json()["error_code"]) == (503, "ROUTE_STORE_UNAVAILABLE")
+    assert "沒有寫入" in response.json()["message"]
     assert _llm(client.get("/api/v1/capability-routes").json(), KEY)["stored"] is None
 
 
@@ -180,21 +190,19 @@ def test_delete_distinguishes_unavailable_state_from_orphan(client):
     assert response.json() == {"deleted": True, "route": None, "route_unavailable": True}
 
 
-def test_get_reports_problem_when_a_package_is_missing(client, llm_route_db):
-    """生效端點需要的套件沒裝：GET 仍回 200，該列帶 problem（不是整份清單 500）。"""
+def test_get_reports_problem_when_an_endpoint_is_not_ready(client, llm_route_db, llm_whitelist):
+    """生效的端點在 LLM 服務那邊還不能用：GET 仍回 200，該列帶 problem（不是整份清單 500）。"""
     _insert(llm_route_db, route_key=KEY, provider="claude-code", model="opus", effort="low")
-    real = factory.resolve_client_class
+    llm_whitelist.endpoints = [
+        item if item["id"] != "claude-code" else {**item, "ready": False, "problem": "找不到 claude 執行檔"}
+        for item in llm_whitelist.endpoints
+    ]
+    llm_whitelist.publish()
 
-    def resolve(provider=None):
-        if provider == "claude-code":
-            raise ModuleNotFoundError("No module named 'jsonschema'", name="jsonschema")
-        return real(provider)
-
-    with mock.patch.object(factory, "resolve_client_class", side_effect=resolve):
-        response = client.get("/api/v1/capability-routes")
+    response = client.get("/api/v1/capability-routes")
 
     assert response.status_code == 200
-    assert "套件未安裝（jsonschema）" in _llm(response.json(), KEY)["problem"]
+    assert "找不到 claude 執行檔" in _llm(response.json(), KEY)["problem"]
     assert response.json()["routes"][0]["capabilities"]["llm"]["problem"] is None
 
 

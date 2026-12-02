@@ -67,7 +67,7 @@ from app.core.exceptions import (
 from app.infrastructure.anki.client import AnkiClient
 from app.infrastructure.database.corpus_database import dispose_corpus_engine
 from app.infrastructure.database.corpus_schema import ensure_site_tables
-from app.infrastructure.llm.endpoints import log_endpoint_summary
+from app.infrastructure.llm import catalog as llm_catalog
 from app.services import capability_route_service
 from app.infrastructure.storage.minio_client import MinioClient
 from app.schemas.card import ErrorResponse
@@ -145,12 +145,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if await ensure_site_tables():
         logger.info("✅ 資料庫初始化完成。")
 
-    # LLM 端點與白名單（.env）載入一次：設定寫錯的端點在此記 ERROR、不會讓啟動失敗
-    log_endpoint_summary()
+    # LLM 端點與白名單定義在 LLM 服務：啟動時向它要一次清單。服務還沒起來不會讓啟動失敗（只記 WARNING），
+    # 之後每次解析路由都會再試；清單不可用的期間，DB 裡的路由設定不比對白名單就採用
+    # The endpoints and allowlists live in the LLM service; ask for them once at startup. A service that is not
+    # up yet does not fail the startup, and every later route resolution tries again.
+    if await llm_catalog.refresh(force=True) is None:
+        logger.warning("⚠️ 啟動時抓不到 LLM 服務的端點清單（%s）；服務起來之後會自動重抓。", llm_catalog.last_error())
 
-    # 全域 LLM 客戶端依「全域 *（DB）→ .env」建立，只給診斷端點用（標籤與 CLI 探測，
-    # 模型路由計畫 D9）；各用途的生成每次依自己的用途鍵建立。建立失敗（缺金鑰、找不到 CLI、
-    # effort 設定錯誤）不阻止啟動：設為 None 並記 WARNING
+    # 全域 LLM 客戶端依「全域 *（DB）→ .env」建立，只給診斷端點用（標籤，模型路由計畫 D9）；各用途的生成
+    # 每次依自己的用途鍵建立。建立客戶端不會送任何東西給 LLM 服務；只有決定不出端點或模型時才會失敗，
+    # 那不阻止啟動：設為 None 並記 WARNING
     await capability_route_service.refresh_global_client(app.state)
 
     # 錄音評分器每次評分時依能力路由建立（見 app/services/recording_eval.py）；這裡先為每個宣告了

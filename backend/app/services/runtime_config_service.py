@@ -10,6 +10,15 @@ plan capability_routing_FEAT_2026-10-19.md §7, §8.4); only the diagnostic runt
 (``MODIFY_*``、``/setconfig`` 的暫時設定)已由能力路由取代(能力路由計畫
 capability_routing_FEAT_2026-10-19.md §7、§8.4),本檔只剩診斷用的 runtime 區塊。
 
+The model providers' clients run in the LLM service, so what this backend can tell about them is what the
+service answers: the endpoint list it keeps in memory, the service's own status (``GET /v1/status``), and, for a
+command-line endpoint, the service's trial check (``POST /v1/check``), which runs the tool's version and account
+probes inside the service's container.
+
+模型商的客戶端在 LLM 服務裡執行，所以後端對它們的了解，就是服務的回答：後端放在記憶體的端點清單、服務自己的
+狀態（``GET /v1/status``），以及命令列端點的試建檢查（``POST /v1/check``；工具的版本與帳號探測是在服務的容器裡
+執行的）。
+
 Framework-free: it does not import fastapi or aiogram; callers (the REST router) map results to HTTP semantics
 themselves.
 
@@ -18,20 +27,33 @@ themselves.
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
-import subprocess
 from typing import Any
 
 from app.core.config import settings
-from app.infrastructure.llm.endpoints import get_endpoint, load_endpoints, skipped_endpoints
-from app.infrastructure.llm.factory import CLAUDE_CODE_PROVIDER, is_cli_provider
+from app.core.exceptions import LLMServiceError
+from app.infrastructure.llm import catalog, service_api
+from app.infrastructure.llm.endpoints import catalog_available, get_endpoint, load_endpoints, skipped_endpoints
+from app.infrastructure.llm.factory import is_cli_provider
 from app.infrastructure.llm.labels import normalize_provider
 from app.infrastructure.llm.routing import CAPABILITY_LLM, GLOBAL_ROUTE_KEY
 from app.services import capability_route_service
 
 logger = logging.getLogger(__name__)
+
+# 服務的試建檢查回報的欄位裡，原樣放進 claude_code 區塊的那些
+# The fields of the service's trial check that go into the claude_code block as they are.
+_CLI_DETAIL_FIELDS: tuple[str, ...] = (
+    "cli_path",
+    "cli_version",
+    "cli_version_error",
+    "oauth_token_configured",
+    "oauth_token_format_ok",
+    "oauth_token_format_error",
+    "account",
+    "auth_check",
+)
+
 
 class RuntimeConfigService:
     """The read service for backend runtime reconciliation info.
@@ -49,11 +71,11 @@ class RuntimeConfigService:
         Args:
             app_state: the FastAPI ``app.state`` (used to get the live llm_client)
                 FastAPI 的 ``app.state``(取活的 llm_client 用)
-            check_auth: if ``True``, actually send one minimal model request (haiku) to verify token
-                authentication; it costs one tiny subscription request, so it is done only when the caller
-                explicitly asks
-                ``True`` 時實際打一次最小 model request(haiku)驗證 token 認證——會消耗一次極小的訂閱請求,
-                故由呼叫端明確要求才做
+            check_auth: if ``True`` and the global endpoint is a command-line type, the LLM service also sends
+                one minimal real request to verify authentication; it costs one tiny subscription request, so it
+                is done only when the caller explicitly asks
+                ``True`` 而且全域端點是命令列類時，LLM 服務另外送一個最小的真實請求驗證認證——會消耗一次極小的
+                訂閱請求,故由呼叫端明確要求才做
 
         Returns:
             a dict with ``llm_label`` (the display label computed by the global client; ``None`` when the client is
@@ -61,26 +83,24 @@ class RuntimeConfigService:
             setting; ``None`` when they cannot be compared), ``llm_provider`` (the endpoint ID the global setting
             resolves to; falls back to ``LLM_PROVIDER`` in .env when the list cannot be built),
             ``anki_connect_url`` (the Anki endpoint the backend actually connects to, for script start-up
-            reconciliation), the ``claude_code`` environment diagnostic block when the global endpoint is a CLI
-            type (``None`` otherwise), and the capability routing ``capability_routes`` (the effective setting and
-            source of each capability of each route) and ``llm_endpoints`` (endpoints and whitelists, without
-            keys)
+            reconciliation), the ``claude_code`` diagnostic block when the global endpoint is a command-line type
+            (``None`` otherwise), the capability routing ``capability_routes`` (the effective setting and source
+            of each capability of each route), ``llm_endpoints`` (the endpoints and whitelists the LLM service
+            lists, without keys) and ``llm_service`` (whether the service answers, its version, and the state of
+            each endpoint)
             dict:``llm_label``(全域 client 算好的顯示標籤,client 為 ``None``
             時為 ``None``)、``llm_client_matches_global``(該 client 是否與全域 * 目前的設定
             一致;無法比對時為 ``None``)、``llm_provider``(全域設定生效的端點 ID;組不出
             清單時退回 .env 的 ``LLM_PROVIDER``)、
             ``anki_connect_url``(後端實際連線的 Anki 端點,供腳本啟動對帳)、
-            全域端點為 CLI 型時的 ``claude_code`` 環境診斷區塊(其他為 ``None``),
-            以及能力路由的 ``capability_routes``(每個用途各能力生效的設定與來源)
-            與 ``llm_endpoints``(端點與白名單,不含金鑰)
+            全域端點為命令列類時的 ``claude_code`` 診斷區塊(其他為 ``None``)、
+            能力路由的 ``capability_routes``(每個用途各能力生效的設定與來源)、
+            ``llm_endpoints``(LLM 服務列出的端點與白名單,不含金鑰),
+            以及 ``llm_service``(服務有沒有回應、它的版本、各端點的狀態)
         """
         llm_client = getattr(app_state, "llm_client", None)
-        # model_label 是 BaseLLMClient 的公開標籤屬性;過渡期仍容忍只有
-        # _formatted_model_name 的物件。取不到則退回 None(不自行推導,見計畫警告)
-        llm_label = (
-            getattr(llm_client, "model_label", None)
-            or getattr(llm_client, "_formatted_model_name", None)
-        )
+        # model_label 是 BaseLLMClient 的公開標籤屬性。取不到則退回 None(不自行推導,見計畫警告)
+        llm_label = getattr(llm_client, "model_label", None)
         capability_routes, global_route = await self._capability_routes()
         global_endpoint_id = global_route["effective"]["provider"] if global_route is not None else None
         # 全域客戶端是啟動時或最後一次改 * 時建立的；之後全域設定的解析結果可能變了（例如啟動時
@@ -93,14 +113,12 @@ class RuntimeConfigService:
             )
         # 組不出清單時退回 .env 的 LLM_PROVIDER（llm_client_matches_global 為 None 表示無法比對）
         provider = global_endpoint_id or normalize_provider(settings.LLM_PROVIDER) or None
-        endpoint = get_endpoint(provider) if provider else None
-        provider_type = endpoint.type if endpoint is not None else provider
 
-        # CLI 型端點才有環境診斷區塊;判斷交給工廠註冊表的靜態旗標——
-        # 純查表、不 import provider 模組,環境壞掉(依賴缺失)時端點仍能帶病回報
+        # 命令列類的端點才有環境診斷區塊；類型來自 LLM 服務的端點清單（清單不可用時以端點 ID 判斷）
+        # Only command-line endpoints have this block; the type comes from the service's endpoint list.
         claude_code: dict[str, Any] | None = None
-        if provider_type and is_cli_provider(provider_type):
-            claude_code = await self._probe_claude_code(llm_client, check_auth, provider_type)
+        if provider and is_cli_provider(provider):
+            claude_code = await self._probe_cli(provider, global_route, check_auth)
 
         return {
             "llm_label": llm_label,
@@ -110,6 +128,7 @@ class RuntimeConfigService:
             "claude_code": claude_code,
             "capability_routes": capability_routes,
             "llm_endpoints": self._llm_endpoints(),
+            "llm_service": await self._llm_service(),
         }
 
     @staticmethod
@@ -140,21 +159,28 @@ class RuntimeConfigService:
 
     @staticmethod
     def _llm_endpoints() -> dict[str, Any]:
-        """Return the endpoints and their whitelists (without keys), plus misconfigured endpoints that were skipped.
+        """Return the endpoints and whitelists the LLM service lists (without keys), plus the endpoints it skipped.
 
-        回傳端點與白名單(不含金鑰),以及設定有誤被跳過的端點與原因。
+        回傳 LLM 服務列出的端點與白名單(不含金鑰),以及它因為設定有誤而跳過的端點與原因。
 
         Returns:
-            ``{"endpoints": [...], "skipped": ...}``; endpoints are sorted by ID
-            ``{"endpoints": [...], "skipped": ...}``;端點依 ID 排序
+            ``{"available": bool, "error": ..., "endpoints": [...], "skipped": ...}``; endpoints are sorted by
+            ID. ``available`` is ``False`` when the list could never be fetched (``endpoints`` is then empty, which
+            does not mean there are none), and ``error`` is why the last fetch failed, or ``None``.
+            ``{"available": bool, "error": ..., "endpoints": [...], "skipped": ...}``;端點依 ID 排序。清單
+            從來沒有抓到過時 ``available`` 為 ``False``(這時 ``endpoints`` 是空的,但不代表沒有端點);
+            ``error`` 是最近一次抓取失敗的原因,沒有失敗時為 ``None``。
         """
         return {
+            "available": catalog_available(),
+            "error": catalog.last_error(),
             "endpoints": [
                 {
                     "id": endpoint.id,
                     "type": endpoint.type,
-                    "base_url": endpoint.base_url,
                     "listed": endpoint.listed,
+                    "ready": endpoint.ready,
+                    "problem": endpoint.problem,
                     "models": [{"name": o.name, "efforts": list(o.efforts)} for o in endpoint.models],
                     "audio_models": [o.name for o in endpoint.audio_models],
                     "audio_transport": endpoint.audio_transport,
@@ -165,261 +191,113 @@ class RuntimeConfigService:
         }
 
     @staticmethod
-    async def _probe_claude_code(
-        llm_client: Any, check_auth: bool = False, provider: str = CLAUDE_CODE_PROVIDER
-    ) -> dict[str, Any]:
-        """Probe the claude-code runtime environment (CLI path / version / credential mode).
+    async def _llm_service() -> dict[str, Any]:
+        """Ask the LLM service for its own status (``GET /v1/status``).
 
-        探測 claude-code 執行環境(CLI 路徑/版本/認證模式)。
-
-        The version probe actually runs ``claude --version`` (the core of deployment verification: it proves the
-        binary exists in the container and can run); on failure the error summary goes into ``cli_version_error``
-        instead of raising, because the diagnostic endpoint must still report "what is broken" when the
-        environment is broken.
-
-        版本探測實際執行 ``claude --version``(部署驗證的核心:證明容器內
-        binary 存在且可執行);失敗時把錯誤摘要放進 ``cli_version_error``
-        而不拋例外——診斷端點必須在環境壞掉時仍能回報「壞在哪」。
-
-        Args:
-            llm_client: the global LLM client used for diagnosis (to get the resolved CLI path); ``None`` means
-                building it failed at start-up or after the last change to the global *
-                診斷用的全域 LLM client(取已解析的 CLI 路徑);``None`` 表示
-                啟動時或最後一次改全域 * 後建立失敗
-            check_auth: if ``True``, also send one minimal haiku request to verify authentication (claude only)
-                ``True`` 時另外打一次最小 haiku 請求驗證認證(僅 claude)
-            provider: the global endpoint's type (claude-code / antigravity), which decides whether the
-                claude-specific probes run
-                全域端點的類型(claude-code / antigravity),決定是否做
-                claude 專屬的探測
+        向 LLM 服務要它自己的狀態(``GET /v1/status``)。
 
         Returns:
-            a dict with ``client_initialized`` / ``cli_path`` / ``cli_version`` (or ``cli_version_error``) /
-            ``effort`` / ``oauth_token_configured`` (bool, never leaking the token value) /
-            ``oauth_token_format_ok`` and ``oauth_token_format_error`` / ``auth_check`` / ``account`` (the
-            subscription plan, see :meth:`_probe_account`); for non-claude CLI providers ``account`` (and
-            ``auth_check`` when requested) is ``unsupported``
-            dict:``client_initialized`` / ``cli_path`` / ``cli_version``
-            (或 ``cli_version_error``)/ ``effort`` /
-            ``oauth_token_configured``(bool,不洩漏 token 值)/
-            ``oauth_token_format_ok`` 與 ``oauth_token_format_error`` / ``auth_check`` /
-            ``account``(訂閱方案,見 ``_probe_account``);非 claude 的 CLI provider 的 ``account``
-            (有要求時連同 ``auth_check``)為 ``unsupported``
+            ``{"url", "reachable": True, "version", "contract_version", "git_sha", "started_at", "app",
+            "endpoints"}`` as the service answers; when it does not answer, ``{"url", "reachable": False,
+            "error"}``. The key itself is never included.
+            服務有回答時是 ``{"url", "reachable": True, "version", "contract_version", "git_sha",
+            "started_at", "app", "endpoints"}``;沒有回答時是 ``{"url", "reachable": False, "error"}``。
+            不含 key 本身。
         """
-        # 通用部分(CLI 路徑 / 版本 / effort)適用任何 CLI provider;token 格式、
-        # `auth status --json`、haiku 實打三項是 claude 專屬,其他 CLI provider
-        # 回 unsupported,等各自的認證模型實測後再做成 hook(計畫 P3)。
-        is_claude = provider == CLAUDE_CODE_PROVIDER
-        token = (settings.LLM_CLAUDE_CODE_OAUTH_TOKEN or "").strip() if is_claude else ""
-        # token 格式靜態檢查(恆開,零成本):setup-token 產出應為連續字串,
-        # 內含空白 = 複製斷行事故(2026-08-31 實際造成容器整晚 401)
-        token_format_ok: bool | None = None
-        token_format_error: str | None = None
-        if token:
-            if any(ch.isspace() for ch in token):
-                token_format_ok = False
-                token_format_error = "token 內含空白字元(疑為複製 setup-token 輸出時被斷行切開)"
-            elif not token.startswith("sk-ant-"):
-                token_format_ok = False
-                token_format_error = "token 前綴非 sk-ant-(疑為貼錯內容)"
-            else:
-                token_format_ok = True
-
-        info: dict[str, Any] = {
-            "client_initialized": llm_client is not None,
-            # 公開屬性優先,過渡期仍容忍只有私有屬性的物件
-            "cli_path": getattr(llm_client, "cli_path", None) or getattr(llm_client, "_cli_path", None),
-            "cli_version": None,
-            "effort": getattr(llm_client, "effort", None) or getattr(llm_client, "_effort", None),
-            # 只回報是否設定與格式判定,絕不回傳 token 內容
-            "oauth_token_configured": bool(token),
-            "oauth_token_format_ok": token_format_ok,
-            "oauth_token_format_error": token_format_error,
-            "auth_check": {"status": "skipped", "detail": "未要求(check_auth=false)"},
-            "account": {"status": "unknown", "detail": "無 CLI 路徑可探測"},
-        }
-
-        cli_path = info["cli_path"]
-        if not cli_path:
-            info["cli_version_error"] = (
-                "全域 LLM client 不存在或不是 CLI 型,無 CLI 路徑可探測(見後端 log 的「全域 LLM 客戶端」;寫入一次 * 會重建)"
-            )
-            return info
-
-        def _run_version() -> subprocess.CompletedProcess[bytes]:
-            # 用 client 自己的 subprocess 環境（有的話）：antigravity 的環境帶
-            # AGY_CLI_DISABLE_AUTO_UPDATE，診斷端點不該成為意外觸發 agy 自動
-            # 升版的入口；client 未初始化時退回繼承環境
-            build_env = getattr(llm_client, "_build_env", None)
-            env = build_env() if callable(build_env) else None
-            return subprocess.run(
-                [cli_path, "--version"], capture_output=True, timeout=15, env=env
-            )
-
+        info: dict[str, Any] = {"url": service_api.service_url() or None}
         try:
-            completed = await asyncio.to_thread(_run_version)
-            output = completed.stdout.decode("utf-8", errors="replace").strip()
-            if completed.returncode == 0 and output:
-                info["cli_version"] = output
-            else:
-                stderr = completed.stderr.decode("utf-8", errors="replace").strip()
-                info["cli_version_error"] = (
-                    f"exit={completed.returncode}: {stderr or output or '(無輸出)'}"[:300]
-                )
-        except Exception as e:  # noqa: BLE001 - 診斷端點必須帶病回報
-            info["cli_version_error"] = f"{type(e).__name__}: {e}"[:300]
-
-        if not is_claude:
-            unsupported = {"status": "unsupported", "detail": f"{provider} 尚未實作帳號 / 認證探測"}
-            info["account"] = dict(unsupported)
-            if check_auth:
-                info["auth_check"] = dict(unsupported)
+            body = await service_api.fetch_status()
+        except LLMServiceError as error:
+            # 診斷端點必須帶病回報：服務停擺正是最需要看這一塊的時候
+            # The diagnostic endpoint must still report: a stopped service is when this block matters most.
+            info.update(reachable=False, error=f"{error.error_code}: {error.message}"[:500])
             return info
-
-        info["account"] = await RuntimeConfigService._probe_account(cli_path, llm_client)
-
-        # ── 真實認證探測(check_auth=true 時):打一次最小 haiku 請求 ──
-        # 版本探測只能證明 binary 可執行;token 是否真的能通過認證,
-        # 只有實際打一次 model request 才知道(2026-08-31 教訓:診斷全綠
-        # 但 token 內含空格,生成時才爆 401)。用 haiku 把成本壓到最低。
-        if check_auth:
-            if not hasattr(llm_client, "_build_env"):
-                info["auth_check"] = {
-                    "status": "failed",
-                    "detail": "client 未初始化,無法組認證環境",
-                }
-                return info
-
-            def _run_auth() -> subprocess.CompletedProcess[bytes]:
-                return subprocess.run(
-                    [cli_path, "-p", "reply with exactly: ok", "--model", "haiku"],
-                    capture_output=True,
-                    timeout=120,
-                    env=llm_client._build_env(),
-                )
-
-            try:
-                completed = await asyncio.to_thread(_run_auth)
-                if completed.returncode == 0:
-                    info["auth_check"] = {
-                        "status": "ok",
-                        "detail": "最小 haiku 請求成功,token 認證有效",
-                    }
-                else:
-                    stderr = completed.stderr.decode("utf-8", errors="replace").strip()
-                    stdout = completed.stdout.decode("utf-8", errors="replace").strip()
-                    info["auth_check"] = {
-                        "status": "failed",
-                        "detail": f"exit={completed.returncode}: {(stderr or stdout or '(無輸出)')[:300]}",
-                    }
-            except Exception as e:  # noqa: BLE001 - 帶病回報
-                info["auth_check"] = {
-                    "status": "failed",
-                    "detail": f"{type(e).__name__}: {e}"[:300],
-                }
+        info["reachable"] = True
+        for key in ("version", "contract_version", "git_sha", "started_at", "app", "endpoints"):
+            info[key] = body.get(key)
         return info
 
     @staticmethod
-    async def _probe_account(cli_path: str, llm_client: Any) -> dict[str, Any]:
-        """Probe the signed-in account's subscription plan (``claude auth status --json``).
+    async def _probe_cli(
+        provider: str, global_route: dict[str, Any] | None, check_auth: bool = False
+    ) -> dict[str, Any]:
+        """Ask the LLM service to check the command-line endpoint of the global setting.
 
-        探測登入帳號的訂閱方案(``claude auth status --json``)。
+        請 LLM 服務檢查全域設定用的命令列端點(CLI 路徑/版本/認證模式)。
 
-        Only **non-identifying** fields are kept: whether signed in, subscription type, auth method, and API
-        provider. The CLI also returns email / orgId / orgName, which are always dropped: this block is returned
-        publicly by an unauthenticated diagnostic endpoint, and the plan is operational info while account
-        identity is not.
+        The tool runs in the service's container, so the probes run there too: the service's trial check
+        (``POST /v1/check``) resolves the executable, runs its version command, and for claude-code reads the
+        signed-in account's plan. A check that does not pass is reported in ``cli_version_error`` instead of
+        raised, because the diagnostic endpoint must still report "what is broken".
 
-        只取**非識別性**欄位:是否登入、訂閱型別、認證方式、API 供應方。
-        CLI 同時會回傳 email / orgId / orgName,那些一律丟棄——本區塊由
-        無認證的診斷端點對外回傳,方案是運維資訊,帳號識別不是。
-
-        Two limits (measured 2026-09-04):
-        1. The granularity is only ``max`` / ``pro``; it **does not distinguish Max 5x from 20x**, because the
-           multiplier is not in any non-interactive output.
-        2. **Under injected-token auth the whole account profile is absent from the output.** Measured field
-           sets: on-disk credential mode returns 8 fields (including email / orgId / orgName /
-           subscriptionType), injected-token mode returns only 4 (``loggedIn`` / ``authMethod`` /
-           ``apiProvider`` / ``analyticsDisabled``), and the profile **keys do not exist at all**. A reasonable
-           explanation is that the profile is saved to disk by the desktop sign-in flow, while a bare token has
-           no such record and ``auth status`` makes no network request for it (inferred from the field sets, not
-           from reading the CLI source). Container deployment is the latter, so the plan is ``None``; this is the
-           CLI's behavior, not a probe failure. Also note that in that mode ``loggedIn: true`` only means "a token
-           is set"; proving the token really authenticates still needs the real request of ``auth_check``.
-
-        兩層限制(2026-09-04 實測):
-        1. 粒度只到 ``max`` / ``pro``,**不區分 Max 5x 與 20x**——倍率不在
-           任何非互動輸出裡。
-        2. **注入 token 認證時整個帳號 profile 都不在輸出裡**——實測欄位
-           集合:落盤憑證模式回 8 個欄位(含 email / orgId / orgName /
-           subscriptionType),注入 token 模式只回 4 個
-           (``loggedIn`` / ``authMethod`` / ``apiProvider`` /
-           ``analyticsDisabled``),profile 那組**鍵直接不存在**。合理的解釋
-           是 profile 隨桌機登入流程落盤保存,而裸 token 沒有這份紀錄、
-           ``auth status`` 也不為此發網路請求(此為由欄位集合推得,未讀 CLI
-           原始碼)。容器部署正是後者,故方案為 None——CLI 的行為,不是探測
-           失敗。另注意該模式的 ``loggedIn: true`` 只代表「token 已設定」,
-           要證明 token 真能通過認證仍得靠 ``auth_check`` 的實打請求。
-
-        What it does not do: when token mode yields no plan, it does **not** re-probe with the default
-        environment. On-disk credentials may belong to another account, and reporting that account's plan would be
-        reporting wrong information.
-
-        不做的事:token 模式拿不到方案時**不**改用預設環境重探。落盤憑證
-        可能屬於另一個帳號,回報那個帳號的方案等於報錯資訊。
-
-        It runs with the client's credential environment: the container authenticates with an injected token and
-        has no on-disk credentials, so the default environment would misreport it as signed out.
-
-        帶著 client 的認證環境跑:容器以注入 token 認證、沒有落盤憑證,
-        用預設環境會誤報未登入。
+        工具在服務的容器裡執行，所以探測也在那邊：服務的試建檢查(``POST /v1/check``)會找出執行檔、執行它的版本
+        指令，claude-code 另外讀登入帳號的方案。檢查沒通過時寫進 ``cli_version_error`` 而不拋例外——診斷端點
+        必須在環境壞掉時仍能回報「壞在哪」。
 
         Args:
-            cli_path: the resolved CLI path
-                已解析的 CLI 路徑
-            llm_client: the live LLM client (for the credential environment)
-                活的 LLM client(取認證環境)
+            provider: the endpoint ID of the global setting
+                全域設定的端點 ID
+            global_route: the ``llm`` state of the global ``*`` (its ``effective`` model and effort are checked);
+                ``None`` when the list could not be built, in which case the ``.env`` model is checked
+                全域 ``*`` 的 ``llm`` 狀態(檢查的是它 ``effective`` 的模型與 effort);組不出清單時為
+                ``None``,這時檢查 ``.env`` 的模型
+            check_auth: if ``True``, the service also sends one minimal real request (uses quota)
+                ``True`` 時服務另外送一個最小的真實請求(會花額度)
 
         Returns:
-            a dict; when ``status`` is ``ok`` it carries ``logged_in`` / ``subscription_type`` / ``auth_method`` /
-            ``api_provider``; when the probe fails it is ``unknown`` plus ``detail``
-            dict:``status`` 為 ``ok`` 時帶 ``logged_in`` /
-            ``subscription_type`` / ``auth_method`` / ``api_provider``;
-            探測不到時為 ``unknown`` 加 ``detail``
+            a dict with ``client_initialized`` (whether the service's check passed) / ``cli_path`` /
+            ``cli_version`` (or ``cli_version_error``) / ``effort`` / ``oauth_token_configured`` (bool, never
+            the token value) / ``oauth_token_format_ok`` and ``oauth_token_format_error`` / ``auth_check`` /
+            ``account``; the fields the service does not report for an endpoint type stay ``None``
+            dict:``client_initialized``(服務的檢查有沒有通過)/ ``cli_path`` / ``cli_version``
+            (或 ``cli_version_error``)/ ``effort`` / ``oauth_token_configured``(bool,不含 token 值)/
+            ``oauth_token_format_ok`` 與 ``oauth_token_format_error`` / ``auth_check`` / ``account``;
+            服務對某種端點類型沒有回報的欄位維持 ``None``
         """
-        env = llm_client._build_env() if hasattr(llm_client, "_build_env") else None
-
-        def _run() -> subprocess.CompletedProcess[bytes]:
-            return subprocess.run(
-                [cli_path, "auth", "status", "--json"],
-                capture_output=True, timeout=20, env=env,
-            )
-
-        try:
-            completed = await asyncio.to_thread(_run)
-        except Exception as e:  # noqa: BLE001 - 帶病回報
-            return {"status": "unknown", "detail": f"{type(e).__name__}: {e}"[:300]}
-
-        stdout = completed.stdout.decode("utf-8", errors="replace").strip()
-        if completed.returncode != 0:
-            stderr = completed.stderr.decode("utf-8", errors="replace").strip()
-            return {
-                "status": "unknown",
-                "detail": f"exit={completed.returncode}: {(stderr or stdout or '(無輸出)')[:300]}",
-            }
-        try:
-            payload = json.loads(stdout)
-        except (json.JSONDecodeError, TypeError):
-            return {
-                "status": "unknown",
-                "detail": f"輸出非 JSON(CLI 版本可能不支援 auth status --json):{stdout[:120]}",
-            }
-        if not isinstance(payload, dict):
-            return {"status": "unknown", "detail": "輸出 JSON 不是物件"}
-        return {
-            "status": "ok",
-            "logged_in": bool(payload.get("loggedIn")),
-            "subscription_type": payload.get("subscriptionType"),
-            "auth_method": payload.get("authMethod"),
-            "api_provider": payload.get("apiProvider"),
+        effective = (global_route or {}).get("effective") or {}
+        model = effective.get("model") or (settings.LLM_MODEL_NAME or "").strip()
+        effort = effective.get("effort")
+        # effective 的 effort 是實際會生效的值(.env 那一層已經換成服務公布的預設)。是 None 時:DB 層表示
+        # 「不帶 effort」,要明說;.env 那一層(或組不出清單)表示查不到預設,交給服務決定
+        # The effort here is the one in effect. When it is None: a DB layer means "no effort" and says so;
+        # on the .env layer the default is unknown and the service decides.
+        from_db = global_route is not None and global_route.get("source") != "env"
+        info: dict[str, Any] = {
+            "client_initialized": False,
+            "cli_path": None,
+            "cli_version": None,
+            "effort": effort,
+            "oauth_token_configured": None,
+            "oauth_token_format_ok": None,
+            "oauth_token_format_error": None,
+            "auth_check": {"status": "skipped", "detail": "未要求(check_auth=false)"},
+            "account": {"status": "unknown", "detail": "LLM 服務沒有回報"},
         }
+        try:
+            body = await service_api.check(
+                endpoint=provider,
+                model=model,
+                effort=effort,
+                omit_effort=from_db and effort is None,
+                probe="auth" if check_auth else "config",
+            )
+        except LLMServiceError as error:
+            reason = f"LLM 服務的試建檢查沒有通過：{error.message}"[:300]
+            info["cli_version_error"] = reason
+            if check_auth:
+                info["auth_check"] = {"status": "failed", "detail": reason}
+            return info
+
+        info["client_initialized"] = True
+        info["effort"] = body.get("effort")
+        detail = body.get("detail")
+        for key in _CLI_DETAIL_FIELDS:
+            if isinstance(detail, dict) and detail.get(key) is not None:
+                info[key] = detail[key]
+        if not info["cli_version"] and "cli_version_error" not in info:
+            endpoint = get_endpoint(provider)
+            info["cli_version_error"] = (
+                f"LLM 服務沒有回報 CLI 版本（端點 '{provider}' 的類型是 "
+                f"{endpoint.type if endpoint is not None else '未知'}）"
+            )
+        return info

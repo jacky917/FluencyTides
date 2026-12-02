@@ -11,9 +11,8 @@ resolved for a route key (for example ``recording_eval.speaking_trilingual`` or 
 
 | ``audio_eval`` strategy | capabilities used | evaluator |
 |---|---|---|
-| ``listen`` | ``audio_llm`` | decided by the endpoint type: gemini-native →
-  :class:`GeminiNativeAudioEvaluator`; openai → :class:`OpenAIAudioEvaluator`
-  (:class:`ProxyAudioEvaluator` when ``audio_transport=image_url``) |
+| ``listen`` | ``audio_llm`` | :class:`RemoteListenEvaluator` (the LLM service sends the audio in the way the
+  endpoint takes it) |
 | ``stt_diff`` | ``stt`` | :class:`STTDiffEvaluator` |
 | ``stt_llm`` | ``stt``, ``llm`` | :class:`STTLLMEvaluator` |
 
@@ -22,8 +21,7 @@ resolved for a route key (for example ``recording_eval.speaking_trilingual`` or 
 
 | ``audio_eval`` 策略 | 用到的能力 | 評分器 |
 |---|---|---|
-| ``listen`` | ``audio_llm`` | 端點類型決定：gemini-native → ``GeminiNativeAudioEvaluator``；openai →
-  ``OpenAIAudioEvaluator``（``audio_transport=image_url`` 時為 ``ProxyAudioEvaluator``） |
+| ``listen`` | ``audio_llm`` | ``RemoteListenEvaluator``（由 LLM 服務依端點收音檔的方式送出） |
 | ``stt_diff`` | ``stt`` | ``STTDiffEvaluator`` |
 | ``stt_llm`` | ``stt``、``llm`` | ``STTLLMEvaluator`` |
 
@@ -36,15 +34,15 @@ any write or delete of a setting (a change of the route cache generation) clears
 跳過用途鍵自己那一層（見 ``app.infrastructure.llm.routing``）。
 建好的評分器依「設定組合」快取；設定一有寫入或刪除（路由快取世代改變）就整個清掉。
 
-Concrete implementations are imported lazily, so an SDK that is not installed does not affect the
-other strategies (for example google-genai is not needed when only stt_diff is used). When no
-evaluator can be built (key or server not set, package not installed, invalid strategy),
-:class:`~app.core.exceptions.AudioEvaluatorUnavailableError` is raised, and its message says which
-capability and which layer's setting is at fault.
+When no evaluator can be built (the endpoint cannot listen to audio, the model or the STT server is not set,
+the strategy is invalid), :class:`~app.core.exceptions.AudioEvaluatorUnavailableError` is raised, and its
+message says which capability and which layer's setting is at fault. Building the listening evaluator or the
+LLM client sends nothing to the LLM service: a missing key or a model outside the service's allowlist is
+reported by the service when the first recording is evaluated.
 
-具體實作延遲匯入，未安裝的 SDK 不會影響其他策略（例如只用 stt_diff 時不需要 google-genai）。
-建不出評分器（金鑰或伺服器未設定、套件未安裝、策略無效）時拋
-``AudioEvaluatorUnavailableError``，訊息說明是哪個能力、哪一層的設定。
+建不出評分器（端點不能聽音檔、模型或 STT 伺服器未設定、策略無效）時拋 ``AudioEvaluatorUnavailableError``，訊息
+說明是哪個能力、哪一層的設定。建立聽音檔的評分器或 LLM 客戶端不會送任何東西給 LLM 服務：金鑰沒設、模型不在
+服務的白名單，是在評第一段錄音時由服務回報。
 """
 
 import logging
@@ -53,6 +51,7 @@ from dataclasses import dataclass
 from app.core.config import settings
 from app.core.exceptions import AudioEvaluatorUnavailableError, LLMServiceError, STTServiceError
 from app.infrastructure.audio_evaluator.base import BaseAudioEvaluator
+from app.infrastructure.audio_evaluator.remote_evaluator import RemoteListenEvaluator
 from app.infrastructure.llm import routing
 from app.infrastructure.llm.capabilities import (
     CAPABILITY_AUDIO_EVAL,
@@ -65,16 +64,12 @@ from app.infrastructure.llm.capabilities import (
     STRATEGY_STT_DIFF,
     STT_WHISPER,
 )
-from app.infrastructure.llm.endpoints import (
-    AUDIO_TRANSPORT_IMAGE_URL,
-    TYPE_GEMINI_NATIVE,
-    TYPE_OPENAI,
-    get_endpoint,
-)
-from app.infrastructure.llm.routing import ResolvedRoute, describe_import_error, is_internal_import, source_label
+from app.infrastructure.llm.endpoints import catalog_available, get_endpoint
+from app.infrastructure.llm.routing import ResolvedRoute, source_label
 from app.infrastructure.stt.whisper_client import WhisperClient
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class EvaluatorPlan:
@@ -105,16 +100,18 @@ class EvaluatorPlan:
 
     @property
     def cache_key(self) -> tuple[object, ...]:
-        """The cache key: the strategy plus each capability's effective (provider, model, effort).
+        """The cache key: the route key, the strategy, and each capability's effective (provider, model, effort).
 
-        快取鍵：策略與各能力生效的 (provider, 模型, effort)。
+        快取鍵：用途鍵、策略，與各能力生效的 (provider, 模型, effort)。
 
-        Each capability also records whether its choice comes from the ``.env`` layer; it is
-        ``(capability, None)`` when no choice is in effect.
+        The route key is part of it because every request of an evaluator carries its route key as a label for
+        the LLM service's logs. Each capability also records whether its choice comes from the ``.env`` layer;
+        it is ``(capability, None)`` when no choice is in effect.
 
-        每個能力另記錄選擇是否來自 ``.env`` 層；沒有生效的選擇時為 ``(capability, None)``。
+        用途鍵也算在內，因為評分器的每個請求都帶著自己的用途鍵，給 LLM 服務的 log 當標記。每個能力另記錄選擇
+        是否來自 ``.env`` 層；沒有生效的選擇時為 ``(capability, None)``。
         """
-        parts: list[object] = [self.strategy_name]
+        parts: list[object] = [self.route_key, self.strategy_name]
         for capability in sorted(self.routes):
             resolved = self.routes[capability]
             choice = resolved.effective_choice
@@ -171,52 +168,48 @@ def _unavailable(resolved: ResolvedRoute, reason: str) -> AudioEvaluatorUnavaila
     )
 
 
-def build_listen_evaluator(endpoint_id: str, model: str) -> BaseAudioEvaluator:
-    """Build an evaluator that listens to the audio directly, for the given endpoint.
+def build_listen_evaluator(endpoint_id: str, model: str, *, route_key: str | None = None) -> BaseAudioEvaluator:
+    """Build an evaluator whose model listens to the audio directly, for the given endpoint.
 
     依端點建立「直接聽音檔」的評分器。
+
+    The evaluator sends each recording to the LLM service, which knows how the endpoint takes audio. When the
+    service's endpoint list is unavailable, the evaluator is built without checking the endpoint; the service
+    then decides on the first request.
+
+    評分器把每段錄音交給 LLM 服務，端點怎麼收音檔由服務處理。服務的端點清單不可用時，不檢查端點就建立評分器，
+    由服務在第一個請求決定。
 
     Args:
         endpoint_id: the endpoint ID
             端點 ID
         model: the audio model (the ``audio_llm`` capability)
             聽音檔的模型（能力路由的 ``audio_llm``）
+        route_key: the route key, sent with every request as a label for the service's logs; ``None`` sends none
+            用途鍵，跟著每個請求送出，給服務的 log 當標記；``None`` 表示不送
 
     Returns:
-        the Gemini native evaluator for a gemini-native endpoint; for an openai endpoint, the proxy
-        evaluator when ``audio_transport=image_url``, otherwise the OpenAI evaluator
-        gemini-native 端點為 Gemini 原生評分器；openai 端點在 ``audio_transport=image_url`` 時為
-        中轉評分器，否則為 OpenAI 評分器
+        the evaluator
+        評分器
 
     Raises:
-        AudioEvaluatorUnavailableError: if the endpoint does not exist or cannot listen to audio
-            若端點不存在或不能聽音檔
-        ImportError: if a package the endpoint needs is not installed or has the wrong version
-            若端點需要的套件未安裝或版本不符
-        LLMServiceError: if the evaluator fails to initialize (key or model not set)
-            若評分器初始化失敗（金鑰或模型未設定）
+        AudioEvaluatorUnavailableError: if the service's endpoint list does not have the endpoint, or the
+            endpoint cannot listen to audio
+            若服務的端點清單裡沒有這個端點，或端點不能聽音檔
+        LLMServiceError: with kind ``CONFIG`` if the endpoint ID or the model is empty
+            若端點 ID 或模型是空的，類型為 ``CONFIG``
     """
-    endpoint = get_endpoint(endpoint_id)
-    if endpoint is None:
-        raise AudioEvaluatorUnavailableError(f"端點 '{endpoint_id}' 不存在")
-    api_key = endpoint.api_key.get_secret_value() if endpoint.api_key else ""
-    if endpoint.type == TYPE_GEMINI_NATIVE:
-        from app.infrastructure.audio_evaluator.gemini_client import GeminiNativeAudioEvaluator
-
-        return GeminiNativeAudioEvaluator(api_key=api_key, model=model, api_key_setting=endpoint.api_key_setting)
-    if endpoint.type == TYPE_OPENAI:
-        if endpoint.audio_transport == AUDIO_TRANSPORT_IMAGE_URL:
-            from app.infrastructure.audio_evaluator.proxy_client import ProxyAudioEvaluator
-
-            return ProxyAudioEvaluator(
-                api_key=api_key, model=model, base_url=endpoint.base_url, api_key_setting=endpoint.api_key_setting
-            )
-        from app.infrastructure.audio_evaluator.openai_client import OpenAIAudioEvaluator
-
-        return OpenAIAudioEvaluator(
-            api_key=api_key, model=model, base_url=endpoint.base_url, api_key_setting=endpoint.api_key_setting
-        )
-    raise AudioEvaluatorUnavailableError(f"端點 '{endpoint_id}'（{endpoint.type}）不能聽音檔")
+    if catalog_available():
+        endpoint = get_endpoint(endpoint_id)
+        if endpoint is None:
+            raise AudioEvaluatorUnavailableError(f"端點 '{endpoint_id}' 不存在（LLM 服務的端點清單裡沒有它）")
+        if not endpoint.audio_models:
+            raise AudioEvaluatorUnavailableError(f"端點 '{endpoint_id}'（{endpoint.type}）不能聽音檔")
+    return RemoteListenEvaluator(
+        endpoint_id=endpoint_id,
+        model=model,
+        metadata={"route_key": route_key} if route_key else None,
+    )
 
 
 def build_whisper(provider: str, model: str) -> WhisperClient:
@@ -268,7 +261,7 @@ def _build_part(resolved: ResolvedRoute) -> object:
     """
     try:
         if resolved.capability == CAPABILITY_AUDIO_LLM:
-            return build_listen_evaluator(resolved.provider, resolved.model)
+            return build_listen_evaluator(resolved.provider, resolved.model, route_key=resolved.route_key)
         if resolved.capability == CAPABILITY_STT:
             return build_whisper(resolved.provider, resolved.model)
         if resolved.capability == CAPABILITY_LLM:
@@ -277,10 +270,6 @@ def _build_part(resolved: ResolvedRoute) -> object:
         raise _unavailable(resolved, error.message) from error
     except (LLMServiceError, STTServiceError) as error:
         raise _unavailable(resolved, error.message) from error
-    except ImportError as error:
-        if is_internal_import(error):
-            raise
-        raise _unavailable(resolved, describe_import_error(resolved.provider, error)) from error
     raise ValueError(f"評分器用不到能力 {resolved.capability!r}")
 
 

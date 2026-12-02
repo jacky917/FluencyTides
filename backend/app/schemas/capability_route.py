@@ -91,11 +91,11 @@ class CapabilityStateRead(BaseModel):
             被跳過的層與原因
         db_unavailable: whether reading the DB failed and ``.env`` is used for now
             DB 讀取失敗、暫用 ``.env``
-        problem: why the effective setting cannot be used right now (a package the provider needs is not
-            installed or has the wrong version, or the ``.env`` setting is wrong); when set, ``label`` and
+        problem: why the effective setting cannot be used right now (the LLM service cannot be reached or
+            reports the endpoint as not ready, or the ``.env`` setting is wrong); when set, ``label`` and
             ``effective.effort`` may be inaccurate. Null only means none of these problems was detected,
             not that the setting was verified to work.
-            生效設定目前無法使用的原因（provider 需要的套件未安裝或版本不符、``.env`` 的
+            生效設定目前無法使用的原因（連不上 LLM 服務、服務回報端點還不能用，或 ``.env`` 的
             設定有誤）；有值時 ``label`` 與 ``effective.effort`` 可能不準確。null 只表示沒有
             偵測到這些問題，不代表已驗證可用。
         declared: whether the key declares this capability; false means an orphan setting (can only be deleted)

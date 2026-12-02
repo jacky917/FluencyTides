@@ -26,9 +26,7 @@ from app.core.exceptions import (
     STTServiceError,
 )
 from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError, AnkiConnectTimeoutError
-from app.infrastructure.llm import failures as llm_failures
-from app.infrastructure.llm.client import LLMClient
-from app.infrastructure.llm.gemini_native_client import GeminiNativeLLMClient
+from app.infrastructure.llm import service_api
 from app.infrastructure.outbound import Failure, RetryPolicy, Target
 from app.infrastructure.outbound.failure import DEFAULT_RETRY_ON, scrub_urls
 from app.infrastructure.outbound.httpx_errors import parse_retry_after
@@ -263,17 +261,20 @@ def test_a_retry_after_that_is_not_a_finite_number_is_ignored(value):
 # ----------------------------------------------------------------------
 
 
-def test_llm_text_generation_policy():
-    """D3：單次請求 120 秒、一次生成總共 300 秒；3 次嘗試、1 秒起跳。兩個文字客戶端相同。"""
-    expected = RetryPolicy(attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0)
-    assert LLMClient.REQUEST_POLICY == expected
-    gemini = GeminiNativeLLMClient
-    assert RetryPolicy(
-        attempts=gemini.TRANSIENT_MAX_RETRIES,
-        base_delay=gemini.TRANSIENT_BASE_DELAY_SECONDS,
-        attempt_timeout=gemini.REQUEST_TIMEOUT_SECONDS,
-        deadline=gemini.REQUEST_DEADLINE_SECONDS,
-    ) == expected
+def test_llm_service_policy_only_resends_what_never_arrived():
+    """對 LLM 服務的請求：只有沒有送到的才重送（3 次、0.5 秒起跳）。送出之後的逾時或中斷不重送——服務可能已經
+    在生成，重送會讓同一個請求跑兩次；對模型商的重試與時限由服務自己做（政策的數值在服務那邊的測試）。"""
+    policy = service_api.REQUEST_POLICY
+    assert (policy.attempts, policy.base_delay) == (3, 0.5)
+    assert policy.retry_on == {FailureKind.UNREACHABLE}
+    assert (policy.attempt_timeout, policy.deadline) == (None, None)
+
+
+def test_llm_service_read_timeouts_cover_the_service_side_limits():
+    """等服務回答的時間要比服務自己的上限長：端點的最長執行時間再加排隊的餘裕；不知道上限時用最壞情況。"""
+    assert service_api.generation_timeout(300) == 300 + service_api.QUEUE_SLACK_SECONDS
+    assert service_api.generation_timeout(None) == service_api.FALLBACK_GENERATION_TIMEOUT >= 2740 + 120
+    assert service_api.AUDIO_GENERATION_TIMEOUT >= 120 + 60 + service_api.QUEUE_SLACK_SECONDS
 
 
 def test_whisper_policy():
@@ -290,44 +291,8 @@ def test_anki_policy_never_retries_a_timeout():
 
 def test_a_rate_limit_is_only_waited_out_up_to_twenty_seconds():
     """D2：被限速時，對方指定的等待不超過 20 秒才等。每個服務都一樣。"""
-    policies = [LLMClient.REQUEST_POLICY, whisper_client._STT_POLICY, AnkiClient.REQUEST_POLICY, RetryPolicy()]
+    policies = [service_api.REQUEST_POLICY, whisper_client._STT_POLICY, AnkiClient.REQUEST_POLICY, RetryPolicy()]
     assert {policy.max_retry_after for policy in policies} == {20.0}
-
-
-# ----------------------------------------------------------------------
-# 一次生成的總時限（D3）：內容層重試不會讓總時限變成好幾倍
-# ----------------------------------------------------------------------
-
-
-def _at(now: float):
-    """把 llm.failures 看到的時鐘固定在 ``now``（只換那個模組的 time，不動全域的）。"""
-    return mock.patch.object(llm_failures, "time", SimpleNamespace(monotonic=lambda: now))
-
-
-def test_a_policy_without_a_deadline_is_returned_unchanged():
-    policy = RetryPolicy(deadline=None)
-    with _at(10_000.0):
-        assert llm_failures.policy_for_rest_of(policy, 0.0, "LLM API") is policy
-
-
-def test_later_requests_get_what_is_left_of_the_deadline():
-    policy = RetryPolicy(attempts=3, attempt_timeout=120.0, deadline=300.0)
-    with _at(130.0):
-        rest = llm_failures.policy_for_rest_of(policy, 100.0, "LLM API")
-    assert rest.deadline == 270.0
-    assert (rest.attempts, rest.attempt_timeout, rest.retry_on) == (3, 120.0, policy.retry_on)
-
-
-@pytest.mark.parametrize("now", [400.0, 400.5, 9_999.0], ids=["just-over", "over", "long-over"])
-def test_no_request_is_sent_once_the_deadline_has_passed(now):
-    policy = RetryPolicy(deadline=300.0)
-    with _at(now), pytest.raises(LLMServiceError) as raised:
-        llm_failures.policy_for_rest_of(policy, 100.0, "Gemini API")
-    error = raised.value
-    assert (error.error_code, error.retryable) == ("LLM_TIMEOUT", True)
-    assert "Gemini API" in error.message and "300 秒" in error.message
-    # 生成腳本比對的兩個字串都不能出現：這不是額度問題，也不是內容問題
-    assert "Quota" not in error.message and "LLM API 在所有重試後仍回傳空內容" not in error.message
 
 
 # ----------------------------------------------------------------------

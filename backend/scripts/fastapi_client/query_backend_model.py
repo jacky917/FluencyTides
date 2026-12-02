@@ -92,21 +92,23 @@ async def main() -> None:
         print(f"🤖 全域模型標籤 : {label}")
         print("   (全域 * 生效的設定;各用途實際寫入 Anki tag 的值見下方「各用途的模型」)")
     else:
-        print("🤖 全域模型標籤 : (全域 LLM 客戶端未建立——金鑰、CLI 或 effort 設定有誤?見後端 log)")
+        print("🤖 全域模型標籤 : (全域 LLM 客戶端未建立——LLM_PROVIDER 或 LLM_MODEL_NAME 是空的?見後端 log)")
     if runtime.get("llm_client_matches_global") is False:
         print("🚨 全域客戶端與全域 * 目前的設定不一致(上方標籤與 CLI 診斷可能是舊的);")
         print("   在 /setconfig 重存一次全域 * 或重啟後端即可重建")
     print(f"🔌 全域端點     : {runtime.get('llm_provider')}")
     print(f"🃏 後端 Anki 端點: {runtime.get('anki_connect_url')}")
 
+    _print_llm_service(runtime)
     _print_capability_routes(runtime)
 
     # claude-code 環境診斷(全域端點不是 CLI 型時後端回 null)
     cc = runtime.get("claude_code")
     if cc is not None:
         print("\n========== claude-code 環境診斷 ==========")
+        # 命令列工具在 LLM 服務的容器裡執行:這一塊是後端請服務做試建檢查的結果
         ok = "✅" if cc.get("client_initialized") else "❌"
-        print(f"{ok} LLM client 初始化: {cc.get('client_initialized')}")
+        print(f"{ok} LLM 服務試建檢查: {'通過' if cc.get('client_initialized') else '沒有通過'}")
         print(f"📦 CLI 路徑        : {cc.get('cli_path') or '(無)'}")
         if cc.get("cli_version"):
             print(f"🏷️ CLI 版本        : {cc['cli_version']}  ← 實際執行 claude --version 取得")
@@ -160,6 +162,32 @@ async def main() -> None:
         print("   兩邊指向不同 Anki 時,後端建卡與腳本傳媒體會分裂,請先對齊再生成。")
 
 
+def _print_llm_service(runtime: dict) -> None:
+    """印出 LLM 服務的狀態(舊版後端沒有這一塊時略過)。
+
+    Print the state of the LLM service, when the backend reports it.
+    """
+    service = runtime.get("llm_service")
+    if service is None:
+        return
+    print("\n========== LLM 服務 ==========")
+    print(f"🔗 網址            : {service.get('url') or '(後端的 LLM_SERVICE_URL 未設定)'}")
+    if not service.get("reachable"):
+        print(f"🚨 後端連不上 LLM 服務:{service.get('error')}")
+        print("   所有要模型的功能(建卡、錄音評分)都會失敗,請先確認服務的容器與後端的 LLM_SERVICE_* 設定")
+        return
+    print(f"✅ 服務有回應      : 版本 {service.get('version')}(契約 {service.get('contract_version')},"
+          f"git {str(service.get('git_sha'))[:7]}),後端的身分是「{service.get('app')}」")
+    for endpoint in service.get("endpoints") or []:
+        state = "✅" if endpoint.get("ready") else "🚨"
+        busy = f"執行中 {endpoint.get('in_flight', 0)}、排隊 {endpoint.get('queued', 0)}"
+        print(f"  {state} {endpoint.get('id')} [{endpoint.get('type')}]: {busy}")
+        if endpoint.get("problem"):
+            print(f"      {endpoint['problem']}")
+        if endpoint.get("last_failure_at"):
+            print(f"      最近一次失敗:{endpoint['last_failure_at']}({endpoint.get('last_failure_code')})")
+
+
 def _print_capability_routes(runtime: dict) -> None:
     """列出各用途的模型與來源(模型路由計畫 D9;舊版後端沒有這一塊時略過)。
 
@@ -189,9 +217,11 @@ def _print_capability_routes(runtime: dict) -> None:
                 print(f"      已略過 {layer['route_key']}:{layer['reason']}")
             if state.get("problem"):
                 print(f"      {state['problem']}")
-    skipped = (runtime.get("llm_endpoints") or {}).get("skipped") or {}
-    for endpoint_id, reason in sorted(skipped.items()):
-        print(f"  🚨 端點 {endpoint_id} 設定有誤已被跳過:{reason}")
+    endpoints = runtime.get("llm_endpoints") or {}
+    if endpoints.get("available") is False:
+        print(f"  🚨 後端還沒有抓到 LLM 服務的端點清單({endpoints.get('error')}):以上的設定都沒有比對過白名單")
+    for endpoint_id, reason in sorted((endpoints.get("skipped") or {}).items()):
+        print(f"  🚨 端點 {endpoint_id} 設定有誤,已被 LLM 服務跳過:{reason}")
 
 
 if __name__ == "__main__":

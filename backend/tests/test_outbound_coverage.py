@@ -25,7 +25,6 @@ SERVICE_ROOTS = {cls.__name__ for cls in ROOT_CLASSES}
 
 #: 可以不給類型就建立服務根類別的地方：{檔案: 原因}
 ALLOWED_WITHOUT_KIND = {
-    "infrastructure/llm/failures.py": "unexpected_error：分類器不認得的例外，刻意沒有類型",
     "infrastructure/llm/service_api.py": "error_from_response：LLM 服務回報的就是沒有分類的失敗，照樣還原成沒有類型",
 }
 
@@ -55,6 +54,47 @@ def _called_name(call: ast.Call) -> str | None:
     if isinstance(call.func, ast.Attribute):
         return call.func.attr
     return None
+
+
+#: 模型商的 SDK：只有 LLM 服務（llm-service/）可以用。openai 例外：自架 Whisper 走 OpenAI 相容 API
+#: The model providers' SDKs belong to the LLM service. ``openai`` stays: the self-hosted Whisper speaks its API.
+PROVIDER_SDKS = ("google.genai", "google.generativeai", "anthropic", "jsonschema")
+
+
+def test_the_backend_imports_no_model_provider_sdk():
+    """後端不 import 模型商的 SDK：金鑰、SDK 與命令列工具都在 LLM 服務，後端只經 HTTP 呼叫它。"""
+    offenders = []
+    for relative, tree in _trees():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                if any(name == sdk or name.startswith(sdk + ".") for sdk in PROVIDER_SDKS):
+                    offenders.append(f"{relative}:{node.lineno} import {name}")
+    assert offenders == [], "模型商的 SDK 只能在 llm-service/ 使用：\n" + "\n".join(offenders)
+
+
+def test_the_backend_runs_no_model_command_line_tool():
+    """後端的 LLM 層不啟動子行程：模型的命令列工具（claude、agy）由 LLM 服務執行。"""
+    offenders = []
+    for relative, tree in _trees():
+        if not relative.startswith(("infrastructure/llm/", "infrastructure/audio_evaluator/")):
+            continue
+        for node in ast.walk(tree):
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else []
+            )
+            if any(name.split(".")[0] in ("subprocess", "shutil") for name in names):
+                offenders.append(f"{relative}:{node.lineno}")
+    assert offenders == [], "LLM 層不該啟動子行程（命令列工具在 llm-service/）：\n" + "\n".join(offenders)
 
 
 def test_the_roots_listed_here_are_the_service_roots():

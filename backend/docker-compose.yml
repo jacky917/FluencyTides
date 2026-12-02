@@ -13,10 +13,10 @@ services:
     # 【注意】env_file 只在「容器建立」時注入——修改 .env 後要到 Portainer 對 stack
     # 重新部署（Pull and redeploy），單純 restart 不會重讀。不要在 Portainer 之外用
     # docker compose 重建，會和 stack 搶管理權（見 docs/wip/portainer_gitops_deploy_FEAT_2026-10-20.md）。
-    # 【claude-code 模式】該 .env 需設：LLM_PROVIDER=claude-code、
-    # LLM_MODEL_NAME、LLM_CLAUDE_CODE_EFFORT、LLM_CLAUDE_CODE_OAUTH_TOKEN
-    # （token 等同訂閱憑證，該檔請 chmod 600 並勿外流），
-    # 詳見 docs/archive/claude_cli_in_container_FEAT_2026-08-29.md §5。
+    # 【LLM 服務】模型商的金鑰、訂閱 token 與命令列工具都在另一個容器（llm-service/，
+    # fluencytides-llm-service），後端經同一個 Docker 網路以 http://llm-service:8100 呼叫它。
+    # 這個 .env 需設：LLM_SERVICE_URL=http://llm-service:8100、LLM_SERVICE_API_KEY（對應服務 .env 的
+    # LLMSVC_API_KEYS__<應用>__KEY），以及 .env 那一層要用的端點與模型（LLM_PROVIDER、LLM_MODEL_NAME）。
     env_file:
       - /DATA/AppData/FluencyTides/backend/.env
       

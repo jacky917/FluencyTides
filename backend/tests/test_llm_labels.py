@@ -15,7 +15,10 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.core.config import settings
+from app.infrastructure.llm.factory import create_llm_client
 from app.infrastructure.llm.labels import build_model_label
+from tests.fake_llm_service import FakeLLMService
+from tests.fake_llm_service import endpoint as fake_endpoint
 from scripts.common import llm_label
 from scripts.common.llm_label import local_llm_model_label
 
@@ -41,26 +44,21 @@ def test_build_model_label(provider, model, effort, strip, expected):
     assert build_model_label(provider, model, effort, strip_prefix=strip) == expected
 
 
-def test_script_wrapper_matches_backend_rule_for_claude_code():
-    """腳本側的本機推算（查不到後端時的退回）與後端 client 的標籤逐字一致（2026-08-28 事故的防線）。"""
-    with mock.patch.multiple(
-        settings,
-        LLM_PROVIDER="claude-code",
-        LLM_MODEL_NAME="claude-opus-5",
-        LLM_CLAUDE_CODE_EFFORT="medium",
-    ):
-        assert local_llm_model_label() == "(claude-code)opus-5@medium"
+def test_script_wrapper_matches_the_service_rule_for_claude_code():
+    """腳本側的本機推算（查不到後端時的退回）：這個行程抓過 LLM 服務的端點清單時，和後端 client 的標籤逐字一致
+    （2026-08-28 事故的防線）：去掉模型名前綴、帶端點的預設 effort。"""
+    service = FakeLLMService([fake_endpoint("claude-code", "claude-code", ("claude-opus-5@low|high",))])
+    with service.installed(), mock.patch.multiple(settings, LLM_PROVIDER="claude-code", LLM_MODEL_NAME="claude-opus-5"):
+        service.publish()
 
-
-def test_script_wrapper_normalizes_effort_like_backend():
-    """設定寫 'High'：後端客戶端驗證後標 @high，腳本側必須一樣。"""
-    with mock.patch.multiple(
-        settings,
-        LLM_PROVIDER="claude-code",
-        LLM_MODEL_NAME="claude-opus-5",
-        LLM_CLAUDE_CODE_EFFORT="High",
-    ):
         assert local_llm_model_label() == "(claude-code)opus-5@high"
+        assert local_llm_model_label() == create_llm_client().model_label
+
+
+def test_script_wrapper_uses_the_plain_rule_without_a_catalog():
+    """沒抓過端點清單：只能照單純的 (端點)模型 算——不去前綴、沒有預設 effort。"""
+    with mock.patch.multiple(settings, LLM_PROVIDER="Claude-Code", LLM_MODEL_NAME="claude-opus-5"):
+        assert local_llm_model_label() == "(claude-code)claude-opus-5"
 
 
 def test_script_wrapper_bare_for_google():

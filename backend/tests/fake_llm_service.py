@@ -103,6 +103,57 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
 ]
 
 
+def endpoint(
+    endpoint_id: str,
+    endpoint_type: str = "openai",
+    models: tuple[str, ...] = (),
+    *,
+    audio_models: tuple[str, ...] = (),
+    audio_transport: str | None = None,
+    listed: bool = True,
+    ready: bool = True,
+    problem: str | None = None,
+) -> dict[str, Any]:
+    """組出一個端點在 ``GET /v1/endpoints`` 裡的樣子。Build one endpoint as ``GET /v1/endpoints`` lists it.
+
+    ``models`` 的每一項是 ``"模型"`` 或 ``"模型@effort1|effort2"``，和服務 ``.env`` 白名單的寫法相同。標籤規則、
+    預設 effort 與最長執行時間依端點類型給和真的服務相同的值。
+    Each item of ``models`` is ``"model"`` or ``"model@effort1|effort2"``, as in the service's ``.env``.
+    """
+
+    def option(entry: str) -> dict[str, Any]:
+        name, _, efforts = entry.partition("@")
+        return {"name": name, "efforts": [effort for effort in efforts.split("|") if effort]}
+
+    cli = endpoint_type in ("claude-code", "antigravity")
+    return {
+        "id": endpoint_id,
+        "type": endpoint_type,
+        "listed": listed,
+        "models": [option(entry) for entry in models],
+        "audio_models": [{"name": name, "efforts": []} for name in audio_models],
+        "audio_transport": audio_transport,
+        "supports_effort": cli,
+        "default_effort": "high" if cli else None,
+        "label": {
+            "prefix": "" if endpoint_id in ("google", "openai") else f"({endpoint_id})",
+            "strip_model_prefix": "claude-" if endpoint_type == "claude-code" else "",
+        },
+        "max_duration_seconds": {"claude-code": 1810, "antigravity": 2740}.get(endpoint_type, 300),
+        "ready": ready,
+        "problem": problem,
+    }
+
+
+#: 測試常用的白名單：google（.env 那一層）＋中轉站 yinli（m1, m2）＋ claude-code（opus@low|high、sonnet@high、haiku）
+#: The allowlist most tests use.
+WHITELIST_ENDPOINTS: list[dict[str, Any]] = [
+    endpoint("claude-code", "claude-code", ("opus@low|high", "sonnet@high", "haiku")),
+    endpoint("google", "openai", ("gemini-3.5-flash",)),
+    endpoint("yinli", "openai", ("m1", "m2")),
+]
+
+
 def error_body(code: str, message: str, kind: str | None, retryable: bool | None) -> dict[str, Any]:
     """組出契約格式的錯誤 body。Build an error body in the contract's format."""
     return {"error_code": code, "message": message, "kind": kind, "retryable": retryable, "details": None}
@@ -132,6 +183,8 @@ class FakeLLMService:
         self.parsed_data: dict[str, Any] = {"word": "ok"}
         self.audio_parsed_data: Any = {"score": 80, "feedback": "不錯", "transcript": "hello"}
         self.git_sha = "fake-sha"
+        #: ``POST /v1/check`` 回的 ``detail``（命令列端點的探測結果）
+        self.check_detail: dict[str, Any] = {}
         self.requests: list[httpx.Request] = []
         self.timeouts: list[dict[str, Any]] = []
         self._queued: dict[str, list[Any]] = {}
@@ -143,6 +196,14 @@ class FakeLLMService:
     def queue(self, path: str, *outcomes: Any) -> None:
         """讓之後打到 ``path`` 的請求依序得到這些結果：回應，或要拋的傳輸例外。用完之後回到預設行為。"""
         self._queued.setdefault(path, []).extend(outcomes)
+
+    def publish(self) -> None:
+        """把目前的端點清單放進後端的端點目錄，當成剛抓回來的。Put the current endpoints into the backend's catalog."""
+        catalog.install(
+            catalog.parse_catalog(
+                {"config_version": self.config_version, "endpoints": self.endpoints, "skipped": self.skipped}
+            )
+        )
 
     def paths(self) -> list[str]:
         """收到的請求的路徑，依序。The paths of the requests received, in order."""
@@ -283,9 +344,28 @@ class FakeLLMService:
             effort = self._effective_effort(endpoint, body)
             label = self.label(endpoint["id"], body["model"], effort)
             if path == "/v1/check":
+                # 試建檢查：白名單（文字或音訊）與靜態檢查（ready）。生成那一條不檢查白名單，測試要自己排錯誤
+                # The trial check verifies the allowlist and readiness; generation does not, tests queue errors.
+                audio = bool(body.get("audio"))
+                listed = endpoint["audio_models"] if audio else endpoint["models"]
+                option = next((m for m in listed if m["name"] == body["model"]), None)
+                if option is None:
+                    return error_response(
+                        502, "LLM_CONFIG",
+                        f"模型 '{body['model']}' 不在 LLM 端點 '{endpoint['id']}' 的{'音訊' if audio else ''}白名單內。",
+                        "config", False,
+                    )
+                if not audio and bool(option["efforts"]) and effort not in option["efforts"]:
+                    return error_response(
+                        502, "LLM_CONFIG",
+                        f"LLM 端點 '{endpoint['id']}' 的模型 '{body['model']}' 不接受 effort '{effort}'。",
+                        "config", False,
+                    )
+                if not endpoint["ready"]:
+                    return error_response(502, "LLM_CONFIG", endpoint["problem"] or "端點還不能用。", "config", False)
                 return httpx.Response(200, json={
                     "ok": True, "model_label": label, "endpoint": endpoint["id"], "model": body["model"],
-                    "effort": effort, "detail": {},
+                    "effort": effort, "detail": self.check_detail,
                 })
             return httpx.Response(200, json={
                 "request_id": body.get("request_id") or "generated",

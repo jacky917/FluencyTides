@@ -1514,8 +1514,8 @@ networks:
 | L0 契約與骨架 | ✅ 完成（2026-12-02） | `47d9a36` | 167 個測試；後端沒有動 |
 | L1 服務的文字生成 | ✅ 完成（2026-12-03） | `c952d52` | 745 個測試；後端沒有動。映像還沒有實際建過（見 §14.2） |
 | L2 後端加上走 HTTP 的客戶端 | ✅ 完成（2026-12-03） | `4ef5d43` | 後端 3680 個測試、服務 792 個。新模組還沒有接上任何呼叫點，後端的行為不變 |
-| L3 聽音檔的評分 | ✅ 完成（2026-12-03） | `feat: 帶音檔的生成搬到 LLM 服務…（L3）` | 服務多了 `POST /v1/audio/structured`；後端多了 `RemoteListenEvaluator`，還沒有接上 |
-| L4 刪掉後端舊的那套 | 未開始 | | |
+| L3 聽音檔的評分 | ✅ 完成（2026-12-03） | `dcae277` | 服務多了 `POST /v1/audio/structured`；後端多了 `RemoteListenEvaluator`，還沒有接上 |
+| L4 刪掉後端舊的那套 | ✅ 完成（2026-12-03） | `feat: 後端的模型呼叫全部改走 LLM 服務…（L4）` | 後端 3361 個測試、服務 905 個。後端不再 import 任何模型商的 SDK、不再執行命令列工具；映像不再裝 Claude Code CLI。**從這個 commit 起，後端沒有 LLM 服務就不能生成** |
 | N1 `anthropic` | 未開始 | | |
 | N2 `openai-native` | 未開始 | | |
 | N3 `codex` | 未開始 | | |
@@ -1551,6 +1551,17 @@ networks:
 | L3 | `image_url` 的送法在建立時就檢查有沒有 FFmpeg | 這樣端點清單的 `ready`／`problem` 與 `POST /v1/check` 就看得到，不必等到有人錄音才發現 |
 | L3 | FFmpeg 轉檔加了 60 秒的上限 | 原本沒有上限。卡住的 FFmpeg 不該永遠佔著一個請求的位子 |
 | L3 | 服務只檢查回答有沒有 schema 最上層 `required` 的欄位，不做完整的 schema 複核 | 和原本一樣：三個評分器本來就是把欄位交給 Pydantic 驗證。完整的驗證留在後端（`AudioEvaluationResult`） |
+| L4 | 端點清單（白名單）抓不到的時候，後端**不比對白名單**就採用資料庫裡的路由設定，並在每一列標上「連不上 LLM 服務」 | 計畫書沒有寫這個情況。後端比服務早起來、或服務重啟的那幾秒，如果照舊「不在白名單就跳過」，所有用途都會掉回 `.env` 那一層、用錯模型。服務在每個請求都會再檢查白名單，所以放行不會讓不合格的設定真的被用到 |
+| L4 | 寫入路由設定時，連不上 LLM 服務就**不寫入**，回 503（`ROUTE_STORE_UNAVAILABLE`，訊息寫明「沒有寫入」） | 新的值沒辦法檢查。沿用既有的錯誤代碼，TG 選單與網頁原本就會把這個代碼的訊息原樣顯示 |
+| L4 | 「試建客戶端」改成問服務（`POST /v1/check`），不再在後端建一個客戶端 | 客戶端在服務裡。檢查的內容相同（白名單、金鑰、找不找得到命令列工具），訊息是服務回的 |
+| L4 | 設定有誤（金鑰沒設、找不到執行檔）不再是「建客戶端」時報，而是第一次生成時由服務回報；路由的脈絡（哪個用途、哪一層）改成在那時候附到例外上 | 建客戶端不會送任何東西給服務。錯誤代碼與訊息不變 |
+| L4 | `GET /api/v1/config` 的 `claude_code` 區塊改成轉述服務的試建檢查；欄位名稱不變，`client_initialized` 的意思變成「服務的檢查有沒有通過」。另外多了 `llm_service` 區塊（服務的版本與各端點的狀態），`llm_endpoints` 的每個端點少了 `base_url`、多了 `ready` 與 `problem` | 命令列工具在服務的容器裡，後端沒辦法自己執行 `claude --version`。`query_backend_model.py` 已經跟著改 |
+| L4 | `/api/health` 多一個 `llm_service` 欄位（服務的 git commit；問不到時是 `unreachable`，沒設定網址時是 `not_configured`）。最多等 2 秒、結果留 10 秒；`status` 仍然只代表後端自己 | 健康檢查會被頻繁輪詢，服務停擺不該讓後端看起來不健康 |
+| L4 | 錄音評分器的快取多看用途鍵：設定相同的兩種卡片各有自己的評分器 | 每個請求要帶自己的用途鍵（給服務的 log 與審計紀錄用），共用就會帶錯 |
+| L4 | `AUDIO_EVALUATOR_PROVIDER` 的 `gemini_native`／`openai`／`proxy` 三個值現在效果相同（都是「直接聽音檔」） | 用哪一家、怎麼送音檔，改由服務裡 `audio` 端點的 `TYPE` 與 `AUDIO_TRANSPORT` 決定 |
+| L4 | 後端的 `requirements.lock` 是從原本的鎖定檔移除 `google-genai`、`anthropic`、`jsonschema` 與只有它們用到的套件（共 14 個），不是用 `uv` 重新解析 | 開發機沒有裝 `uv`。留下來的套件版本完全沒變 |
+| L4 | 本機的腳本（`build_llm_index*.py`、`import_cards_with_llm.py`、`test_llm.py`）改用 `scripts/common/llm_client.py` 建客戶端：先抓一次端點清單再建 | 腳本會在第一個回答回來之前就記下模型標籤，而標籤的規則在端點清單裡 |
+| L4 | `scripts/local_anki/test_llm.py` 改成經由服務問模型的身分（結構化的回答），不再直接用 `LLM_API_KEY` 打 OpenAI 相容端點 | 後端的 `.env` 已經沒有金鑰 |
 
 ### 14.2 還沒有驗證的事
 
@@ -1561,3 +1572,5 @@ networks:
 | `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`，沒有實際連過正式機 | 同上 |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
+| 後端與服務實際接起來跑（真的服務、真的後端） | 後端的測試用的是照契約回應的假服務；兩邊各自的測試都過了，但沒有在桌機把兩個行程一起跑起來過（那需要真的金鑰，生成還會花額度） | 你在桌機照 README 的「本地啟動」把兩個都跑起來，或 §9.0 在正式機布建時。本機的 `llm-service/llm_service/.env` 已經由 `backend/.env` 產生好，載入端點的那一步驗證過 |
+| 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |

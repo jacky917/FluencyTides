@@ -124,8 +124,14 @@ _DB_ALERT = f"⚠️ 讀不到資料庫，選單暫停使用，請稍後重新�
 
 # 某能力沒有可選的 provider 時，說明白名單在哪裡設定
 _EMPTY_PROVIDERS = {
-    CAPABILITY_LLM: ".env 的白名單都是空的（LLM_ENDPOINTS__&lt;ID&gt;__MODELS、LLM_CLAUDE_CODE_MODELS…）。",
-    CAPABILITY_AUDIO_LLM: "沒有能聽音檔的端點（AUDIO_API_KEY 未設定，或 LLM_ENDPOINTS__&lt;ID&gt;__AUDIO_MODELS 都是空的）。",
+    CAPABILITY_LLM: (
+        "LLM 服務沒有列出任何可選的端點：連不上服務，或服務 .env 的白名單都是空的"
+        "（LLM_ENDPOINTS__&lt;ID&gt;__MODELS、LLM_CLAUDE_CODE_MODELS…）。"
+    ),
+    CAPABILITY_AUDIO_LLM: (
+        "LLM 服務沒有列出能聽音檔的端點：連不上服務，或服務 .env 的 "
+        "LLM_ENDPOINTS__&lt;ID&gt;__AUDIO_MODELS 都是空的。"
+    ),
     CAPABILITY_STT: "STT_SERVER_URL 未設定，或 STT_MODEL_NAME / STT_MODELS 都是空的。",
     CAPABILITY_AUDIO_EVAL: "這個用途沒有允許任何評分策略。",
 }

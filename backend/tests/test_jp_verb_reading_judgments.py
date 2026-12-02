@@ -18,7 +18,6 @@ from app.api.jp_verb_readings import router as jp_router
 from app.core.config import settings
 from app.core.exceptions.infrastructure import LLMServiceError
 from app.infrastructure.llm import factory as factory_mod
-from app.infrastructure.llm.claude_code_client import ClaudeCodeLLMClient
 from app.schemas.llm.jp_verb_reading import (
     JudgeReadingItem,
     JudgeReadingsResponse,
@@ -218,35 +217,40 @@ class TestEndpoint:
 # ============================================================
 
 class TestClientOverrides:
-    def test_claude_code_override_is_instance_scoped(self):
-        with mock.patch.object(settings, "LLM_PROVIDER", "claude-code"), \
-             mock.patch.object(settings, "LLM_MODEL_NAME", "claude-opus-5"), \
-             mock.patch.object(settings, "LLM_CLAUDE_CODE_EFFORT", "medium"), \
-             mock.patch.object(settings, "LLM_CLAUDE_CODE_OAUTH_TOKEN", ""), \
-             mock.patch.object(ClaudeCodeLLMClient, "_resolve_cli_path", return_value="/fake/claude"):
-            default = ClaudeCodeLLMClient()
-            override = ClaudeCodeLLMClient(model="claude-haiku-4-5", effort="high")
+    def test_override_is_instance_scoped(self):
+        """覆寫只作用在實例上，沒有改到設定；標籤依 LLM 服務公布的規則（去掉模型名前綴、帶預設 effort）。"""
+        from tests.fake_llm_service import FakeLLMService, endpoint
+
+        service = FakeLLMService(
+            [endpoint("claude-code", "claude-code", ("claude-opus-5@medium|high", "claude-haiku-4-5@high"))]
+        )
+        with service.installed(), \
+             mock.patch.object(settings, "LLM_PROVIDER", "claude-code"), \
+             mock.patch.object(settings, "LLM_MODEL_NAME", "claude-opus-5"):
+            service.publish()
+            default = factory_mod.create_llm_client()
+            override = factory_mod.create_llm_client(model="claude-haiku-4-5", effort="high")
             # 在 patch 區塊內比對：覆寫只作用在實例上，沒有改到設定（區塊外比對的會是開發者 .env 的值）
             assert settings.LLM_MODEL_NAME == "claude-opus-5"  # 設定未被改動
-        assert default._formatted_model_name == "(claude-code)opus-5@medium"
-        assert override._formatted_model_name == "(claude-code)haiku-4-5@high"
+            assert default.model_label == "(claude-code)opus-5@high"
+            assert override.model_label == "(claude-code)haiku-4-5@high"
 
-    def test_invalid_effort_override_rejected(self):
-        with mock.patch.object(settings, "LLM_CLAUDE_CODE_EFFORT", "medium"), \
-             mock.patch.object(ClaudeCodeLLMClient, "_resolve_cli_path", return_value="/fake/claude"):
+    def test_invalid_effort_override_is_refused_by_the_service(self):
+        """effort 不在白名單：建客戶端不會失敗，由 LLM 服務在第一個請求回報，訊息照轉。"""
+        from tests.fake_llm_service import FakeLLMService, error_response
+
+        service = FakeLLMService()
+        service.queue(
+            "/v1/structured",
+            error_response(502, "LLM_CONFIG", "LLM 端點 'claude-code' 的模型 'opus' 不接受 effort 'ultra'。", "config", False),
+        )
+        with service.installed():
+            client = factory_mod.create_llm_client(endpoint="claude-code", model="opus", effort="ultra")
             try:
-                ClaudeCodeLLMClient(effort="ultra")
+                asyncio.run(client.generate_structured_data("s", "u", {"type": "object"}))
                 assert False
             except LLMServiceError as e:
                 assert "ultra" in str(e)
-
-    def test_effort_override_on_non_claude_provider_rejected(self):
-        with mock.patch.object(settings, "LLM_PROVIDER", "google"):
-            try:
-                factory_mod.create_llm_client(effort="high")
-                assert False
-            except LLMServiceError as e:
-                assert "claude-code" in str(e)
 
 
 # ============================================================

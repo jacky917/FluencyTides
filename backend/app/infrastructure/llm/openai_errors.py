@@ -2,12 +2,14 @@
 
 以 OpenAI SDK 寫的客戶端的分類器。
 
-Used by the OpenAI-compatible LLM client, the OpenAI and relay recording evaluators, and the Whisper client. The
-SDK's own retries must be off (``max_retries=0``) wherever this is used: the shared call layer is the only place
-that retries.
+In the backend it is used by the Whisper client, the one model the backend still calls itself; the
+OpenAI-compatible LLM client and the recording evaluators that used it now live in the LLM service, which has
+its own copy (``llm-service/llm_service/app/providers/openai_errors.py``). The SDK's own retries must be off
+(``max_retries=0``) wherever this is used: the shared call layer is the only place that retries.
 
-OpenAI 相容的 LLM 客戶端、OpenAI 與中轉站的錄音評分器、Whisper 客戶端都用它。用到它的地方都要關掉 SDK 自己的重試
-（``max_retries=0``）：只有共用呼叫層可以重試。
+後端只剩 Whisper 客戶端用它（後端唯一還自己呼叫的模型）；以前用它的 OpenAI 相容 LLM 客戶端與錄音評分器已經搬到
+LLM 服務，那邊有自己的一份（``llm-service/llm_service/app/providers/openai_errors.py``）。用到它的地方都要關掉 SDK
+自己的重試（``max_retries=0``）：只有共用呼叫層可以重試。
 """
 
 from __future__ import annotations
@@ -34,10 +36,10 @@ _CONFIG_HINTS: dict[int, str] = {
 _QUOTA_MARKERS = frozenset({"insufficient_quota", "billing_hard_limit_reached"})
 
 #: The status name Google's OpenAI-compatible endpoint puts in the body of a 429. Its body is not OpenAI's shape,
-#: so the SDK reads no code or type from it. The native Gemini client treats the same 429 as a used-up quota
-#: (see ``genai_errors``), and the two paths must agree.
+#: so the SDK reads no code or type from it. The native Gemini client (in the LLM service) treats the same 429
+#: as a used-up quota, and the two paths must agree.
 #: Google 的 OpenAI 相容端點放在 429 回應內容裡的狀態名。它的回應不是 OpenAI 的形狀，SDK 讀不出錯誤碼或類型。
-#: Gemini 原生客戶端把同樣的 429 當成額度用完（見 ``genai_errors``），兩條路要一致。
+#: Gemini 原生客戶端（在 LLM 服務裡）把同樣的 429 當成額度用完，兩條路要一致。
 _GOOGLE_QUOTA_STATUS = "RESOURCE_EXHAUSTED"
 
 

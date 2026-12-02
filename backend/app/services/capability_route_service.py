@@ -20,17 +20,24 @@ API（``/api/v1/capability-routes``）與 TG ``/setconfig`` 選單共用這一�
 1. The route key is declared (or is the global ``*``) and declares this capability.
 2. ``(provider, model, effort)`` is on the whitelist (``audio_eval`` also checks the strategies the route key
    allows), using the same :func:`~app.infrastructure.llm.routing.check_choice` as the reading side.
-3. A trial build: ``llm`` builds a client (whether the CLI can be found, the key is set, the package is
-   installed), ``audio_llm`` builds the listening evaluator, ``stt`` builds the Whisper client; ``audio_eval`` only
-   checks the strategy name. No API is called (whether the model name itself exists is only known from a real
-   call), but CLI-type clients do create their working directory.
+3. A trial check: for ``llm`` and ``audio_llm`` the LLM service is asked whether the combination can be used
+   (``POST /v1/check``: the endpoint exists, the model and effort are in its allowlist, the key is set, the
+   command-line tool can be found); ``stt`` builds the Whisper client; ``audio_eval`` only checks the strategy
+   name. No model is called (whether the model name itself exists is only known from a real call).
 
 1. 用途鍵已宣告（或為全域 ``*``），且宣告了這個能力
 2. ``(provider, 模型, effort)`` 在白名單內（``audio_eval`` 另檢查用途鍵允許的策略）——與讀取端
    同一個 :func:`~app.infrastructure.llm.routing.check_choice`
-3. 試建一次：``llm`` 建客戶端（CLI 找不找得到、金鑰有沒有設定、套件有沒有裝）、``audio_llm``
-   建聽音檔的評分器、``stt`` 建 Whisper 客戶端；``audio_eval`` 只檢查策略名。不打 API（模型名本身
-   是否存在仍要實際呼叫才知道），但 CLI 類會建立工作目錄
+3. 試建檢查：``llm`` 與 ``audio_llm`` 是問 LLM 服務這個組合能不能用（``POST /v1/check``：端點存在、模型與
+   effort 在它的白名單、金鑰有設、找得到命令列工具）；``stt`` 建 Whisper 客戶端；``audio_eval`` 只檢查策略名。
+   不呼叫模型（模型名本身是否存在仍要實際呼叫才知道）
+
+The allowlists of ``llm`` and ``audio_llm`` are the LLM service's. A write for those two capabilities first
+fetches the service's endpoint list again; when the service cannot be reached nothing is written and 503 is
+raised, because the new value cannot be checked.
+
+``llm`` 與 ``audio_llm`` 的白名單是 LLM 服務的。這兩種能力的寫入會先重新抓一次服務的端點清單；連不上服務時不寫入、
+回 503，因為新的值沒辦法檢查。
 
 After a successful write the route cache is cleared, so the next call uses the new setting.
 
@@ -46,13 +53,14 @@ turns them into the matching status codes):
   declared)
 - :class:`~app.core.exceptions.InvalidRouteError` (422): the setting is invalid, or the route key does not declare
   this capability (the caller can fix it)
-- :class:`~app.core.exceptions.RouteStoreUnavailableError` (503): the DB cannot be read, or the database failed
-  while writing or deleting (outcome unknown)
+- :class:`~app.core.exceptions.RouteStoreUnavailableError` (503): the DB cannot be read, the database failed
+  while writing or deleting (outcome unknown), or the LLM service could not be asked about a new value (nothing
+  was written)
 
 - :class:`~app.core.exceptions.RouteNotFoundError`（404）：用途鍵不存在（寫入時：未宣告）
 - :class:`~app.core.exceptions.InvalidRouteError`（422）：設定不合格，或用途鍵沒有宣告這個能力（呼叫端可修正）
-- :class:`~app.core.exceptions.RouteStoreUnavailableError`（503）：讀不到 DB，或寫入／刪除時
-  資料庫異常（結果未知）
+- :class:`~app.core.exceptions.RouteStoreUnavailableError`（503）：讀不到 DB、寫入／刪除時
+  資料庫異常（結果未知），或沒辦法向 LLM 服務確認新的值（沒有寫入）
 
 **Reads do not reuse the generation path's fallback**: when the routing layer cannot read the DB it returns "no
 setting" so generation is not interrupted, but if the management interface accepted that, it would report
@@ -68,16 +76,17 @@ and every row is resolved from the same snapshot. Database errors while writing 
 標上 ``db_unavailable``。列出與查詢時每個請求只讀一次 DB，所有列都由同一份快照解析。
 寫入時的資料庫錯誤同樣轉成 503（結果未知，提示重新查看）。
 
-**The list does not fail to open because one row is broken**: computing an ``llm`` label requires loading the
-endpoint's client class; when the third-party package the endpoint needs is missing or the wrong version, that row
-uses a label without prefix stripping and explains in ``problem``, and the rest are listed as usual, because the
-administrator needs exactly this interface to switch the setting to a working endpoint. Mistakes in the ``.env``
-layer (endpoint skipped, key or STT server not set, invalid strategy name) are also marked in ``problem``.
+**The list still opens when the LLM service is down**: labels of ``llm`` settings follow the label rule the
+service publishes for each endpoint. While the endpoint list is unavailable, labels fall back to the plain rule
+(no prefix stripping, no default effort) and each ``llm`` / ``audio_llm`` row says in ``problem`` that the service
+could not be reached. An endpoint the service reports as not ready (key not set, executable missing), and mistakes
+in the ``.env`` layer (endpoint or model the service does not list, STT server not set, invalid strategy name), are
+also marked in ``problem``.
 
-**清單不因單列壞掉而打不開**：算 ``llm`` 的標籤需要載入端點的客戶端類別；端點需要的第三方套件沒裝
-或版本不符時，該列改用不去前綴的標籤並在 ``problem`` 說明，其餘照常列出——管理員正需要這個介面把
-設定改到能用的端點。``.env`` 那一層的設定有誤（端點被跳過、金鑰或 STT 伺服器沒設、策略名無效）
-同樣標在 ``problem``。
+**LLM 服務停擺時清單照樣打得開**：``llm`` 設定的標籤依服務替各端點公布的標籤規則。端點清單不可用時，標籤退回
+單純的規則（不去前綴、沒有預設 effort），``llm`` / ``audio_llm`` 的每一列在 ``problem`` 說明連不上服務。服務回報
+還不能用的端點（金鑰沒設、找不到執行檔），以及 ``.env`` 那一層的設定有誤（服務沒有列出的端點或模型、STT 伺服器
+沒設、策略名無效），同樣標在 ``problem``。
 """
 
 import logging
@@ -94,6 +103,7 @@ from sqlmodel import col
 import app.services.recording_eval  # noqa: F401
 from app.core.exceptions import (
     AudioEvaluatorUnavailableError,
+    FailureKind,
     InvalidRouteError,
     LLMServiceError,
     RouteNotFoundError,
@@ -102,8 +112,7 @@ from app.core.exceptions import (
 )
 from app.infrastructure.audio_evaluator import factory as audio_factory
 from app.infrastructure.database.models import CapabilityRouteSetting
-from app.infrastructure.llm import factory, routing
-from app.infrastructure.llm.base import OMIT_EFFORT
+from app.infrastructure.llm import catalog, routing, service_api
 from app.infrastructure.llm.capabilities import (
     CAPABILITIES,
     CAPABILITY_AUDIO_EVAL,
@@ -114,14 +123,7 @@ from app.infrastructure.llm.capabilities import (
     STRATEGIES,
     stt_configured,
 )
-from app.infrastructure.llm.endpoints import (
-    TYPE_ANTIGRAVITY,
-    TYPE_CLAUDE_CODE,
-    env_endpoint_id,
-    env_endpoint_is_custom,
-    get_endpoint,
-    skip_reason,
-)
+from app.infrastructure.llm.endpoints import catalog_available, env_endpoint_id, get_endpoint, skip_reason
 from app.infrastructure.llm.labels import build_model_label
 from app.infrastructure.llm.routing import (
     DATABASE_ERRORS,
@@ -133,8 +135,6 @@ from app.infrastructure.llm.routing import (
     ResolvedRoute,
     RouteChoice,
     Snapshot,
-    describe_import_error,
-    is_internal_import,
 )
 from app.schemas.capability_route import CapabilityStateRead, ChoiceRead, RejectedLayerRead, RouteRead
 
@@ -153,6 +153,10 @@ _SWITCH_UNKNOWN_MESSAGE = "讀不到目前的設定，無法確認全局生效�
 _WRITE_FAILED_MESSAGE = (
     "寫入能力路由設定（cfg_capability_routes）時資料庫異常，結果未知；請重新查看設定後再試，詳見後端 log。"
 )
+
+# 白名單與試建檢查都在 LLM 服務那邊的能力
+# The capabilities whose allowlists and trial checks belong to the LLM service.
+_SERVICE_CAPABILITIES: frozenset[str] = frozenset({CAPABILITY_LLM, CAPABILITY_AUDIO_LLM})
 
 
 class RouteKeyEntry(NamedTuple):
@@ -199,13 +203,13 @@ class RouteView:
             生效設定的顯示標籤（``llm`` 為寫進卡片的標籤）
         stored: the choice stored in the DB for this key and capability (it may no longer be on the whitelist)
             DB 中這個鍵在這個能力上存的選擇（可能已不在白名單）
-        problem: why the effective setting cannot be used right now (a package the endpoint needs is missing or
-            the wrong version, or the ``.env`` layer is misconfigured); when there is a problem, ``label`` and
-            ``effective_effort`` may not match reality. ``None`` only means none of these problems was detected,
+        problem: why the effective setting cannot be used right now (the LLM service cannot be reached or reports
+            the endpoint as not ready, or the ``.env`` layer is misconfigured); when there is a problem, ``label``
+            and ``effective_effort`` may not match reality. ``None`` only means none of these problems was detected,
             not that the setting was verified to work.
-            生效設定目前無法使用的原因（端點需要的套件未安裝或版本不符、``.env`` 那一層的
-            設定有誤）；有問題時 ``label`` 與 ``effective_effort`` 可能與實際不符。``None`` 只表示
-            沒有偵測到這些問題，不代表已驗證可用。
+            生效設定目前無法使用的原因（連不上 LLM 服務、服務回報端點還不能用，或 ``.env`` 那一層的設定有誤）；
+            有問題時 ``label`` 與 ``effective_effort`` 可能與實際不符。``None`` 只表示沒有偵測到這些問題，不代表
+            已驗證可用。
     """
 
     entry: RouteKeyEntry
@@ -361,56 +365,37 @@ def _session_factory() -> Callable[[], AsyncSession]:
     return require_corpus_session_factory()
 
 
-def _client_class_for(endpoint_id: str) -> Any:
-    """Return the client class for an endpoint, looking the ID up as a provider when the endpoint does not exist.
-
-    回傳端點對應的客戶端類別；端點不存在時以 ID 當 provider 查。
-
-    Only the ``.env`` layer can meet a missing endpoint: the custom endpoint ``LLM_PROVIDER`` points to was skipped
-    because it is misconfigured (see :func:`_env_endpoint_problem`). Choices in the DB layer have passed
-    ``check_choice``, so their endpoint always exists.
-
-    只有 ``.env`` 那一層會遇到端點不存在：``LLM_PROVIDER`` 指向的自訂端點因設定有誤被
-    跳過（見 ``_env_endpoint_problem``）。DB 層的選擇已通過 ``check_choice``，端點一定存在。
-
-    Raises:
-        ImportError: if importing the client module fails (the package is not installed or is the wrong version)
-            若客戶端模組 import 失敗（套件未安裝或版本不符）
-    """
-    endpoint = get_endpoint(endpoint_id)
-    return factory.resolve_client_class(endpoint.type if endpoint is not None else endpoint_id)
-
-
-def effective_effort(endpoint_id: str, effort: str | None, *, env_layer: bool) -> str | None:
+def effective_effort(endpoint_id: str, model: str, effort: str | None, *, env_layer: bool) -> str | None:
     """Return the effort an ``llm`` setting actually uses.
 
     回傳 ``llm`` 實際會用的 effort。
 
     What an effort of ``None`` means depends on the layer: in a DB choice, ``None`` means "this model takes no
-    effort" (the client receives ``OMIT_EFFORT``); in the ``.env`` layer, ``None`` means "use the ``.env`` default"
-    (CLI types carry ``LLM_*_EFFORT``).
+    effort" (the request explicitly sends none); in the ``.env`` layer, ``None`` means "let the LLM service use the
+    endpoint's default", which the service's endpoint list tells.
 
-    effort 為 ``None`` 的意思依層而不同：DB 的選擇裡 ``None``＝「此模型不使用 effort」（客戶端收到
-    ``OMIT_EFFORT``）；``.env`` 那一層的 ``None``＝「沿用 ``.env`` 預設」（CLI 類帶 ``LLM_*_EFFORT``）。
+    effort 為 ``None`` 的意思依層而不同：DB 的選擇裡 ``None``＝「此模型不使用 effort」（請求明確不傳）；``.env``
+    那一層的 ``None``＝「交給 LLM 服務用該端點的預設」，預設值寫在服務的端點清單裡。
 
     Args:
         endpoint_id: the endpoint ID
             端點 ID
+        model: the model name (whether the default applies depends on the model)
+            模型名（預設值套不套用要看模型）
         effort: the effort value, or ``None``
             effort 值或 ``None``
         env_layer: whether this is the ``.env`` layer
             是否為 ``.env`` 那一層
 
     Returns:
-        the effort actually used; ``None`` when no effort is used
-        實際使用的 effort；不使用 effort 時為 ``None``
-
-    Raises:
-        ImportError: if the ``.env`` default is needed and the client module cannot be imported
-            若需要 ``.env`` 預設，而客戶端模組 import 失敗
+        the effort actually used; ``None`` when no effort is used, or when the ``.env`` layer's default cannot be
+        told because the service does not list the endpoint (or its list is unavailable)
+        實際使用的 effort；不使用 effort 時為 ``None``。``.env`` 那一層的預設值查不到時（服務沒有列出這個端點，
+        或端點清單不可用）也是 ``None``
     """
     if env_layer and effort is None:
-        return _client_class_for(endpoint_id).default_effort()
+        endpoint = get_endpoint(endpoint_id)
+        return endpoint.effective_effort(model, None) if endpoint is not None else None
     return effort
 
 
@@ -421,12 +406,14 @@ def preview_label(
 
     不建立客戶端，算出這組設定的顯示標籤。
 
-    The ``llm`` label follows the same rules as the client's ``model_label`` (prefix stripping and the default
-    effort come from the client class itself), so it is exactly the label written into cards; ``audio_eval`` uses
-    the strategy name; other capabilities use ``(provider)model``.
+    The ``llm`` label follows the label rule the LLM service publishes for the endpoint (its prefix, the
+    model-name prefix to strip, the default effort), so it is exactly the label written into cards. When the
+    service does not list the endpoint (or its list is unavailable) it falls back to the plain rule
+    ``(endpoint)model@effort``. ``audio_eval`` uses the strategy name; other capabilities use ``(provider)model``.
 
-    ``llm`` 的標籤與客戶端的 ``model_label`` 規則相同（去前綴與預設 effort 取自客戶端類別本身），
-    就是寫進卡片的標籤；``audio_eval`` 為策略名；其他能力為 ``(provider)模型``。
+    ``llm`` 的標籤依 LLM 服務替這個端點公布的標籤規則（前綴、要從模型名去掉的前綴、預設 effort），就是寫進卡片的
+    標籤。服務沒有列出這個端點（或端點清單不可用）時退回單純的 ``(端點)模型@effort``。``audio_eval`` 為策略名；
+    其他能力為 ``(provider)模型``。
 
     Args:
         endpoint_id: the provider
@@ -443,18 +430,16 @@ def preview_label(
     Returns:
         the label, for example ``(yinli)gemini-3.5-flash``, ``(claude-code)opus-5@high`` or ``listen``
         標籤，例如 ``(yinli)gemini-3.5-flash``、``(claude-code)opus-5@high``、``listen``
-
-    Raises:
-        ImportError: for ``llm``, if the client module cannot be imported
-            ``llm`` 時，若客戶端模組 import 失敗
     """
     if capability == CAPABILITY_AUDIO_EVAL:
         return endpoint_id
     if capability != CAPABILITY_LLM:
         return build_model_label(endpoint_id, model, None)
-    shown_effort = effective_effort(endpoint_id, effort, env_layer=env_layer)
-    strip_prefix = _client_class_for(endpoint_id).MODEL_LABEL_STRIP_PREFIX
-    return build_model_label(endpoint_id, model, shown_effort, strip_prefix=strip_prefix)
+    shown_effort = effective_effort(endpoint_id, model, effort, env_layer=env_layer)
+    endpoint = get_endpoint(endpoint_id)
+    if endpoint is None:
+        return build_model_label(endpoint_id, model, shown_effort)
+    return endpoint.label(model, shown_effort)
 
 
 def _global_entry(global_key: str) -> RouteKeyEntry:
@@ -533,42 +518,59 @@ def key_capabilities(entry: RouteKeyEntry, stored: Snapshot) -> tuple[str, ...]:
     return tuple(declared + stored_caps)
 
 
-def _env_endpoint_problem() -> str | None:
-    """Explain why the ``llm`` ``.env`` layer's endpoint was skipped as misconfigured, or return ``None`` if it was not.
+def _service_problem(resolved: ResolvedRoute) -> str | None:
+    """Return what the LLM service's endpoint list says against an effective ``llm`` / ``audio_llm`` setting.
 
-    ``llm`` 的 ``.env`` 那一層的端點設定有誤、已被跳過時的說明；沒問題時為 ``None``。
+    回傳 LLM 服務的端點清單對一組生效的 ``llm`` / ``audio_llm`` 設定有什麼意見；沒有時為 ``None``。
 
-    When ``LLM_PROVIDER`` points to a malformed endpoint in ``LLM_ENDPOINTS``, an ERROR was logged at startup, but
-    every generation in this layer fails (the factory reports "endpoint does not exist"). Without marking it, the
-    list would show it as a normal default.
+    A DB layer has already passed the allowlist check, so only "the service cannot be reached" and "the endpoint is
+    not ready" remain for it. The ``.env`` layer is never checked during resolution, so its endpoint and model are
+    looked up here: the service checks its allowlist on every request, and a ``.env`` default it does not list
+    fails on every generation.
 
-    ``LLM_PROVIDER`` 指向 ``LLM_ENDPOINTS`` 中寫錯的端點時，啟動時記過 ERROR，但這一層的
-    每次生成都會失敗（工廠報「端點不存在」）。不標出來的話，清單會把它顯示成正常的預設。
+    DB 的各層已經通過白名單比對，剩下的只有「連不上服務」和「端點還不能用」。``.env`` 那一層在解析時不比對，所以
+    它的端點與模型在這裡查：服務在每個請求都會檢查自己的白名單，服務沒有列出的 ``.env`` 預設，每一次生成都會失敗。
     """
-    if not env_endpoint_is_custom() or get_endpoint() is not None:
-        return None
-    endpoint_id = env_endpoint_id()
-    reason = skip_reason(endpoint_id) or "設定有誤"
-    return f".env 的 LLM_PROVIDER='{endpoint_id}' 已被跳過（{reason}），使用這一層的生成會失敗"
+    if not catalog_available():
+        reason = catalog.last_error() or "還沒有抓到它的端點清單"
+        return f"連不上 LLM 服務，無法確認這組設定能不能用（{reason}）"
+    audio = resolved.capability == CAPABILITY_AUDIO_LLM
+    env_layer = resolved.choice is None
+    endpoint_id, model = resolved.endpoint, resolved.model
+    endpoint = get_endpoint(endpoint_id) if endpoint_id else None
+    if env_layer:
+        if resolved.env_choice is None:
+            # llm 的一般 .env 預設：LLM_PROVIDER + LLM_MODEL_NAME
+            # The plain .env default of llm.
+            if not endpoint_id:
+                return ".env 的 LLM_PROVIDER 是空的，使用這一層的生成會失敗"
+            if endpoint is None:
+                skipped = skip_reason(endpoint_id)
+                detail = f"已被 LLM 服務跳過（{skipped}）" if skipped else "不在 LLM 服務的端點清單裡"
+                return f".env 的 LLM_PROVIDER='{endpoint_id}' {detail}，使用這一層的生成會失敗"
+        elif endpoint is None:
+            return f".env 預設的端點 '{endpoint_id}' 不存在（LLM 服務的端點清單裡沒有它），使用這一層會失敗"
+        if not model:
+            return ".env 預設的模型是空的，使用這一層會失敗"
+        option = endpoint.find_audio_model(model) if audio else endpoint.find_model(model)
+        if option is None:
+            return (
+                f".env 預設的模型 '{model}' 不在 LLM 服務端點 '{endpoint.id}' 的{'音訊模型' if audio else ''}白名單，"
+                "使用這一層會失敗"
+            )
+    if endpoint is not None and not endpoint.ready:
+        return f"LLM 服務回報端點 '{endpoint.id}' 目前不能用（{endpoint.problem or '原因不明'}）"
+    return None
 
 
 def _env_choice_problem(resolved: ResolvedRoute) -> str | None:
-    """Return why the ``.env`` layer's default cannot be used right now, or ``None`` if no problem is detected.
+    """Return why the ``.env`` layer's default of ``stt`` / ``audio_eval`` cannot be used, or ``None``.
 
-    回傳 ``.env`` 那一層的預設目前無法使用的原因；沒偵測到問題時為 ``None``。
+    回傳 ``stt`` / ``audio_eval`` 在 ``.env`` 那一層的預設目前無法使用的原因；沒偵測到問題時為 ``None``。
     """
     choice = resolved.env_choice
     capability = resolved.capability
     if choice is None:
-        return _env_endpoint_problem() if capability == CAPABILITY_LLM else None
-    if capability in (CAPABILITY_LLM, CAPABILITY_AUDIO_LLM):
-        endpoint = get_endpoint(choice.endpoint)
-        if endpoint is None:
-            return f".env 預設的端點 '{choice.endpoint}' 不存在，使用這一層會失敗"
-        if endpoint.api_key is None and endpoint.type not in (TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY):
-            return f"{endpoint.api_key_setting} 未設定，使用這一層會失敗"
-        if not choice.model:
-            return ".env 預設的模型是空的，使用這一層會失敗"
         return None
     if capability == CAPABILITY_STT:
         if not stt_configured():
@@ -583,42 +585,20 @@ def _env_choice_problem(resolved: ResolvedRoute) -> str | None:
     return None
 
 
-def _label_for(resolved: ResolvedRoute) -> tuple[str | None, str, str | None]:
-    """Return the ``(effort, label, problem)`` of the effective setting.
+def _label_for(resolved: ResolvedRoute) -> tuple[str | None, str]:
+    """Return the ``(effort, label)`` of the effective setting.
 
-    回傳生效設定的 ``(effort, 標籤, 問題)``。
-
-    When the third-party package an ``llm`` endpoint needs is missing or the wrong version, this row degrades and
-    explains why, instead of failing the whole list. When degraded, the label is not prefix-stripped and the
-    ``.env`` layer's effort default cannot be obtained either (it is ``None``).
-
-    ``llm`` 端點需要的第三方套件沒裝或版本不符時退化並說明，
-    不讓整份清單失敗。退化時標籤不去前綴，``.env`` 那一層的 effort 也取不到預設（為 ``None``）。
-
-    Raises:
-        ImportError: if the failed import is one of the project's own modules (a programming error, raised as
-            usual)
-            若 import 失敗的是專案自己的模組（程式錯誤，照常拋出）
+    回傳生效設定的 ``(effort, 標籤)``。
     """
     if resolved.capability != CAPABILITY_LLM:
-        label = preview_label(resolved.endpoint, resolved.model, None, capability=resolved.capability)
-        return resolved.effort, label, None
-    # .env 那一層的 effort=None 是「沿用預設」；DB 層的 None 是「不帶 effort」（見 effective_effort）
+        return resolved.effort, preview_label(resolved.endpoint, resolved.model, None, capability=resolved.capability)
+    # .env 那一層的 effort=None 是「交給服務用預設」；DB 層的 None 是「不帶 effort」（見 effective_effort）
+    # None on the .env layer means "the service's default"; on a DB layer it means "no effort".
     env_layer = resolved.choice is None
-    try:
-        return (
-            effective_effort(resolved.endpoint, resolved.effort, env_layer=env_layer),
-            preview_label(resolved.endpoint, resolved.model, resolved.effort, env_layer=env_layer),
-            None,
-        )
-    except ImportError as error:
-        if is_internal_import(error):
-            raise
-        reason = describe_import_error(resolved.endpoint, error)
-        # 每次列清單、每一列都會走到這裡：同一個原因只記一次（設定改過、快取失效後才會再提醒）
-        routing.warn_once(f"{reason}，清單中使用這個端點的用途標籤可能不準確。")
-        label = build_model_label(resolved.endpoint, resolved.model, resolved.effort)
-        return resolved.effort, label, f"{reason}，這組設定目前無法建立客戶端"
+    return (
+        effective_effort(resolved.endpoint, resolved.model, resolved.effort, env_layer=env_layer),
+        preview_label(resolved.endpoint, resolved.model, resolved.effort, env_layer=env_layer),
+    )
 
 
 def _view(entry: RouteKeyEntry, stored: Snapshot, read_ok: bool, capability: str = CAPABILITY_LLM) -> RouteView:
@@ -627,9 +607,11 @@ def _view(entry: RouteKeyEntry, stored: Snapshot, read_ok: bool, capability: str
     以一份快照組出一個用途在一種能力上的狀態。
     """
     resolved = routing.resolve_with(entry.key, stored, read_ok, capability)
-    effort, label, problem = _label_for(resolved)
-    if problem is None and resolved.choice is None:
-        problem = _env_choice_problem(resolved)
+    effort, label = _label_for(resolved)
+    if capability in _SERVICE_CAPABILITIES:
+        problem = _service_problem(resolved)
+    else:
+        problem = _env_choice_problem(resolved) if resolved.choice is None else None
     return RouteView(
         entry=entry,
         resolved=resolved,
@@ -773,52 +755,45 @@ def _check_capability(capability: str) -> None:
         raise InvalidRouteError(f"不支援的能力 '{capability}'（可用：{', '.join(sorted(CAPABILITIES))}）")
 
 
-def _trial_build(capability: str, choice: RouteChoice) -> None:
-    """Build the tool for the capability once, without calling any API.
+async def _trial_check(capability: str, choice: RouteChoice) -> None:
+    """Check once that the tool for the capability can be used, without calling any model.
 
-    依能力試建一次（不打 API）。
+    依能力檢查一次工具能不能用（不呼叫模型）。
 
-    ``audio_eval`` builds nothing. When the tool cannot be built, this raises ``LLMServiceError``,
-    ``STTServiceError``, ``AudioEvaluatorUnavailableError``, ``ImportError`` or ``OSError``.
+    ``llm`` and ``audio_llm`` ask the LLM service (``POST /v1/check``); ``stt`` builds the Whisper client;
+    ``audio_eval`` checks nothing. A tool that cannot be used raises ``LLMServiceError``, ``STTServiceError`` or
+    ``AudioEvaluatorUnavailableError``.
 
-    ``audio_eval`` 不建立任何東西。建不出來時拋 ``LLMServiceError``、``STTServiceError``、
-    ``AudioEvaluatorUnavailableError``、``ImportError`` 或 ``OSError``。
+    ``llm`` 與 ``audio_llm`` 是問 LLM 服務（``POST /v1/check``）；``stt`` 建 Whisper 客戶端；``audio_eval`` 不檢查
+    任何東西。不能用時拋 ``LLMServiceError``、``STTServiceError`` 或 ``AudioEvaluatorUnavailableError``。
     """
     if capability == CAPABILITY_LLM:
-        factory.create_llm_client(
-            endpoint=choice.endpoint,
-            model=choice.model,
-            effort=choice.effort if choice.effort is not None else OMIT_EFFORT,
+        await service_api.check(
+            endpoint=choice.endpoint, model=choice.model, effort=choice.effort, omit_effort=choice.effort is None
         )
     elif capability == CAPABILITY_AUDIO_LLM:
-        audio_factory.build_listen_evaluator(choice.endpoint, choice.model)
+        await service_api.check(endpoint=choice.endpoint, model=choice.model, audio=True)
     elif capability == CAPABILITY_STT:
         audio_factory.build_whisper(choice.endpoint, choice.model)
 
 
-def validate_choice(
+async def validate_choice(
     choice: RouteChoice,
     *,
     capability: str = CAPABILITY_LLM,
     route_key: str = GLOBAL_ROUTE_KEY,
     updated_by: str = "?",
 ) -> None:
-    """Check the choice against the whitelist, then do a trial build.
+    """Check the choice against the whitelist, then do a trial check.
 
-    白名單檢查加試建。
+    白名單檢查加試建檢查。
 
-    Deployment problems the trial build catches: the CLI cannot be found or the key is not set
-    (``LLMServiceError``), the STT server is not set (``STTServiceError``), a third-party package the endpoint needs
-    is missing or the wrong version (``ImportError``), the CLI working directory cannot be created (``OSError``). If
-    the failed import is one of the project's own ``app.*`` modules (a wrong registry module name, a mistyped import
-    inside a provider, a renamed provider), it is a programming error and is raised as usual, since installing a
-    package will not fix it (see :func:`~app.infrastructure.llm.routing.is_internal_import`).
+    For ``llm`` and ``audio_llm`` both steps need the LLM service: its endpoint list is fetched again first, and
+    then the service is asked whether the combination can be used (the key is set, the command-line tool can be
+    found, the token has the right format). For ``stt`` the trial check catches a missing STT server.
 
-    試建會攔下的部署問題：CLI 找不到、金鑰沒設（``LLMServiceError``）、STT 伺服器沒設
-    （``STTServiceError``）、端點需要的第三方套件沒裝或版本不符（``ImportError``）、CLI 工作目錄
-    無法建立（``OSError``）。import 失敗的若是專案自己的 ``app.*`` 模組（註冊表模組名、provider 內
-    import 名稱打錯、provider 改名）則是程式錯誤，照常拋出——裝套件解決不了（見
-    ``app.infrastructure.llm.routing.is_internal_import``）。
+    ``llm`` 與 ``audio_llm`` 的兩個步驟都需要 LLM 服務：先重新抓一次它的端點清單，再問它這個組合能不能用（金鑰有
+    設、找得到命令列工具、token 格式正確）。``stt`` 的試建檢查會攔下 STT 伺服器沒設。
 
     Args:
         choice: the choice to check
@@ -831,31 +806,42 @@ def validate_choice(
             修改者（只用於 log）
 
     Raises:
-        InvalidRouteError: if the choice is not on the whitelist, or the trial build fails (the message includes
+        InvalidRouteError: if the choice is not on the whitelist, or the trial check fails (the message includes
             the reason)
-            若不在白名單，或試建失敗（訊息含原因）
+            若不在白名單，或試建檢查沒通過（訊息含原因）
+        RouteStoreUnavailableError: if the LLM service cannot be reached or cannot answer, so the choice cannot be
+            checked
+            若連不上 LLM 服務，或服務答不出來，沒辦法檢查這組選擇
     """
+    if capability in _SERVICE_CAPABILITIES and await catalog.refresh(force=True) is None:
+        reason = catalog.last_error() or "原因不明"
+        logger.warning(
+            "用途 '%s' 的 %s 設定無法檢查（%s / %s / %s，%s）：抓不到 LLM 服務的端點清單：%s",
+            route_key, capability, choice.endpoint, choice.model, choice.effort, updated_by, reason,
+        )
+        raise RouteStoreUnavailableError(f"連不上 LLM 服務，無法檢查這組設定，沒有寫入：{reason}")
     problem = routing.check_choice(choice, capability, route_key=route_key)
     if problem is not None:
         raise InvalidRouteError(problem)
+    noun = "客戶端" if capability == CAPABILITY_LLM else "工具"
     try:
-        _trial_build(capability, choice)
-    except (LLMServiceError, STTServiceError, AudioEvaluatorUnavailableError, ImportError, OSError) as error:
-        if isinstance(error, ImportError) and is_internal_import(error):
-            raise
-        if isinstance(error, ImportError):
-            reason = describe_import_error(choice.endpoint, error)
-        elif isinstance(error, OSError):
-            reason = f"無法建立 CLI 工作目錄或檔案（{error}）"
-        else:
-            reason = error.message
-        noun = "客戶端" if capability == CAPABILITY_LLM else "工具"
+        await _trial_check(capability, choice)
+    except (LLMServiceError, STTServiceError, AudioEvaluatorUnavailableError) as error:
         logger.warning(
             "用途 '%s' 的 %s 設定試建%s失敗（%s / %s / %s，%s）：%s",
-            route_key, capability, noun, choice.endpoint, choice.model, choice.effort, updated_by, reason,
-            exc_info=isinstance(error, (ImportError, OSError)),
+            route_key, capability, noun, choice.endpoint, choice.model, choice.effort, updated_by, error.message,
         )
-        raise InvalidRouteError(f"試建{noun}失敗：{reason}") from error
+        if (
+            capability in _SERVICE_CAPABILITIES
+            and isinstance(error, LLMServiceError)
+            and error.kind is not FailureKind.CONFIG
+        ):
+            # 不是「這組設定不能用」，而是服務沒辦法回答（連不上、逾時、回應不是契約的格式）
+            # Not "this setting cannot be used": the service could not answer.
+            raise RouteStoreUnavailableError(
+                f"LLM 服務目前無法檢查這組設定，沒有寫入：{error.message}"
+            ) from error
+        raise InvalidRouteError(f"試建{noun}失敗：{error.message}") from error
 
 
 def _row_filter(route_key: str, capability: str) -> Any:
@@ -963,13 +949,15 @@ async def set_route(
 
     Raises:
         InvalidRouteError: if the capability is not supported, the route key does not declare it, the choice is not
-            on the whitelist, or the trial build fails
-            若為不支援的能力、用途鍵沒有宣告這個能力、不在白名單，或試建失敗
+            on the whitelist, or the trial check fails
+            若為不支援的能力、用途鍵沒有宣告這個能力、不在白名單，或試建檢查沒通過
         RouteNotFoundError: if the route key is not declared (even if the DB has an orphan row: orphan keys can only
             be deleted)
             若用途鍵未宣告（DB 中有孤兒列也一樣：孤兒鍵只能刪除）
-        RouteStoreUnavailableError: if the database fails while writing (outcome unknown; check again)
-            若寫入時資料庫異常（結果未知，請重新查看）
+        RouteStoreUnavailableError: if the database fails while writing (outcome unknown; check again), or the
+            LLM service cannot be asked about an ``llm`` / ``audio_llm`` value (nothing was written)
+            若寫入時資料庫異常（結果未知，請重新查看），或沒辦法向 LLM 服務確認 ``llm`` / ``audio_llm`` 的值
+            （沒有寫入）
     """
     entry = _declared_entry(route_key)
     if entry is None:
@@ -978,7 +966,7 @@ async def set_route(
     if capability not in entry.capabilities:
         raise InvalidRouteError(f"用途鍵 '{route_key}' 沒有宣告能力 '{capability}'，不能設定")
     choice = RouteChoice(endpoint.strip().lower(), (model or "").strip(), (effort or "").strip().lower() or None)
-    validate_choice(choice, capability=capability, route_key=route_key, updated_by=updated_by)
+    await validate_choice(choice, capability=capability, route_key=route_key, updated_by=updated_by)
     # 以目前的設定換上要寫的值來組狀態（看得出全域開關是否蓋過它）
     current, read_ok = await routing.stored_choices()
     current.setdefault(capability, {})[route_key] = choice
@@ -1260,24 +1248,25 @@ async def refresh_global_client(app_state: Any) -> None:
     依「全域 ``*``（DB）→ ``.env``」重建 ``app_state.llm_client``（模型路由計畫 D9）。
 
     Called at startup and after writing or deleting the global ``*``, whether or not the write succeeded (when
-    the outcome is unknown, the DB may have changed). This client is used only by the diagnostics endpoint (label,
-    CLI probe); each route still builds its own client from its route key on every generation. The diagnostics
+    the outcome is unknown, the DB may have changed). This client is used only by the diagnostics endpoint (its
+    label); each route still builds its own client from its route key on every generation. The diagnostics
     endpoint also checks whether it matches the global setting (``llm_client_matches_global``), for example when the
     DB could not be read at startup so ``.env`` was used, and the DB recovered later.
 
-    A build failure is not raised (as at startup, other features are unaffected); the client is set to ``None``.
-    Configuration problems (``LLMServiceError``, for example the key is not set or the CLI cannot be found) are
-    logged as WARNING; other exceptions may be programming or environment errors and are logged as ERROR with a
-    traceback. For DB-layer setting or package problems, ``client_for`` first logs a separate ERROR.
-
     啟動時、以及寫入或刪除全域 ``*`` 之後呼叫——不論寫入成敗（結果未知時 DB 可能已改）。
-    這個客戶端只給診斷端點用（標籤、CLI 探測）；各用途生成時仍每次依自己的用途鍵建立。
+    這個客戶端只給診斷端點用（標籤）；各用途生成時仍每次依自己的用途鍵建立。
     診斷端點另會比對它與全域設定是否一致（``llm_client_matches_global``），例如啟動時讀不到
     DB 而用了 ``.env``、之後 DB 恢復的情況。
 
-    建立失敗不拋出（與啟動時相同，其他功能不受影響），設為 None：設定問題
-    （``LLMServiceError``，例如金鑰沒設、找不到 CLI）記 WARNING；其他例外可能是程式或環境
-    錯誤，記 ERROR 附 traceback。DB 層設定或套件問題時 ``client_for`` 會先另記一次 ERROR。
+    Building the client sends nothing to the LLM service, so it succeeds even while the service is down. It fails
+    only when no endpoint or model can be decided (``LLM_PROVIDER`` or ``LLM_MODEL_NAME`` is empty and the DB sets
+    nothing); that is not raised (other features are unaffected) and the client is set to ``None``:
+    configuration problems (``LLMServiceError``) are logged as WARNING, other exceptions may be programming or
+    environment errors and are logged as ERROR with a traceback.
+
+    建立客戶端不會送任何東西給 LLM 服務，所以服務停擺時也建得出來。只有決定不出端點或模型時才會失敗
+    （``LLM_PROVIDER`` 或 ``LLM_MODEL_NAME`` 是空的，DB 也沒有設定）；失敗不拋出（其他功能不受影響），設為
+    None：設定問題（``LLMServiceError``）記 WARNING；其他例外可能是程式或環境錯誤，記 ERROR 附 traceback。
 
     Args:
         app_state: the application state object whose ``llm_client`` attribute is replaced

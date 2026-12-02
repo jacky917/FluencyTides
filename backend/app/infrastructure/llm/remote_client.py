@@ -60,9 +60,15 @@ class RemoteLLMClient(BaseLLMClient):
     Attributes:
         PROVIDER_NAME: the name of this client class in logs
             這個客戶端類別在 log 裡的名字
+        config_failure_note: what to log and attach (``add_note``) to a failure of kind ``CONFIG``: where the
+            setting in use came from, so the reader knows which setting to fix; ``None`` attaches nothing
+            發生 ``CONFIG`` 類的失敗時要記進 log、並以 ``add_note`` 附在例外上的說明：這組設定是哪裡來的，讀的人
+            才知道要改哪一個設定；``None`` 表示不附
     """
 
     PROVIDER_NAME: ClassVar[str] = "llm-service"
+
+    config_failure_note: str | None = None
 
     def __init__(
         self,
@@ -102,9 +108,6 @@ class RemoteLLMClient(BaseLLMClient):
         given = effort.strip().lower() if isinstance(effort, str) else ""
         self._requested_effort: str | None = given or None
         self._metadata: dict[str, str] = dict(metadata or {})
-        # 基底類別的欄位：這個客戶端不持有行程內的端點物件；生效的 effort 由目錄即時算出（見 effort）
-        # Fields of the base class: there is no in-process endpoint object here.
-        self._endpoint = None
 
     # ------------------------------------------------------------------
     # 公開屬性（Public attributes）
@@ -266,7 +269,15 @@ class RemoteLLMClient(BaseLLMClient):
             payload["request_id"],
             len(user_prompt),
         )
-        body = await service_api.generate_structured(payload, read_timeout=read_timeout)
+        try:
+            body = await service_api.generate_structured(payload, read_timeout=read_timeout)
+        except LLMServiceError as error:
+            # 服務說設定有誤（端點不存在、模型不在白名單、金鑰沒設）：補上這組設定是哪裡來的
+            # The service says the setting is wrong: add where this setting came from.
+            if error.kind is FailureKind.CONFIG and self.config_failure_note:
+                logger.error(self.config_failure_note)
+                error.add_note(self.config_failure_note)
+            raise
 
         parsed = body.get("parsed_data")
         label = body.get("model_label")

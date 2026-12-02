@@ -7,10 +7,11 @@ the system prompt.
 台詞依劇情順序從 ``game_lines`` 讀（``--game`` 指定遊戲，預設 SabbatOfTheWitch），讀寫集中在
 ``terms_index_store.py``。Lines come from ``game_lines`` in story order.
 
-模型：在本機以本機 ``.env`` 的 ``LLM_PROVIDER`` / ``LLM_MODEL_NAME`` 建立客戶端，後端 TG ``/setconfig``
-（DB）的用途設定對這支腳本無效（模型路由計畫 llm_model_routing_FEAT_2026-10-15.md D9）。
-Model: built locally from this machine's ``.env``; the backend's ``/setconfig``
-route settings do not apply to this script.
+模型：經由 LLM 服務生成（本機 ``.env`` 的 ``LLM_SERVICE_URL`` / ``LLM_SERVICE_API_KEY``），用的是本機 ``.env`` 的
+``LLM_PROVIDER``（端點 ID）與 ``LLM_MODEL_NAME``；後端 TG ``/setconfig``（DB）的用途設定對這支腳本無效
+（模型路由計畫 llm_model_routing_FEAT_2026-10-15.md D9）。
+Model: generated through the LLM service, with the endpoint and model of this machine's ``.env``; the backend's
+``/setconfig`` route settings do not apply to this script.
 """
 
 import argparse
@@ -32,7 +33,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import settings
 from app.infrastructure.llm.base import BaseLLMClient
 from app.infrastructure.database.corpus_database import corpus_async_session_factory, dispose_corpus_engine
-from app.infrastructure.llm.factory import create_llm_client
+from scripts.common.llm_client import create_script_llm_client
 from scripts.common.database.corpus_repository import DEFAULT_GAME_ID, get_game_profile, list_chapters
 from scripts.database.MySQL.JP_VerbPair import terms_index_store
 
@@ -229,7 +230,7 @@ async def build_llm_index(limit: int = 0, game_id: str = DEFAULT_GAME_ID):
     
     # 確保使用的模型與 API KEY 存在
     try:
-        llm_client = create_llm_client()
+        llm_client = await create_script_llm_client()
     except Exception as e:
         print(f"初始化 LLM 客戶端失敗: {e}")
         return

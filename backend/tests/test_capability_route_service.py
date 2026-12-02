@@ -1,14 +1,16 @@
 """LLM 用途設定寫入服務的測試（模型路由計畫 D6）。
 
 Tests for the route write service against a real temporary SQLite table:
-validation (declared key, whitelist, trial client build), upsert, restore
-default, orphan keys, listing order, single-snapshot reads, the
-"database unreadable" path, and label / effort previews.
+validation (declared key, whitelist, the LLM service's trial check), upsert,
+restore default, orphan keys, listing order, single-snapshot reads, the
+"database unreadable" and "LLM service unreachable" paths, and label / effort
+previews.
 """
 
 import asyncio
 from unittest import mock
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
@@ -20,10 +22,12 @@ from app.core.exceptions import (
     LLMServiceError,
 )
 from app.infrastructure.database.models import CapabilityRouteSetting
-from app.infrastructure.llm import factory, routing
-from app.infrastructure.llm.claude_code_client import ClaudeCodeLLMClient
+from app.infrastructure.llm import catalog, factory, routing
+
 from app.infrastructure.llm.routing import GLOBAL_ROUTE_KEY
 from app.services import capability_route_service
+from tests.fake_llm_service import endpoint as fake_endpoint
+from tests.fake_llm_service import error_response
 
 KEY = "test.service"
 
@@ -154,57 +158,78 @@ def test_choice_outside_whitelist_is_rejected(llm_route_db, llm_whitelist, endpo
     assert _rows(llm_route_db) == []
 
 
-@pytest.mark.parametrize(
-    ("error", "fragment"),
-    [
-        (LLMServiceError("找不到 claude 執行檔"), "找不到 claude 執行檔"),
-        (ModuleNotFoundError("No module named 'google.genai'", name="google.genai"), "套件未安裝（google.genai）"),
-        (
-            ImportError("cannot import name 'Client' from 'google.genai'", name="google.genai"),
-            "套件版本不符或無法載入",
-        ),
-        (PermissionError(13, "Permission denied", "/app/.claude_code_workdir"), "無法建立 CLI 工作目錄"),
-    ],
-    ids=["llm-service-error", "missing-package", "incompatible-package", "workdir-not-writable"],
-)
-def test_failed_trial_build_is_rejected(llm_route_db, llm_whitelist, caplog, error, fragment):
-    """試建客戶端失敗（CLI 不在、套件沒裝或版本不符、工作目錄不可寫）：存檔當下擋下（422）、記 WARNING、不寫入。"""
-    with mock.patch.object(factory, "create_llm_client", side_effect=error), \
-         pytest.raises(InvalidRouteError) as exc_info:
+def test_failed_trial_check_is_rejected(llm_route_db, llm_whitelist, caplog):
+    """LLM 服務的試建檢查沒通過（CLI 不在、金鑰沒設）：存檔當下擋下（422）、記 WARNING、不寫入。"""
+    llm_whitelist.queue("/v1/check", error_response(502, "LLM_CONFIG", "找不到 claude 執行檔。", "config", False))
+
+    with pytest.raises(InvalidRouteError) as exc_info:
         _run(capability_route_service.set_route(KEY, "claude-code", "opus", "high", updated_by="api"))
 
-    assert "試建客戶端失敗" in exc_info.value.message and fragment in exc_info.value.message
+    assert exc_info.value.message == "試建客戶端失敗：找不到 claude 執行檔。"
     assert "試建客戶端失敗" in caplog.text
     assert _rows(llm_route_db) == []
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        # import 機制會把 from X import Y 失敗時的 X 填進 name
-        ImportError("cannot import name 'Foo' from 'app.infrastructure.llm.client'", name="app.infrastructure.llm.client"),
-        ModuleNotFoundError("No module named 'app.infrastructure.llm.nope'", name="app.infrastructure.llm.nope"),
-    ],
-    ids=["import-name-typo", "missing-internal-module"],
-)
-def test_programming_import_error_is_not_disguised(llm_route_db, llm_whitelist, error):
-    """程式錯誤照常拋出、不說成套件未安裝（422）：provider 內 import 名稱打錯，或缺的是專案
-    自己的 app.* 模組（註冊表模組名打錯、provider 改名）——裝套件解決不了。"""
-    with mock.patch.object(factory, "create_llm_client", side_effect=error), pytest.raises(type(error)):
-        _run(capability_route_service.set_route(KEY, "yinli", "m1", None, updated_by="api"))
+def test_trial_check_asks_the_service_about_the_exact_combination(llm_route_db, llm_whitelist):
+    """試建檢查問的就是要存的那一組：帶 effort 的照帶，不帶 effort 的明確說不傳；不呼叫模型。"""
+    _run(capability_route_service.set_route(KEY, "claude-code", "opus", "low", updated_by="api"))
+    _run(capability_route_service.set_route(KEY, "claude-code", "haiku", None, updated_by="api"))
+
+    first, second = llm_whitelist.bodies("/v1/check")
+    assert (first["endpoint"], first["model"], first["effort"], first["probe"]) == ("claude-code", "opus", "low", "config")
+    assert (second["model"], second.get("omit_effort")) == ("haiku", True) and "effort" not in second
+    assert "/v1/structured" not in llm_whitelist.paths()
+
+
+def test_endpoint_the_service_reports_as_not_ready_is_rejected(llm_route_db, llm_whitelist):
+    """服務回報還不能用的端點（靜態檢查沒通過）：試建檢查擋下，訊息就是服務說的原因。"""
+    llm_whitelist.endpoints.append(
+        fake_endpoint("relay", "openai", ("x",), ready=False, problem="LLM_ENDPOINTS__RELAY__API_KEY 未設定")
+    )
+    llm_whitelist.publish()
+
+    with pytest.raises(InvalidRouteError, match="LLM_ENDPOINTS__RELAY__API_KEY 未設定"):
+        _run(capability_route_service.set_route(KEY, "relay", "x", None, updated_by="api"))
+
     assert _rows(llm_route_db) == []
 
 
-@pytest.mark.parametrize(
-    ("name", "internal"),
-    [("app", True), ("app.infrastructure.llm.nope", True), ("appdirs", False), ("google.genai", False), (None, False)],
-    ids=["app", "app-submodule", "app-prefixed-third-party", "third-party", "hand-raised"],
-)
-def test_internal_module_detection(name, internal):
-    """只有 app 本身或 app.* 算專案內部；appdirs 這類同前綴的第三方套件、手動拋出（name 為 None）
-    的例外都當成部署問題。"""
-    for error_type in (ModuleNotFoundError, ImportError):
-        assert routing.is_internal_import(error_type("x", name=name)) is internal
+def test_write_uses_a_freshly_fetched_allowlist(llm_route_db, llm_whitelist):
+    """寫入之前會重新抓一次端點清單：服務剛加進白名單的模型馬上可以存，剛拿掉的馬上被擋。"""
+    llm_whitelist.endpoints = [fake_endpoint("yinli", "openai", ("m9",)), fake_endpoint("google", "openai", ("gemini-3.5-flash",))]
+    llm_whitelist.config_version = "sha256:fake-2"
+
+    _run(capability_route_service.set_route(KEY, "yinli", "m9", None, updated_by="api"))
+    with pytest.raises(InvalidRouteError, match="模型 'm1' 不在端點 'yinli' 的白名單"):
+        _run(capability_route_service.set_route(KEY, "yinli", "m1", None, updated_by="api"))
+
+    assert [(row.provider, row.model) for row in _rows(llm_route_db)] == [("yinli", "m9")]
+
+
+def test_write_is_refused_when_the_service_cannot_be_reached(llm_route_db, llm_whitelist, caplog):
+    """連不上 LLM 服務、而且從來沒有抓到過端點清單：新的值沒辦法檢查，不寫入，回 503 說明沒有寫入。"""
+    catalog.reset()
+    llm_whitelist.queue("/v1/endpoints", *[httpx.ConnectError("refused")] * 3)
+
+    with pytest.raises(RouteStoreUnavailableError) as exc_info:
+        _run(capability_route_service.set_route(KEY, "yinli", "m1", None, updated_by="api"))
+
+    assert "連不上 LLM 服務" in exc_info.value.message and "沒有寫入" in exc_info.value.message
+    assert "抓不到 LLM 服務的端點清單" in caplog.text
+    assert _rows(llm_route_db) == []
+
+
+def test_write_is_refused_when_the_trial_check_gets_no_answer(llm_route_db, llm_whitelist):
+    """端點清單是舊的那一份（服務剛停）：白名單比對過了，但試建檢查問不到 → 503、不寫入；
+    這不是「設定不合格」，不能回 422。"""
+    llm_whitelist.queue("/v1/endpoints", *[httpx.ConnectError("refused")] * 3)
+    llm_whitelist.queue("/v1/check", *[httpx.ConnectError("refused")] * 3)
+
+    with pytest.raises(RouteStoreUnavailableError) as exc_info:
+        _run(capability_route_service.set_route(KEY, "yinli", "m1", None, updated_by="api"))
+
+    assert "LLM 服務目前無法檢查這組設定，沒有寫入" in exc_info.value.message
+    assert _rows(llm_route_db) == []
 
 
 def _commit_then_fail(session_factory):
@@ -288,14 +313,6 @@ def test_unreadable_db_cause_is_logged_on_each_management_read(llm_route_db, llm
 
     records = [r for r in caplog.records if "管理操作讀取 cfg_capability_routes 失敗" in r.getMessage()]
     assert len(records) == 2 and all(r.exc_info for r in records)
-
-
-def test_real_cli_missing_is_rejected(llm_route_db, llm_whitelist):
-    """不 mock 工廠：真的找不到 CLI 時，試建同樣擋下。"""
-    with mock.patch.object(
-        ClaudeCodeLLMClient, "_resolve_cli_path", side_effect=LLMServiceError("找不到 claude 執行檔")
-    ), pytest.raises(InvalidRouteError, match="找不到 claude 執行檔"):
-        _run(capability_route_service.set_route(KEY, "claude-code", "opus", "high", updated_by="api"))
 
 
 # ----------------------------------------------------------------------
@@ -439,90 +456,83 @@ def test_list_order_global_declared_then_orphans(llm_route_db, llm_whitelist):
     assert orphan.stored is not None and orphan.stored.model == "m1"
 
 
-_MISSING = ModuleNotFoundError("No module named 'jsonschema'", name="jsonschema")
-_INCOMPATIBLE = ImportError("cannot import name 'Draft7Validator' from 'jsonschema'", name="jsonschema")
-
-
-def _broken_import_for(endpoint_type: str, error: ImportError = _MISSING):
-    """讓某類端點的客戶端模組 import 失敗（預設為缺套件），其他端點照常。"""
-    real = factory.resolve_client_class
-
-    def resolve(provider=None):
-        if provider == endpoint_type:
-            raise error
-        return real(provider)
-
-    return mock.patch.object(factory, "resolve_client_class", side_effect=resolve)
-
-
-@pytest.mark.parametrize(
-    ("error", "fragment"),
-    [(_MISSING, "套件未安裝（jsonschema）"), (_INCOMPATIBLE, "套件版本不符或無法載入")],
-    ids=["missing-package", "incompatible-package"],
-)
-def test_listing_survives_a_broken_package(llm_route_db, llm_whitelist, caplog, error, fragment):
-    """生效端點需要的套件沒裝或版本不符（例如重新部署裝錯了）：清單與查詢照常，只有該列標上
-    原因——管理員正需要這個介面把設定改到能用的端點。"""
+def test_listing_survives_a_stopped_llm_service(llm_route_db, llm_whitelist):
+    """LLM 服務停擺、端點清單不可用（例如後端比服務早起來）：清單與查詢照常，DB 的設定照樣列為生效，
+    標籤退回單純的規則，每一列都說明連不上服務——管理員才看得出問題在哪。"""
     from app.core.config import settings
 
-    with mock.patch.object(settings, "LLM_CLAUDE_CODE_MODELS", ("claude-opus-5@low|high",)):
-        _insert(llm_route_db, route_key=KEY, provider="claude-code", model="claude-opus-5", effort="low")
-        with _broken_import_for("claude-code", error):
-            views, read_ok = _llm_list(_run(capability_route_service.list_routes()))
-            described = _run(capability_route_service.describe(KEY)).view("llm")
+    _insert(llm_route_db, route_key=KEY, provider="claude-code", model="claude-opus-5", effort="low")
+    catalog.reset()
+    with mock.patch.object(settings, "LLM_SERVICE_URL", ""):
+        views, read_ok = _llm_list(_run(capability_route_service.list_routes()))
+        described = _run(capability_route_service.describe(KEY)).view("llm")
 
     view = next(view for view in views if view.route_key == KEY)
     assert read_ok is True
-    assert view.resolved.source == "route"
-    assert view.problem is not None and fragment in view.problem
-    # 退化：取不到客戶端類別就不去前綴（正常是 (claude-code)opus-5@low），但仍看得出是哪組設定
+    assert (view.resolved.source, view.resolved.rejected) == ("route", ())
+    # 沒有服務公布的標籤規則：不去前綴（正常是 (claude-code)opus-5@low），但仍看得出是哪組設定
     assert view.label == "(claude-code)claude-opus-5@low"
     assert described.problem == view.problem
+    assert all(item.problem is not None and "連不上 LLM 服務" in item.problem for item in views)
+    assert "LLM_SERVICE_URL 未設定" in view.problem
+
+
+def test_endpoint_not_ready_is_flagged_on_the_rows_that_use_it(llm_route_db, llm_whitelist):
+    """服務回報某個端點還不能用：用到它的那一列標上服務說的原因，其他列不受影響。"""
+    _insert(llm_route_db, route_key=KEY, provider="yinli", model="m1")
+    llm_whitelist.endpoints = [
+        item if item["id"] != "yinli" else {**item, "ready": False, "problem": "API_KEY 未設定"}
+        for item in llm_whitelist.endpoints
+    ]
+    llm_whitelist.publish()
+
+    views, _ = _llm_list(_run(capability_route_service.list_routes()))
+
+    view = next(view for view in views if view.route_key == KEY)
+    assert view.resolved.source == "route"
+    assert view.problem == "LLM 服務回報端點 'yinli' 目前不能用（API_KEY 未設定）"
     assert all(other.problem is None for other in views if other.route_key != KEY)
-    assert fragment in caplog.text
 
 
-def test_env_layer_with_a_missing_package_still_lists(llm_route_db, llm_whitelist):
-    """.env 那一層的端點缺套件、DB 也沒有任何設定（重新部署少裝套件的典型情況）：清單照常，
-    每一列都標上原因；那一層的預設 effort 取不到，生效 effort 與標籤都不帶 effort。"""
+def test_env_layer_reports_the_default_effort_of_the_service(llm_route_db, llm_whitelist):
+    """.env 那一層的端點是命令列類：生效 effort 與標籤用服務公布的預設值。"""
     from app.core.config import settings
 
-    with mock.patch.object(settings, "LLM_PROVIDER", "claude-code"), \
-         mock.patch.object(settings, "LLM_MODEL_NAME", "claude-opus-5"), \
-         _broken_import_for("claude-code"):
+    with mock.patch.multiple(settings, LLM_PROVIDER="claude-code", LLM_MODEL_NAME="opus"):
         views, _ = _llm_list(_run(capability_route_service.list_routes()))
 
     assert views and all(view.resolved.source == "env" for view in views)
-    assert all(view.problem is not None and "jsonschema" in view.problem for view in views)
-    assert all(view.effective_effort is None for view in views)
-    assert {view.label for view in views} == {"(claude-code)claude-opus-5"}
+    assert {(view.effective_effort, view.label, view.problem) for view in views} == {
+        ("high", "(claude-code)opus@high", None)
+    }
 
 
-def test_listing_does_not_hide_a_missing_internal_module(llm_route_db, llm_whitelist):
-    """缺的是專案自己的 app.* 模組：程式錯誤，照常拋出，不退化成「套件未安裝」。"""
-    error = ModuleNotFoundError("No module named 'app.infrastructure.llm.nope'", name="app.infrastructure.llm.nope")
-    with mock.patch.object(factory, "resolve_client_class", side_effect=error), pytest.raises(ModuleNotFoundError):
-        _run(capability_route_service.list_routes())
-
-
-def test_skipped_env_endpoint_is_flagged(llm_route_db, llm_whitelist):
-    """.env 的 LLM_PROVIDER 指向寫錯而被跳過的端點：落到 .env 那一層的用途標上原因，
+@pytest.mark.parametrize(
+    ("provider", "model", "skipped", "fragments"),
+    [
+        ("relay", "x", [], ("LLM_PROVIDER='relay'", "不在 LLM 服務的端點清單裡")),
+        ("relay", "x", [{"id": "relay", "reason": "API_KEY 未設定"}], ("LLM_PROVIDER='relay'", "已被 LLM 服務跳過（API_KEY 未設定）")),
+        ("", "x", [], ("LLM_PROVIDER 是空的",)),
+        ("yinli", "m9", [], ("模型 'm9' 不在 LLM 服務端點 'yinli' 的白名單",)),
+        ("yinli", "", [], (".env 預設的模型是空的",)),
+    ],
+    ids=["unknown-endpoint", "skipped-endpoint", "empty-provider", "model-not-listed", "empty-model"],
+)
+def test_broken_env_layer_is_flagged(llm_route_db, llm_whitelist, provider, model, skipped, fragments):
+    """.env 那一層的端點或模型，LLM 服務沒有列出（或因設定有誤跳過了）：落到那一層的用途標上原因，
     不顯示成正常的預設（那一層的每次生成都會失敗）；有 DB 設定的用途不受影響。"""
-    from app.core.config import LLMEndpointSettings, settings
+    from app.core.config import settings
 
     _run(capability_route_service.set_route(KEY, "yinli", "m1", None, updated_by="api"))
-    endpoints = {
-        **settings.LLM_ENDPOINTS,
-        "relay": LLMEndpointSettings(base_url="https://relay.example/v1", api_key=None, models=("x",)),
-    }
-    with mock.patch.object(settings, "LLM_ENDPOINTS", endpoints), \
-         mock.patch.object(settings, "LLM_PROVIDER", "relay"):
+    llm_whitelist.skipped = skipped
+    llm_whitelist.publish()
+    with mock.patch.multiple(settings, LLM_PROVIDER=provider, LLM_MODEL_NAME=model):
         views, _ = _llm_list(_run(capability_route_service.list_routes()))
 
     global_view = views[0]
     assert global_view.resolved.source == "env"
-    assert global_view.problem is not None
-    assert "LLM_PROVIDER='relay'" in global_view.problem and "API_KEY 未設定" in global_view.problem
+    assert global_view.problem is not None and all(fragment in global_view.problem for fragment in fragments)
+    assert "會失敗" in global_view.problem
     assert next(view for view in views if view.route_key == KEY).problem is None
 
 
@@ -538,15 +548,17 @@ def test_stale_row_is_shown_with_reason(llm_route_db, llm_whitelist):
 
 
 def test_env_layer_reports_the_effort_actually_used(llm_route_db, llm_whitelist):
-    """.env 那一層的生效 effort 填實際預設值（與標籤一致），不是 None。"""
+    """.env 那一層的生效 effort 填實際預設值（與標籤一致），不是 None；標籤照服務的規則去掉模型名前綴。"""
     from app.core.config import settings
 
+    llm_whitelist.endpoints = [fake_endpoint("claude-code", "claude-code", ("claude-opus-5@low|high",))]
+    llm_whitelist.publish()
     with mock.patch.object(settings, "LLM_PROVIDER", "claude-code"), \
          mock.patch.object(settings, "LLM_MODEL_NAME", "claude-opus-5"):
         view = _run(capability_route_service.describe(KEY)).view("llm")
 
     assert view.resolved.source == "env"
-    assert (view.effective_effort, view.label) == ("high", "(claude-code)opus-5@high")
+    assert (view.effective_effort, view.label, view.problem) == ("high", "(claude-code)opus-5@high", None)
 
 
 @pytest.mark.parametrize(
@@ -708,7 +720,7 @@ def test_non_duplicate_integrity_error_is_not_retried(llm_route_db, llm_whitelis
 
 
 def test_refresh_global_client_logs_unexpected_errors_as_errors(llm_route_db, llm_whitelist, caplog):
-    """全域客戶端建立時的非預期例外（程式或環境錯誤）：不拋出，但記 ERROR 附 traceback，不與「金鑰沒設」這類
+    """全域客戶端建立時的非預期例外（程式或環境錯誤）：不拋出，但記 ERROR 附 traceback，不與「模型沒設」這類
     設定問題（WARNING）混在同一個等級。"""
     import logging
     from types import SimpleNamespace
@@ -728,8 +740,23 @@ def test_refresh_global_client_config_errors_are_warnings(llm_route_db, llm_whit
     from types import SimpleNamespace
 
     state = SimpleNamespace(llm_client=object())
-    with mock.patch.object(routing, "client_for", side_effect=LLMServiceError("API_KEY 未設定")):
+    with mock.patch.object(routing, "client_for", side_effect=LLMServiceError("模型名為空")):
         _run(capability_route_service.refresh_global_client(state))
 
     [record] = [r for r in caplog.records if "全域 LLM 客戶端" in r.getMessage()]
-    assert record.levelno == logging.WARNING and "API_KEY 未設定" in record.getMessage()
+    assert record.levelno == logging.WARNING and "模型名為空" in record.getMessage()
+
+
+def test_refresh_global_client_works_while_the_service_is_down(llm_route_db):
+    """LLM 服務停擺時也建得出全域客戶端：建客戶端不會送任何東西給服務。"""
+    from types import SimpleNamespace
+
+    from app.core.config import settings
+    from app.infrastructure.llm.remote_client import RemoteLLMClient
+
+    state = SimpleNamespace(llm_client=None)
+    with mock.patch.multiple(settings, LLM_PROVIDER="claude-code", LLM_MODEL_NAME="opus"):
+        _run(capability_route_service.refresh_global_client(state))
+
+    assert isinstance(state.llm_client, RemoteLLMClient)
+    assert state.llm_client.model_label == "(claude-code)opus"

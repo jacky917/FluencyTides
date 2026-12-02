@@ -41,9 +41,10 @@ from app.core.exceptions import LLMServiceError
 from app.infrastructure.database.models import CapabilityRouteSetting
 from app.infrastructure.llm import routing
 from app.infrastructure.llm.capabilities import CAPABILITIES, CAPABILITY_ORDER, ProviderOption, list_providers
-from app.infrastructure.llm.claude_code_client import ClaudeCodeLLMClient
 from app.infrastructure.llm.endpoints import ModelOption
 from app.services import capability_route_service
+from tests.fake_llm_service import endpoint as fake_endpoint
+from tests.fake_llm_service import error_response
 
 ADMIN_ID = 42
 KEY = "test.menu"
@@ -424,11 +425,11 @@ def test_malformed_buttons_are_stale_and_do_nothing(llm_route_db, llm_whitelist,
 
 
 def test_rejected_save_shows_reason(llm_route_db, llm_whitelist):
-    """試建客戶端失敗：顯示原因，不寫入。"""
+    """LLM 服務的試建檢查沒通過：顯示原因，不寫入。"""
     _, markup, _ = _to_model_screen("haiku")
     save = _button_starting(markup, "✅ 儲存")
-    with mock.patch.object(ClaudeCodeLLMClient, "_resolve_cli_path", side_effect=LLMServiceError("找不到 claude")):
-        text, _, _ = _click(save)
+    llm_whitelist.queue("/v1/check", error_response(502, "LLM_CONFIG", "找不到 claude 執行檔。", "config", False))
+    text, _, _ = _click(save)
 
     assert "無法儲存" in text and "找不到 claude" in text
     assert _stored_rows(llm_route_db) == []
@@ -449,11 +450,15 @@ def test_saved_but_screen_update_failed_says_saved(llm_route_db, llm_whitelist):
 
 
 def test_stale_button_after_whitelist_change(llm_route_db, llm_whitelist):
-    """白名單改了（例如重新部署）：舊按鈕提示過期，不做任何事。"""
+    """白名單改了（LLM 服務的端點清單變了）：舊按鈕提示過期，不做任何事。"""
     markup = _menu_with(f"{KEY}：")
     old_button = _button_starting(markup, f"{KEY}：")
-    with mock.patch.object(settings, "LLM_CLAUDE_CODE_MODELS", ("opus@low",)):
-        text, _, query = _click(old_button)
+    llm_whitelist.endpoints = [
+        item if item["id"] != "claude-code" else fake_endpoint("claude-code", "claude-code", ("opus@low",))
+        for item in llm_whitelist.endpoints
+    ]
+    llm_whitelist.publish()
+    text, _, query = _click(old_button)
 
     assert text is None
     query.answer.assert_awaited_once_with(STALE, show_alert=True)
@@ -620,27 +625,38 @@ def test_detail_shows_skipped_layer(llm_route_db, llm_whitelist):
     assert "已略過" in text and "retired-model" in text
 
 
-def test_missing_package_does_not_lock_the_menu(llm_route_db, llm_whitelist):
-    """生效端點需要的套件沒裝：/setconfig 照常開啟，該列標 ⚠️、詳情說明原因，其他按鈕照常可用
+def test_endpoint_not_ready_does_not_lock_the_menu(llm_route_db, llm_whitelist):
+    """生效的端點在 LLM 服務那邊還不能用：/setconfig 照常開啟，該列標 ⚠️、詳情說明原因，其他按鈕照常可用
     （管理員才能把設定改到能用的端點）。"""
-    from app.infrastructure.llm import factory
-
     _insert(llm_route_db, route_key=KEY, provider="claude-code", model="opus", effort="low")
-    real = factory.resolve_client_class
+    llm_whitelist.endpoints = [
+        item if item["id"] != "claude-code" else {**item, "ready": False, "problem": "找不到 claude 執行檔"}
+        for item in llm_whitelist.endpoints
+    ]
+    llm_whitelist.publish()
 
-    def resolve(provider=None):
-        if provider == "claude-code":
-            raise ModuleNotFoundError("No module named 'jsonschema'", name="jsonschema")
-        return real(provider)
+    markup = _menu_with(f"⚠️ {KEY}：")
+    _, markup, _ = _click(_button_starting(markup, f"⚠️ {KEY}："))
+    text, markup, query = _click(_button_starting(markup, "文字 LLM"))
 
-    with mock.patch.object(factory, "resolve_client_class", side_effect=resolve):
-        markup = _menu_with(f"⚠️ {KEY}：")
-        _, markup, _ = _click(_button_starting(markup, f"⚠️ {KEY}："))
-        text, markup, query = _click(_button_starting(markup, "文字 LLM"))
-
-    assert "套件未安裝（jsonschema）" in text
+    assert "找不到 claude 執行檔" in text
     query.answer.assert_awaited_once_with()
     assert any(label.startswith("↩️ 恢復預設") for label in _buttons(markup))
+
+
+def test_unreachable_llm_service_while_saving_is_an_alert(llm_route_db, llm_whitelist):
+    """儲存時連不上 LLM 服務：新的值沒辦法檢查，提示「沒有寫入」，不寫入。"""
+    import httpx
+
+    _, markup, _ = _to_model_screen("haiku")
+    save = _button_starting(markup, "✅ 儲存")
+    llm_whitelist.queue("/v1/endpoints", *[httpx.ConnectError("refused")] * 3)
+    llm_whitelist.queue("/v1/check", *[httpx.ConnectError("refused")] * 3)
+    _, _, query = _click(save)
+
+    alert = query.answer.await_args.args[0]
+    assert "沒有寫入" in alert and "LLM 服務" in alert
+    assert _stored_rows(llm_route_db) == []
 
 
 def _restore_default_screen(patch) -> str:
@@ -664,16 +680,11 @@ def test_restore_default_warns_when_reading_back_fails(llm_route_db, llm_whiteli
 
 
 def test_restore_default_shows_problem_of_the_next_layer(llm_route_db, llm_whitelist):
-    """恢復預設後退回的那一層無法使用（.env 端點設定有誤被跳過）：結果畫面列出原因，不讓管理員
+    """恢復預設後退回的那一層無法使用（.env 的端點因設定有誤被 LLM 服務跳過）：結果畫面列出原因，不讓管理員
     以為已恢復成可用的預設。"""
-    from app.core.config import LLMEndpointSettings
-
-    endpoints = {
-        **settings.LLM_ENDPOINTS,
-        "relay": LLMEndpointSettings(base_url="https://relay.example/v1", api_key=None, models=("x",)),
-    }
-    with mock.patch.object(settings, "LLM_ENDPOINTS", endpoints), \
-         mock.patch.object(settings, "LLM_PROVIDER", "relay"):
+    llm_whitelist.skipped = [{"id": "relay", "reason": "API_KEY 未設定"}]
+    llm_whitelist.publish()
+    with mock.patch.object(settings, "LLM_PROVIDER", "relay"):
         text = _restore_default_screen(nullcontext())
 
     assert "已恢復預設" in text

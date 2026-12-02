@@ -17,7 +17,7 @@ FluencyTides 是一套**個人語言學習自動化系統**，把「LLM 內容�
 | **建立 Anki 卡片** | 每種卡片的欄位與建法由後端的 creator 宣告：填表的卡片直接經 AnkiConnect 寫入本地 Anki；三語對話卡、外語糾錯走預覽流程，先由 LLM 在背景生成草稿，預覽、勾選後再建立。本機批次腳本 `import_cards_with_llm.py` 目前無法執行（`docs/wip/backlog.md` H1） | 網頁「Cards」頁的建卡畫面（`POST /api/v1/handlers/{handler_name}/notes`；預覽流程先 `POST /api/v1/handlers/{handler_name}/drafts` 生成草稿；網址裡的名稱是 creator 名，目前與 handler 同名）、Telegram `/newcard` |
 | **知識圖譜** | LLM 生卡時同步輸出 `Graph_Relations` 關聯，寫入 MySQL 語料庫的 `rel_links`；前端以 react-force-graph-2d 力導向圖呈現，支援連線建立/刪除關聯與卡片詳情編輯 | `GET /api/v1/relations/graph`、前端 `KnowledgeGraph.tsx` |
 | **Telegram 語音影子跟讀評測** | 卡片內嵌 Deep Link（`rec_` 前綴），使用者錄音後依能力路由建立的評分器評分（模型直接聽音檔、Whisper 轉文字後逐字比對、或 Whisper＋文字 LLM；三語卡與對話卡可設不同策略），結果寫回 Anki 卡片的 Recordings 欄位 | `bot/handlers/voice.py`（依筆記類型找 handler，讀它的 `RECORDING_EVAL`）→ `audio_evaluator/factory.py` |
-| **依用途選工具（能力路由）** | 每個用途（自他動詞子卡、讀音判斷、錄音評分…）可各自指定文字 LLM（端點、模型、思考深度）、錄音評分策略、聽音檔的模型與語音轉文字，存在資料庫、重啟後仍在；選項只能來自 `.env` 的白名單（多家中轉站、Google 原生、claude-code / antigravity CLI、`AUDIO_MODELS`、`STT_MODELS`），沒設定時依序看：用途自己的設定 → 它的全域（文字用途看 `*`、錄音評分看 `*voice`）→ `.env`；全域可打開「全局生效」，讓那一邊的用途都改用全域。設定方式見 `backend/.env.example` 第 1、10、12、13 區 | Telegram `/setconfig`（管理員）、網頁「Tool Settings」、`/api/v1/capability-routes` |
+| **依用途選工具（能力路由）** | 每個用途（自他動詞子卡、讀音判斷、錄音評分…）可各自指定文字 LLM（端點、模型、思考深度）、錄音評分策略、聽音檔的模型與語音轉文字，存在資料庫、重啟後仍在；文字 LLM 與聽音檔的模型，選項來自 LLM 服務（`llm-service/`）的白名單（多家中轉站、Google 原生、claude-code / antigravity CLI），語音轉文字的選項來自後端 `.env` 的 `STT_MODELS`，沒設定時依序看：用途自己的設定 → 它的全域（文字用途看 `*`、錄音評分看 `*voice`）→ `.env`；全域可打開「全局生效」，讓那一邊的用途都改用全域。設定方式見 `backend/.env.example` 第 1、10、12、13 區與 `llm-service/llm_service/.env.example` | Telegram `/setconfig`（管理員）、網頁「Tool Settings」、`/api/v1/capability-routes` |
 
 輔助能力：MinIO 媒體存儲（`/api/v1/storage`，尚未接入生卡流程）、VOICEPEAK 語音合成與 FFmpeg 音檔拼接（已實作但尚未接線）。
 
@@ -32,7 +32,7 @@ FluencyTides 是一套**個人語言學習自動化系統**，把「LLM 內容�
 | Web 框架 | fastapi、uvicorn[standard]、python-multipart | API 中樞、ASGI 伺服器、檔案上傳 |
 | 驗證/設定 | pydantic v2、pydantic-settings、python-dotenv | Pydantic v2 合約、`.env` 集中設定 |
 | 資料庫 | sqlalchemy[asyncio]（含 greenlet）、sqlmodel、aiomysql、aiosqlite | SQLAlchemy 2.0 async ORM、MySQL 驅動（aiosqlite 只給測試模擬語料庫） |
-| AI 整合 | httpx、openai、google-genai、jinja2 | AnkiConnect 客戶端、LLM 生卡、Gemini 原生語音評測、Prompt 模板 |
+| AI 整合 | httpx、openai、jinja2 | AnkiConnect 客戶端、呼叫 LLM 服務、自架 Whisper（OpenAI 相容 API）、Prompt 模板。模型商的 SDK（google-genai 等）在 `llm-service/` |
 | 外部服務 | minio、aiogram（3.4+） | 媒體存儲、Telegram Bot（純 aiogram 3） |
 
 資料庫只有 **MySQL 語料庫**（`mysql+aiomysql`）：卡片關聯、劇情流程圖、能力路由設定與建卡語料都在這裡。早期的 SQLite（`docs/adr/003-sqlmodel-orm-foundation.md`）已在 2026-11-22 停用。
@@ -53,7 +53,7 @@ FluencyTides 是一套**個人語言學習自動化系統**，把「LLM 內容�
 - **卡片後端**：AnkiConnect v6 JSON-RPC（httpx 連線池，支援 Cloudflare Access header）。
 - **對象存儲**：MinIO。
 - **CI/CD**：GitHub Actions（ruff + pytest + 前端建置）→ GHCR（amd64 + arm64 多架構）→ Cloudflare Access → Portainer Git stack webhook 自動重新部署；部署失敗會讓 CI 變紅。正式站的部署與日常操作（改 `.env`、手動重新部署、回滾、換網域）見 [`docs/wip/portainer_gitops_deploy_FEAT_2026-10-20.md`](docs/wip/portainer_gitops_deploy_FEAT_2026-10-20.md)。不經 CI、從開發機經 SSH 直接部署（可部署未合併的分支、有回滾點）見 [`docs/archive/ssh_manual_deploy_FEAT_2026-10-20.md`](docs/archive/ssh_manual_deploy_FEAT_2026-10-20.md)。
-- **容器**：後端 `python:3.13-slim`（非 root apiuser）；前端 `node:20-alpine` 建置 + `nginx:alpine`（SPA try_files + `/api/` 反代後端）。
+- **容器**：後端 `python:3.13-slim`（非 root apiuser）；LLM 服務 `python:3.13-slim` 加 Claude Code CLI（不對主機開埠，只在 Docker 網路內以 `http://llm-service:8100` 使用）；前端 `node:20-alpine` 建置 + `nginx:alpine`（SPA try_files + `/api/` 反代後端）。
 
 ---
 
@@ -63,11 +63,14 @@ FluencyTides 是一套**個人語言學習自動化系統**，把「LLM 內容�
 
 ```
 React SPA ─┐                      ┌─ AnkiConnect (本地 Anki)
-           ├─ nginx ─┐            ├─ Gemini / OpenAI 相容 LLM
+           ├─ nginx ─┐            ├─ LLM 服務（llm-service/）─ Gemini / OpenAI 相容 LLM、Claude Code / Antigravity CLI
 Telegram ──┤         ├─ FastAPI ──┤─ MinIO
 CLI 腳本 ──┘  (寄生 Bot 於同進程)  ├─ MySQL 語料庫（rel_links、劇情、cfg_capability_routes）
+                                  ├─ 自架 Whisper（語音轉文字）
                                   └─ Telegram Bot API
 ```
+
+所有對模型的呼叫（文字生成、聽音檔評分）都經由 **LLM 服務**：它是 repo 裡另一個獨立的 FastAPI 服務（自己一個容器，不 import `backend/`），握有模型商的金鑰、SDK 與命令列工具，後端與其他應用只經 HTTP 呼叫它。契約見 [`llm-service/llm_service/docs/design/api_reference.md`](llm-service/llm_service/docs/design/api_reference.md)。
 
 單一 FastAPI 進程承載 Web API 與 Telegram Bot（「寄生」架構）：`backend/app/main.py` 的 lifespan 依 `TG_WEBHOOK_DOMAIN` 是否設定，選擇 Webhook 模式或 Long Polling 模式。詳細分層、請求生命週期與外部整合見 [`docs/02_Backend_Architecture.md`](docs/02_Backend_Architecture.md)。
 
@@ -86,6 +89,8 @@ FluencyTides/
 │   ├── 04_Telegram_Integration_Guide.md
 │   ├── adr/                        # ADR 001-004
 │   └── new/                        # 全項目審查產出（權威現狀參考）
+├── llm-service/                    # LLM 服務：模型商的客戶端、金鑰與命令列工具（獨立的 FastAPI 服務）
+│   └── llm_service/                # 服務本體：app/、tests/、docs/design/（契約）、Dockerfile、.env.example
 ├── backend/                        # Python FastAPI 後端
 │   ├── Dockerfile / docker-compose.yml / requirements.txt
 │   ├── .env.example                # 環境變數範例
@@ -121,7 +126,20 @@ FluencyTides/
 
 ## 本地啟動
 
-前置需求：Python 3.13（容器版本；本機 3.14 亦可）、Node.js 20、可存取的 AnkiConnect（本地 Anki + AnkiConnect 外掛）、以及 LLM API 金鑰。MinIO 為選用。
+前置需求：Python 3.13（容器版本；本機 3.14 亦可）、Node.js 20、可存取的 AnkiConnect（本地 Anki + AnkiConnect 外掛）、以及 LLM API 金鑰（填在 LLM 服務的 `.env`）。MinIO 為選用。
+
+### LLM 服務
+
+要用到模型的功能（建卡、錄音評分）都需要它；先啟動它，再啟動後端。
+
+```bash
+cd llm-service/llm_service
+pip install -r requirements.lock
+cp .env.example .env      # 填入模型商的金鑰、白名單，以及給後端用的 LLMSVC_API_KEYS__FLUENCYTIDES__KEY
+uvicorn app.main:app --port 8100
+```
+
+細節見 [`llm-service/README.md`](llm-service/README.md)。
 
 ### 後端
 
@@ -130,7 +148,7 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.lock   # 精確版本，與容器相同；requirements.txt 只宣告範圍
 
-cp .env.example .env      # 依實際環境填入 LLM_API_KEY、ANKI_CONNECT_URL、TG_BOT_TOKEN 等
+cp .env.example .env      # 依實際環境填入 LLM_SERVICE_URL、LLM_SERVICE_API_KEY、ANKI_CONNECT_URL、TG_BOT_TOKEN 等
 # 資料庫只有 MySQL 語料庫：填 MYSQL_HOST、MYSQL_USER、MYSQL_PASSWORD、MYSQL_DATABASE
 
 uvicorn app.main:app --reload --port 8000

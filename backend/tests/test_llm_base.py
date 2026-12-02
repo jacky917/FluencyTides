@@ -1,24 +1,19 @@
-"""``BaseLLMClient`` 抽象基底的單元測試（計畫 D2）。
+"""``BaseLLMClient`` 抽象基底的單元測試。
 
-Unit tests for the ``BaseLLMClient`` abstract base.
-
-涵蓋：抽象方法強制、``SUPPORTS_EFFORT`` 檢查、model 覆寫優先序、
-``model_label`` 與過渡 alias。（網路層的重試在共用呼叫層，見 ``test_outbound_calls.py``。）
+Unit tests for the ``BaseLLMClient`` abstract base: the abstract method is enforced, the public properties and
+the label follow the fields a subclass sets, the effort argument's sentinel cannot collide with a string, and
+every call of a subclass's ``generate_structured_data`` is recorded for the dashboard.
 """
 
+from __future__ import annotations
+
 import asyncio
-import sys
-import unittest
-from pathlib import Path
-from unittest import mock
 
-_BACKEND_DIR = Path(__file__).resolve().parents[1]
-if str(_BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(_BACKEND_DIR))
+import pytest
 
-from app.core.config import settings
-from app.core.exceptions import LLMServiceError
-from app.infrastructure.llm.base import BaseLLMClient
+from app.core.exceptions import FailureKind, LLMServiceError
+from app.infrastructure.call_record import text_llm_calls
+from app.infrastructure.llm.base import OMIT_EFFORT, BaseLLMClient, EffortMode
 from app.schemas.llm.base import LLMGenerateResult
 
 
@@ -27,175 +22,70 @@ class _Concrete(BaseLLMClient):
 
     PROVIDER_NAME = "fake"
 
+    def __init__(self, provider: str = "google", model: str = "gemini-3.5-flash", effort: str | None = None) -> None:
+        self._provider = provider
+        self._model_name = model
+        self._effort = effort
+        self.fail = False
+
     async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
-        return LLMGenerateResult(
-            raw_content="{}", parsed_data={}, model_name=self.model_label, attempt_count=1
-        )
+        if self.fail:
+            raise LLMServiceError.of(FailureKind.UPSTREAM, "上游壞了")
+        return LLMGenerateResult(raw_content="{}", parsed_data={}, model_name=self.model_label, attempt_count=1)
 
 
-class _EffortAware(_Concrete):
-    SUPPORTS_EFFORT = True
+class _Stripping(_Concrete):
     MODEL_LABEL_STRIP_PREFIX = "claude-"
 
-    def __init__(self, *, model=None, effort=None):
-        super().__init__(model=model, effort=effort)
-        self._effort = effort
+
+def test_subclass_without_generate_cannot_be_instantiated():
+    """漏實作抽象方法 → 實例化即 TypeError，不是呼叫時才炸。"""
+
+    class Incomplete(BaseLLMClient):
+        pass
+
+    with pytest.raises(TypeError):
+        Incomplete()  # type: ignore[abstract]
 
 
-class BaseSettingsCase(unittest.TestCase):
-    def setUp(self) -> None:
-        self._overrides = mock.patch.multiple(
-            settings, LLM_PROVIDER="google", LLM_MODEL_NAME="gemini-3.5-flash"
-        )
-        self._overrides.start()
-        self.addCleanup(self._overrides.stop)
+def test_public_properties_expose_the_subclass_fields():
+    client = _Concrete("yinli", "m1", "low")
+
+    assert (client.provider, client.model_name, client.effort) == ("yinli", "m1", "low")
 
 
-class AbstractContractTests(BaseSettingsCase):
-    def test_subclass_without_generate_cannot_be_instantiated(self) -> None:
-        """漏實作抽象方法 → 實例化即 TypeError，不是呼叫時才炸。"""
-
-        class Incomplete(BaseLLMClient):
-            pass
-
-        with self.assertRaises(TypeError):
-            Incomplete()
-
-    def test_concrete_subclass_instantiates(self) -> None:
-        client = _Concrete()
-        self.assertEqual(client.model_name, "gemini-3.5-flash")
-        self.assertEqual(client.provider, "google")
-
-
-class EffortSupportTests(BaseSettingsCase):
-    def test_effort_rejected_when_unsupported(self) -> None:
-        """SUPPORTS_EFFORT=False 給 effort → 拋錯。句型與層級化前的工廠版本相同，
-        支援清單取自註冊表中 supports_effort=True 的 provider（依註冊順序）。"""
-        with self.assertRaises(LLMServiceError) as ctx:
-            _Concrete(effort="high")
-
-        self.assertEqual(
-            str(ctx.exception),
-            "effort 覆寫僅 claude-code, antigravity provider 支援（目前 LLM_PROVIDER='google'）。",
-        )
-
-    def test_unsupported_effort_message_does_not_import_providers(self) -> None:
-        """組錯誤訊息只查靜態註冊表，不得順手把 provider 模組（含 jsonschema）拉進來。"""
-        import sys
-
-        with mock.patch.dict(sys.modules):
-            for name in list(sys.modules):
-                if name.startswith("app.infrastructure.llm.claude_code_client") or name == "jsonschema":
-                    del sys.modules[name]
-            with mock.patch("importlib.import_module", side_effect=AssertionError("不得 import")):
-                with self.assertRaises(LLMServiceError):
-                    _Concrete(effort="high")
-
-    def test_effort_accepted_when_supported(self) -> None:
-        client = _EffortAware(effort="high")
-        self.assertEqual(client.effort, "high")
-
-    def test_no_effort_is_always_fine(self) -> None:
-        self.assertIsNone(_Concrete().effort)
+@pytest.mark.parametrize(
+    ("client", "label"),
+    [
+        (_Concrete("google", "gemini-3.5-flash"), "gemini-3.5-flash"),
+        (_Concrete("openai", "gpt-x"), "gpt-x"),
+        (_Concrete("yinli", "m1"), "(yinli)m1"),
+        (_Stripping("claude-code", "claude-opus-5", "high"), "(claude-code)opus-5@high"),
+        (_Concrete("claude-code", "claude-opus-5", "high"), "(claude-code)claude-opus-5@high"),
+    ],
+)
+def test_model_label_follows_the_plain_rule(client, label):
+    """基底的標籤是單純的規則：google / openai 不加前綴，其餘加 (端點)；去前綴由子類別的類別變數決定。"""
+    assert client.model_label == label
 
 
-class ModelResolutionTests(BaseSettingsCase):
-    def test_override_beats_settings(self) -> None:
-        self.assertEqual(_Concrete(model="other").model_name, "other")
-
-    def test_override_is_stripped(self) -> None:
-        self.assertEqual(_Concrete(model="  padded  ").model_name, "padded")
-
-    def test_empty_model_raises(self) -> None:
-        with mock.patch.object(settings, "LLM_MODEL_NAME", ""):
-            with self.assertRaises(LLMServiceError) as ctx:
-                _Concrete()
-        self.assertIn("LLM_MODEL_NAME", str(ctx.exception))
+def test_omit_effort_is_not_equal_to_any_string():
+    """OMIT_EFFORT 是 Enum 成員：使用者從 API 傳進來的任何字串（包括空字串、"omit"）都不會等於它。"""
+    assert OMIT_EFFORT is EffortMode.OMIT
+    assert OMIT_EFFORT != "" and OMIT_EFFORT != "omit" and OMIT_EFFORT is not None
 
 
-class LabelTests(BaseSettingsCase):
-    def test_label_bare_for_google(self) -> None:
-        self.assertEqual(_Concrete().model_label, "gemini-3.5-flash")
+def test_every_call_is_recorded_for_the_dashboard():
+    """子類別的每次生成都會記下來（成功與失敗各記各的），回傳值與例外不變。"""
+    client = _Concrete()
+    before_success, before_failure = text_llm_calls.last_success, text_llm_calls.last_failure
 
-    def test_label_prefixed_with_effort_and_strip(self) -> None:
-        with mock.patch.multiple(settings, LLM_PROVIDER="claude-code", LLM_MODEL_NAME="claude-opus-5"):
-            client = _EffortAware(effort="medium")
-        self.assertEqual(client.model_label, "(claude-code)opus-5@medium")
+    result = asyncio.run(client.generate_structured_data("s", "u", {}))
+    after_success = text_llm_calls.last_success
+    client.fail = True
+    with pytest.raises(LLMServiceError):
+        asyncio.run(client.generate_structured_data("s", "u", {}))
 
-    def test_formatted_model_name_is_alias(self) -> None:
-        client = _Concrete()
-        self.assertEqual(client._formatted_model_name, client.model_label)
-
-
-class RegistryConsistencyTests(unittest.TestCase):
-    """工廠註冊表的靜態旗標必須與每個類別的宣告一致（載入時核對）。"""
-
-    def test_every_registered_provider_matches_its_class(self) -> None:
-        from app.infrastructure.llm import factory
-        from app.infrastructure.llm.cli_base import HeadlessCliLLMClient
-
-        for key, entry in factory._REGISTRY.items():
-            with self.subTest(provider=key):
-                cls = factory.resolve_client_class(key)  # 不一致會在這裡 RuntimeError
-                self.assertEqual(cls.PROVIDER_NAME, key)
-                self.assertEqual(issubclass(cls, HeadlessCliLLMClient), entry.is_cli)
-                self.assertEqual(cls.SUPPORTS_EFFORT, entry.supports_effort)
-                self.assertEqual(factory.is_cli_provider(key), entry.is_cli)
-
-    def test_mismatch_is_rejected_on_load(self) -> None:
-        from app.infrastructure.llm import factory
-
-        class Impostor(BaseLLMClient):
-            PROVIDER_NAME = "someone-else"
-
-            async def generate_structured_data(self, *a, **k):  # pragma: no cover
-                raise NotImplementedError
-
-        entry = factory._ProviderEntry("x", "Impostor", is_cli=True, supports_effort=True)
-        with self.assertRaises(RuntimeError) as ctx:
-            factory._verify_entry("claude-code", entry, Impostor)
-        self.assertIn("PROVIDER_NAME", str(ctx.exception))
-
-    def test_unregistered_provider_is_not_cli(self) -> None:
-        from app.infrastructure.llm.factory import is_cli_provider
-
-        for value in ("google", "openai", "yinli", "", None, "  Claude-Code "):
-            with self.subTest(value=value):
-                self.assertEqual(is_cli_provider(value), value is not None and value.strip().lower() == "claude-code")
-
-
-class CliTimeoutTests(unittest.TestCase):
-    """CLI 逾時每次呼叫才讀設定：/setconfig 只改 settings、不重建 singleton。"""
-
-    def test_timeout_change_after_construction_applies_to_next_call(self) -> None:
-        import subprocess
-        import tempfile
-
-        from app.infrastructure.llm.claude_code_client import ClaudeCodeLLMClient
-
-        with tempfile.TemporaryDirectory() as tmp:
-            fake_cli = Path(tmp) / "claude.exe"
-            fake_cli.write_text("", encoding="utf-8")
-            with mock.patch.multiple(
-                settings,
-                LLM_PROVIDER="claude-code",
-                LLM_MODEL_NAME="opus",
-                LLM_CLAUDE_CODE_EFFORT="high",
-                LLM_CLAUDE_CODE_CLI_PATH=str(fake_cli),
-                LLM_CLAUDE_CODE_WORKDIR=str(Path(tmp) / "workdir"),
-                LLM_CLAUDE_CODE_AUDIT_DIR="",
-                LLM_CLAUDE_CODE_TIMEOUT_SECONDS=30.0,
-                LLM_CLAUDE_CODE_OAUTH_TOKEN="",
-            ):
-                client = ClaudeCodeLLMClient()
-                settings.LLM_CLAUDE_CODE_TIMEOUT_SECONDS = 600.0  # 模擬 /setconfig
-
-                completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=b"{}", stderr=b"")
-                with mock.patch.object(subprocess, "run", return_value=completed) as fake_run:
-                    asyncio.run(client._invoke_cli("sys", "user", "{}"))
-
-        self.assertEqual(fake_run.call_args.kwargs["timeout"], 600.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    assert result.model_name == "gemini-3.5-flash"
+    assert after_success is not None and after_success != before_success
+    assert text_llm_calls.last_failure is not None and text_llm_calls.last_failure != before_failure

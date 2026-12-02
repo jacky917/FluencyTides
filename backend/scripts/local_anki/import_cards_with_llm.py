@@ -17,10 +17,11 @@ CardService.generate_card, and imports the results into Anki.
     cd backend
     python -m scripts.import_cards_with_llm --file scripts/samples/llm_import_sample.json
 
-模型：在本機以本機 ``.env`` 的 ``LLM_PROVIDER`` / ``LLM_MODEL_NAME`` 建立客戶端，後端 TG ``/setconfig``
-（DB）的用途設定對這支腳本無效（模型路由計畫 llm_model_routing_FEAT_2026-10-15.md D9）。
-Model: built locally from this machine's ``.env``; the backend's ``/setconfig``
-route settings do not apply to this script.
+模型：經由 LLM 服務生成（本機 ``.env`` 的 ``LLM_SERVICE_URL`` / ``LLM_SERVICE_API_KEY``），用的是本機 ``.env`` 的
+``LLM_PROVIDER``（端點 ID）與 ``LLM_MODEL_NAME``；後端 TG ``/setconfig``（DB）的用途設定對這支腳本無效
+（模型路由計畫 llm_model_routing_FEAT_2026-10-15.md D9）。
+Model: generated through the LLM service, with the endpoint and model of this machine's ``.env``; the backend's
+``/setconfig`` route settings do not apply to this script.
 """
 
 import argparse
@@ -36,7 +37,7 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.core.exceptions import FluencyTidesError, LLMServiceError
 from app.infrastructure.anki.client import AnkiClient
-from app.infrastructure.llm.factory import create_llm_client
+from scripts.common.llm_client import create_script_llm_client
 from app.schemas.card import CardGenerateRequest
 from app.services.anki_model_manager import AnkiModelManager
 from app.services.card_service import CardService
@@ -114,9 +115,9 @@ async def main() -> None:
     anki_client = AnkiClient()
     
     try:
-        llm_client = create_llm_client()
+        llm_client = await create_script_llm_client()
     except LLMServiceError as e:
-        logger.error(f"LLM 客戶端初始化失敗，請檢查 .env 的 LLM_* 設定: {e}")
+        logger.error(f"LLM 客戶端初始化失敗，請檢查 .env 的 LLM_PROVIDER / LLM_MODEL_NAME: {e}")
         await anki_client.close()
         return
 

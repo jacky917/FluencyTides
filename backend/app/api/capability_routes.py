@@ -8,7 +8,7 @@ routing plan).
 - ``GET    /api/v1/capability-routes``: the effective settings of every
   capability for every route key, plus the selectable options
 - ``PUT    /api/v1/capability-routes/{route_key}/{capability}``: store one
-  choice (whitelist plus trial client construction check)
+  choice (whitelist plus the LLM service's trial check)
 - ``DELETE /api/v1/capability-routes/{route_key}/{capability}``: restore
   the default (fall back to the global setting, or ``.env``)
 - ``PUT    /api/v1/capability-routes/{global_key}/switch``: turn a global's
@@ -222,14 +222,16 @@ async def put_capability_route(route_key: str, capability: str, body: RouteUpdat
 
     Raises:
         InvalidRouteError: if the capability is unsupported, the route key does not declare it, the
-            choice is not whitelisted, or the trial client construction fails (422)
-            若能力不支援、用途鍵沒有宣告這個能力、不在白名單或試建客戶端失敗（422）
+            choice is not whitelisted, or the trial check fails (422)
+            若能力不支援、用途鍵沒有宣告這個能力、不在白名單或試建檢查沒通過（422）
         RouteNotFoundError: if the route key is not declared; orphan keys can only be deleted, not
             set (404)
             若用途鍵未宣告；孤兒鍵只能刪除，不能設定（404）
-        RouteStoreUnavailableError: if the database fails during the write; the result is unknown,
-            GET again to check (503)
-            若寫入時資料庫異常；結果未知，請重新 GET 查看（503）
+        RouteStoreUnavailableError: if the database fails during the write (the result is unknown,
+            GET again to check), or the LLM service cannot be asked about an ``llm`` / ``audio_llm`` value
+            (nothing was written); the message says which (503)
+            若寫入時資料庫異常（結果未知，請重新 GET 查看），或沒辦法向 LLM 服務確認 ``llm`` / ``audio_llm``
+            的值（沒有寫入）；訊息會說是哪一種（503）
     """
     try:
         view = await capability_route_service.set_route(
