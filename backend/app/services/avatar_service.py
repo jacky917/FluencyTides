@@ -2,13 +2,17 @@
 
 口說卡的說話者頭像：內建清單，以及把頭像存進 Anki 媒體。
 
-Shared by the TG audio-upload flow and the web (card_face_deep_links plan B3). Avatars live in
-``app/assets/avatars``; TG's custom photos are saved there too, so they show up in the list for later reuse. A
+Shared by the TG audio-upload flow and the web (card_face_deep_links plan B3). Avatars live in a folder outside
+version control (:data:`AVATARS_DIR`; the ``AVATARS_DIR`` setting, ``<backend>/data/avatars`` by default): the repo
+is public and character art is copyrighted, so the images are placed on each machine by hand. TG's custom photos
+are saved there too, so they show up in the list for later reuse. A
 card only stores the avatar's file name, so the file must also be in Anki's media folder for the card to show it:
 :func:`store_avatar` copies it there when an audio entry is written. A web upload used as a custom avatar goes
 through the staging area and ``media_commit`` instead, like any other web upload.
 
-TG 的上傳語音流程與網頁共用（card_face_deep_links 計畫書 B3）。頭像放在 ``app/assets/avatars``；TG 的自訂照片
+TG 的上傳語音流程與網頁共用（card_face_deep_links 計畫書 B3）。頭像放在版控外的資料夾（``AVATARS_DIR``；
+由同名設定決定，預設 ``<backend>/data/avatars``）：repo 是公開的，角色圖有版權，圖檔由人放到各台機器上，
+正式機是掛載進容器的主機資料夾。TG 的自訂照片
 也存在這裡，之後會出現在清單上，可以重複使用。卡片只存頭像的檔名，檔案也要在 Anki 的媒體資料夾，卡面才顯示得
 出來：寫入一筆音檔時由 ``store_avatar`` 複製過去。網頁上傳的自訂頭像則和其他網頁上傳一樣，走暫存區與
 ``media_commit``。
@@ -23,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.core.config import settings
 from app.schemas.anki import AnkiStoreMediaParams
 from app.services.media_names import MEDIA_FILE_NAME_PATTERN
 
@@ -31,9 +36,37 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The avatar directory (independent of the working directory).
-#: 頭像目錄（不受工作目錄影響）。
-AVATARS_DIR = Path(__file__).resolve().parent.parent / "assets" / "avatars"
+#: The backend root (the folder holding ``app/``): ``/app`` in the container.
+#: 後端的根目錄（放 ``app/`` 的那一層）：容器裡是 ``/app``。
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_avatars_dir(configured: str) -> Path:
+    """Return the avatar directory for a value of the ``AVATARS_DIR`` setting.
+
+    回傳 ``AVATARS_DIR`` 設定值對應的頭像目錄。
+
+    A blank value means ``<backend>/data/avatars`` (``/app/data/avatars`` in the container, where the host folder
+    is mounted). A relative path is taken from the backend root, never from the working directory.
+
+    空白代表 ``<backend>/data/avatars``（容器裡是 ``/app/data/avatars``，主機資料夾就掛在這裡）。相對路徑從後端
+    的根目錄算起，不受工作目錄影響。
+
+    Args:
+        configured: the setting value
+            設定值
+
+    Returns:
+        the directory; it need not exist
+        目錄；不一定存在
+    """
+    value = configured.strip()
+    return _BACKEND_ROOT / value if value else _BACKEND_ROOT / "data" / "avatars"
+
+
+#: The avatar directory: outside version control, read once at import.
+#: 頭像目錄：在版控之外，載入模組時讀一次設定。
+AVATARS_DIR = resolve_avatars_dir(settings.AVATARS_DIR)
 
 #: The image extensions that count as avatars.
 #: 算作頭像的圖片副檔名。
@@ -59,7 +92,7 @@ def system_avatars() -> list[str]:
         檔名
     """
     if not AVATARS_DIR.exists():
-        logger.warning("頭像目錄不存在：%s", AVATARS_DIR)
+        logger.warning("頭像目錄不存在：%s（頭像不在版控裡，要自己放進去；位置由 AVATARS_DIR 設定）", AVATARS_DIR)
         return []
     names = []
     for file in AVATARS_DIR.iterdir():

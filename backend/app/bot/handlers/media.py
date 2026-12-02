@@ -36,12 +36,12 @@ async def process_photo_handler(
     處理使用者上傳的自訂頭像照片。
 
     Only processed when the state is ``wait_avatar_upload``; photos in any other state are ignored silently. It
-    downloads the highest-resolution photo, saves it to the local assets/avatars directory and to Anki Media, then
+    downloads the highest-resolution photo, saves it to the avatar directory (``AVATARS_DIR``) and to Anki Media, then
     advances to the speaker-name input state (``wait_speaker_name``). On a download or save failure the state is not
     advanced, so the user can simply send the photo again.
 
     僅在狀態為 ``wait_avatar_upload`` 時處理，其他狀態下的照片直接忽略：下載最高解析度照片、
-    存到本地 assets/avatars 與 Anki Media，並推進到輸入說話者名稱狀態（``wait_speaker_name``）。
+    存到頭像目錄（``AVATARS_DIR``）與 Anki Media，並推進到輸入說話者名稱狀態（``wait_speaker_name``）。
     下載或儲存失敗時狀態不推進，使用者可以直接再傳一次。
 
     Args:
