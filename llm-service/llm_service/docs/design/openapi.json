@@ -1,0 +1,1265 @@
+{
+  "components": {
+    "schemas": {
+      "DefaultSlot": {
+        "description": "The default model of one slot, as the calling application gets it.\n\n某一格的預設模型，也就是呼叫的應用實際會用到的那一個。",
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "實際會用的 effort；不傳給模型時為 null",
+            "title": "Effort"
+          },
+          "endpoint": {
+            "description": "端點 ID",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "model": {
+            "description": "模型名",
+            "title": "Model",
+            "type": "string"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "這個預設的模型標籤；預設現在用不了時為 null",
+            "title": "Model Label"
+          },
+          "omit_effort": {
+            "default": false,
+            "description": "這個預設是否明確不傳 effort",
+            "title": "Omit Effort",
+            "type": "boolean"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "這個預設現在用不了的原因（例如模型已經不在白名單）；正常為 null。有值時，靠預設的請求會失敗",
+            "title": "Problem"
+          },
+          "source": {
+            "description": "這一格的值是哪一層給的：app（這把 key 自己設的）、service（整個服務共用的）、env（服務 .env 的初始值）",
+            "enum": [
+              "app",
+              "service",
+              "env"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "設定的時間（ISO 8601）；.env 的初始值為 null",
+            "title": "Updated At"
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "設定它的應用；.env 的初始值為 null",
+            "title": "Updated By"
+          }
+        },
+        "required": [
+          "endpoint",
+          "model",
+          "source"
+        ],
+        "title": "DefaultSlot",
+        "type": "object"
+      },
+      "DefaultsResponse": {
+        "description": "The answer of ``GET /v1/defaults`` and of every change to the defaults.\n\n``GET /v1/defaults`` 與每一次修改預設的回答。",
+        "properties": {
+          "audio": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefaultSlot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "帶音檔的生成的預設；每一層都沒設時為 null"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefaultSlot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "文字生成的預設；每一層都沒設時為 null"
+          },
+          "version": {
+            "description": "每次有人用 API 改預設就加一；呼叫端有快取時用它判斷要不要重抓",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "DefaultsResponse",
+        "type": "object"
+      },
+      "EndpointInfo": {
+        "description": "One endpoint this key may use.\n\n這把 key 可以用的一個端點。\n\nKeys and URLs are never included.\n\n不含金鑰與網址。",
+        "properties": {
+          "audio_models": {
+            "description": "能聽音檔的模型白名單；空的表示這個端點不能聽音檔",
+            "items": {
+              "$ref": "#/components/schemas/ModelInfo"
+            },
+            "title": "Audio Models",
+            "type": "array"
+          },
+          "audio_transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "openai 類送音檔的方式：input_audio 或 image_url；其他類型為 null",
+            "title": "Audio Transport"
+          },
+          "default_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "請求沒給 effort、而模型在白名單裡寫了 effort 時會用的值；不支援 effort 或沒有可用的預設時為 null",
+            "title": "Default Effort"
+          },
+          "id": {
+            "description": "端點 ID；請求裡的 endpoint 就填這個",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelRule",
+            "description": "這個端點的標籤規則，讓呼叫端在呼叫之前就能算出標籤"
+          },
+          "listed": {
+            "description": "呼叫端該不該把這個端點列為可選",
+            "title": "Listed",
+            "type": "boolean"
+          },
+          "max_duration_seconds": {
+            "description": "一次呼叫最久會跑多久（秒），不含排隊等待。呼叫端的讀取逾時請設成這個值再加一點餘裕",
+            "title": "Max Duration Seconds",
+            "type": "integer"
+          },
+          "models": {
+            "description": "文字生成的白名單",
+            "items": {
+              "$ref": "#/components/schemas/ModelInfo"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "靜態檢查沒通過的原因；通過時為 null",
+            "title": "Problem"
+          },
+          "ready": {
+            "description": "靜態檢查有沒有通過（金鑰、CLI 執行檔、token 格式）。不打任何 API",
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "supports_effort": {
+            "description": "這個端點的請求能不能帶 effort",
+            "title": "Supports Effort",
+            "type": "boolean"
+          },
+          "type": {
+            "description": "端點類型：openai、gemini-native、claude-code、antigravity",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "listed",
+          "models",
+          "audio_models",
+          "supports_effort",
+          "label",
+          "max_duration_seconds",
+          "ready"
+        ],
+        "title": "EndpointInfo",
+        "type": "object"
+      },
+      "EndpointStatus": {
+        "description": "The current state of one endpoint, for dashboards and diagnostics.\n\n一個端點目前的狀態，給儀表板與診斷用。",
+        "properties": {
+          "concurrency": {
+            "description": "這個端點同時可以跑幾個請求",
+            "title": "Concurrency",
+            "type": "integer"
+          },
+          "detail": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "額外的資訊，例如 CLI 的路徑與版本",
+            "title": "Detail",
+            "type": "object"
+          },
+          "id": {
+            "description": "端點 ID",
+            "title": "Id",
+            "type": "string"
+          },
+          "in_flight": {
+            "default": 0,
+            "description": "正在執行的請求數",
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "last_failure_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最近一次失敗的時間（ISO 8601）",
+            "title": "Last Failure At"
+          },
+          "last_failure_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最近一次失敗的錯誤代碼",
+            "title": "Last Failure Code"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最近一次成功的時間（ISO 8601）",
+            "title": "Last Success At"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "靜態檢查沒通過的原因",
+            "title": "Problem"
+          },
+          "queued": {
+            "default": 0,
+            "description": "排隊等待的請求數",
+            "title": "Queued",
+            "type": "integer"
+          },
+          "ready": {
+            "description": "靜態檢查有沒有通過",
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "type": {
+            "description": "端點類型",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "ready",
+          "concurrency"
+        ],
+        "title": "EndpointStatus",
+        "type": "object"
+      },
+      "EndpointsResponse": {
+        "description": "The answer of ``GET /v1/endpoints``.\n\n``GET /v1/endpoints`` 的回答。",
+        "properties": {
+          "config_version": {
+            "description": "這份清單內容的雜湊（sha256:…）。內容沒變就不會變，呼叫端用它判斷快取要不要換",
+            "title": "Config Version",
+            "type": "string"
+          },
+          "endpoints": {
+            "description": "這把 key 可以用的端點，依 ID 排序",
+            "items": {
+              "$ref": "#/components/schemas/EndpointInfo"
+            },
+            "title": "Endpoints",
+            "type": "array"
+          },
+          "skipped": {
+            "description": "設定有誤被跳過的端點（只列這把 key 可以用的），給診斷用",
+            "items": {
+              "$ref": "#/components/schemas/SkippedEndpoint"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "config_version",
+          "endpoints",
+          "skipped"
+        ],
+        "title": "EndpointsResponse",
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "description": "The body of every error response.\n\n所有錯誤回應的 body。\n\nThe same format as the FluencyTides backend's error response, so the backend can rebuild the very error class\nfrom ``error_code``, ``kind`` and ``message``.\n\n和 FluencyTides 後端的錯誤回應是同一個格式，後端因此能從 ``error_code``、``kind``、``message`` 還原出同樣的\n錯誤類別。",
+        "properties": {
+          "details": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "除錯用的額外細節；通常是 null",
+            "title": "Details"
+          },
+          "error_code": {
+            "description": "機器可讀的錯誤代碼。請求失敗時是 LLM_{類型}（例如 LLM_CONFIG、LLM_QUOTA）；內容問題是 LLM_REFUSAL 或 LLM_RETRY_EXHAUSTED；沒有分類時是 LLM_SERVICE_ERROR",
+            "title": "Error Code",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "失敗類型（八種之一）；內容問題（拒答、重試耗盡）與沒有分類的失敗為 null"
+          },
+          "message": {
+            "description": "人類可讀的錯誤訊息。呼叫端請原樣顯示或記錄，不要改寫",
+            "title": "Message",
+            "type": "string"
+          },
+          "retryable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "同樣的請求稍後再送有沒有機會成功；不知道時為 null。只有 false 是可以依賴的訊號",
+            "title": "Retryable"
+          }
+        },
+        "required": [
+          "error_code",
+          "message"
+        ],
+        "title": "ErrorResponse",
+        "type": "object"
+      },
+      "FailureKind": {
+        "description": "Why an outbound request failed; the same eight kinds for every service.\n\n對外請求失敗的原因；所有服務共用同樣的八種。\n\nAttributes:\n    UNREACHABLE: the request never arrived (refused, DNS failure, timeout while connecting)\n        請求沒有送到（連線被拒、DNS 失敗、連線階段逾時）\n    TIMEOUT: connected, but no answer in time\n        連上了，但等不到回應\n    OUTCOME_UNKNOWN: interrupted after sending an action that is not safe to send again\n        送出後中斷，而這個動作重送不安全\n    RATE_LIMITED: too many requests; waiting a little fixes it\n        太頻繁，等一下就好\n    QUOTA: the quota is used up\n        額度用完\n    CONFIG: a key, permission, model name, URL or executable is set wrong\n        金鑰、權限、模型名、網址或執行檔設定有誤\n    REJECTED: the service understood the request and refused this input\n        對方看懂了，但拒絕這個輸入\n    UPSTREAM: the service itself failed (5xx, an unreadable reply, a connection dropped midway)\n        對方出錯（5xx、看不懂的回應、連線中途斷掉）",
+        "enum": [
+          "unreachable",
+          "timeout",
+          "outcome_unknown",
+          "rate_limited",
+          "quota",
+          "config",
+          "rejected",
+          "upstream"
+        ],
+        "title": "FailureKind",
+        "type": "string"
+      },
+      "HealthResponse": {
+        "description": "The answer of ``GET /health``: the process is alive, and which build it is.\n\n``GET /health`` 的回答：行程活著，以及它是哪一版。",
+        "properties": {
+          "contract_version": {
+            "description": "契約的版本；有破壞性變更時才會變",
+            "title": "Contract Version",
+            "type": "string"
+          },
+          "git_sha": {
+            "description": "映像對應的 git commit；本機執行或沒有傳入時為 unknown",
+            "title": "Git Sha",
+            "type": "string"
+          },
+          "service": {
+            "description": "服務名，固定是 llm-service",
+            "title": "Service",
+            "type": "string"
+          },
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "description": "服務的版本",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "version",
+          "contract_version",
+          "git_sha"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "LabelRule": {
+        "description": "How a model label is built for an endpoint.\n\n一個端點的模型標籤怎麼組。\n\nThe label is ``prefix`` + the model name without ``strip_model_prefix`` + ``@effort`` when an effort is in\neffect.\n\n標籤是 ``prefix``＋去掉 ``strip_model_prefix`` 的模型名＋（有 effort 時）``@effort``。",
+        "properties": {
+          "prefix": {
+            "description": "加在模型名前面的字串，例如 (claude-code)；空字串表示不加",
+            "title": "Prefix",
+            "type": "string"
+          },
+          "strip_model_prefix": {
+            "description": "要從模型名開頭去掉的字串，例如 claude-；空字串表示不去",
+            "title": "Strip Model Prefix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prefix",
+          "strip_model_prefix"
+        ],
+        "title": "LabelRule",
+        "type": "object"
+      },
+      "ModelInfo": {
+        "description": "One model in an allowlist.\n\n白名單中的一個模型。",
+        "properties": {
+          "efforts": {
+            "description": "可以用的 effort；空的表示這個模型不使用 effort",
+            "items": {
+              "type": "string"
+            },
+            "title": "Efforts",
+            "type": "array"
+          },
+          "name": {
+            "description": "模型名",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ModelInfo",
+        "type": "object"
+      },
+      "SetAudioDefaultRequest": {
+        "additionalProperties": false,
+        "description": "The body of ``PUT /v1/defaults/audio``.\n\n``PUT /v1/defaults/audio`` 的 body。",
+        "properties": {
+          "endpoint": {
+            "description": "端點 ID",
+            "minLength": 1,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "model": {
+            "description": "模型名；必須在這個端點的音訊白名單內",
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "model"
+        ],
+        "title": "SetAudioDefaultRequest",
+        "type": "object"
+      },
+      "SetTextDefaultRequest": {
+        "additionalProperties": false,
+        "description": "The body of ``PUT /v1/defaults/text``.\n\n``PUT /v1/defaults/text`` 的 body。",
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "effort；沒給時由服務決定，和請求沒給 effort 時相同",
+            "title": "Effort"
+          },
+          "endpoint": {
+            "description": "端點 ID",
+            "minLength": 1,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "model": {
+            "description": "模型名；(model, effort) 必須在這個端點的白名單內",
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "omit_effort": {
+            "default": false,
+            "description": "true 表示明確不傳 effort；不能和 effort 同時給",
+            "title": "Omit Effort",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "endpoint",
+          "model"
+        ],
+        "title": "SetTextDefaultRequest",
+        "type": "object"
+      },
+      "SkippedEndpoint": {
+        "description": "An endpoint defined in ``.env`` that was skipped because its settings are wrong.\n\n``.env`` 裡定義了、但因為設定有誤被跳過的端點。",
+        "properties": {
+          "id": {
+            "description": "端點 ID",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "description": "被跳過的原因",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "reason"
+        ],
+        "title": "SkippedEndpoint",
+        "type": "object"
+      },
+      "StatusResponse": {
+        "description": "The answer of ``GET /v1/status``.\n\n``GET /v1/status`` 的回答。",
+        "properties": {
+          "app": {
+            "description": "這把 key 屬於哪個應用",
+            "title": "App",
+            "type": "string"
+          },
+          "contract_version": {
+            "description": "契約的版本",
+            "title": "Contract Version",
+            "type": "string"
+          },
+          "endpoints": {
+            "description": "這把 key 可以用的端點的狀態，依 ID 排序",
+            "items": {
+              "$ref": "#/components/schemas/EndpointStatus"
+            },
+            "title": "Endpoints",
+            "type": "array"
+          },
+          "git_sha": {
+            "description": "映像對應的 git commit",
+            "title": "Git Sha",
+            "type": "string"
+          },
+          "service": {
+            "description": "服務名",
+            "title": "Service",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "服務啟動的時間（ISO 8601）",
+            "title": "Started At",
+            "type": "string"
+          },
+          "version": {
+            "description": "服務的版本",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "version",
+          "contract_version",
+          "git_sha",
+          "started_at",
+          "app",
+          "endpoints"
+        ],
+        "title": "StatusResponse",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "把「一個已經選好的端點＋模型＋effort，要它生成」這件事做成 HTTP 服務。契約說明見 docs/design/api_reference.md。",
+    "title": "LLM Service",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/health": {
+      "get": {
+        "description": "只代表行程活著，不打任何模型商。不用認證。",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "健康檢查",
+        "tags": [
+          "服務"
+        ]
+      }
+    },
+    "/v1/defaults": {
+      "get": {
+        "description": "回傳這把 key 在請求沒有指定端點與模型時會用到的預設：先看這把 key 自己設的，沒有才看整個服務共用的，再沒有才是服務 .env 的初始值。",
+        "operationId": "get_defaults_v1_defaults_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "查詢預設模型",
+        "tags": [
+          "預設模型"
+        ]
+      }
+    },
+    "/v1/defaults/audio": {
+      "put": {
+        "description": "模型必須在端點的音訊白名單內。檢查的方式與生效的時機和文字那一格相同。",
+        "operationId": "put_audio_default_v1_defaults_audio_put",
+        "parameters": [
+          {
+            "description": "app：這把 key 自己的預設（預設值）；service：整個服務共用的預設，這把 key 要有管理權限",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "app",
+              "description": "app：這把 key 自己的預設（預設值）；service：整個服務共用的預設，這把 key 要有管理權限",
+              "enum": [
+                "app",
+                "service"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAudioDefaultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "設定帶音檔的生成的預設模型",
+        "tags": [
+          "預設模型"
+        ]
+      }
+    },
+    "/v1/defaults/text": {
+      "put": {
+        "description": "寫入前會做和 POST /v1/check（probe=config）一樣的檢查，不花額度；沒通過就回 LLM_CONFIG，原本的值不動。之後才到的請求用新的預設，已經在跑的不受影響。",
+        "operationId": "put_text_default_v1_defaults_text_put",
+        "parameters": [
+          {
+            "description": "app：這把 key 自己的預設（預設值）；service：整個服務共用的預設，這把 key 要有管理權限",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "app",
+              "description": "app：這把 key 自己的預設（預設值）；service：整個服務共用的預設，這把 key 要有管理權限",
+              "enum": [
+                "app",
+                "service"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTextDefaultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "設定文字生成的預設模型",
+        "tags": [
+          "預設模型"
+        ]
+      }
+    },
+    "/v1/defaults/{slot}": {
+      "delete": {
+        "description": "拿掉這把 key 自己設的值（或 scope=service 時共用的值），退回下一層。本來就沒設也回 200。",
+        "operationId": "delete_default_v1_defaults__slot__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slot",
+            "required": true,
+            "schema": {
+              "enum": [
+                "text",
+                "audio"
+              ],
+              "title": "Slot",
+              "type": "string"
+            }
+          },
+          {
+            "description": "app：這把 key 自己的預設（預設值）；service：整個服務共用的預設，這把 key 要有管理權限",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "app",
+              "description": "app：這把 key 自己的預設（預設值）；service：整個服務共用的預設，這把 key 要有管理權限",
+              "enum": [
+                "app",
+                "service"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "拿掉用 API 設定的預設模型",
+        "tags": [
+          "預設模型"
+        ]
+      }
+    },
+    "/v1/endpoints": {
+      "get": {
+        "description": "列出這把 key 可以用的端點、各自的白名單、標籤規則、預設 effort 與一次呼叫最久的時間。不含金鑰與網址。不打任何模型商。",
+        "operationId": "list_endpoints_v1_endpoints_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "列出端點與可選的模型",
+        "tags": [
+          "端點"
+        ]
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "description": "給儀表板與診斷用：每個端點的靜態檢查結果、進行中的請求數、最近一次成功與失敗。不打任何模型商。",
+        "operationId": "status_v1_status_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "服務與各端點的狀態",
+        "tags": [
+          "服務"
+        ]
+      }
+    }
+  }
+}

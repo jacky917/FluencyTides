@@ -1,0 +1,28 @@
+# Ruff 設定：LLM 服務的靜態檢查基準。
+# Ruff configuration: the static-check baseline of the LLM service.
+#
+# 行寬與目標版本和 FluencyTides 後端相同。規則比後端多：這裡沒有舊程式的包袱，
+# 所以整組 pyflakes（F）都當成 CI 的阻擋條件，不只是「執行期一定會爆」的那幾條。
+#
+# Line width and target version match the FluencyTides backend. The rule set is
+# wider: there is no legacy code here, so all of pyflakes (F) gates CI.
+
+line-length = 120
+target-version = "py313"
+
+exclude = [
+    "__pycache__",
+    ".venv",
+]
+
+[lint]
+# E9  語法 / IO 錯誤
+# F   pyflakes：未定義的名稱、未使用的匯入與變數、重複定義、格式化錯誤
+select = ["E9", "F"]
+
+[lint.per-file-ignores]
+# 腳本與 conftest 要先把服務的根目錄放進 sys.path 才能 import app，
+# 所以 E402（import 不在檔案頂端）在這裡不適用。
+# Scripts and conftest put the service root on sys.path before importing app.
+"scripts/**" = ["E402"]
+"tests/conftest.py" = ["E402"]

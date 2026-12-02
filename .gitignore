@@ -147,3 +147,13 @@ backend/.antigravity_workdir_home/
 # 數字與結論已回填到對應的 docs/wip 計畫書，資料本身不進版控。
 # 目錄內的 README.md 記錄每份產物是由哪個實作狀態跑出來的。
 docs/wip/*_baseline_*/
+
+# -------------------------
+# LLM 服務的執行產物 (LLM service runtime artifacts)
+# -------------------------
+# CLI 的專用工作目錄與隔離用的 home、log 與審計紀錄、預設模型的狀態檔
+llm-service/llm_service/.claude_code_workdir/
+llm-service/llm_service/.antigravity_workdir/
+llm-service/llm_service/.antigravity_workdir_home/
+llm-service/llm_service/logs/
+llm-service/llm_service/state/

@@ -62,6 +62,7 @@ jobs:
       # 手動觸發時一律視為前後端都有變更
       backend: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.backend == 'true' }}
       frontend: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.frontend == 'true' }}
+      llm_service: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.llm_service == 'true' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -73,6 +74,8 @@ jobs:
               - 'backend/**'
             frontend:
               - 'frontend/**'
+            llm_service:
+              - 'llm-service/**'
 
   # =============================================================================
   # Job 2: 後端 Lint & 測試
@@ -107,6 +110,36 @@ jobs:
         run: ruff check app scripts tests
       - name: Run tests
         # 只收集 tests/：scripts/ 底下有 test_*.py 檔名的手動工具，不是單元測試
+        run: python -m pytest tests -q
+
+  # =============================================================================
+  # Job 2b: LLM 服務 Lint & 測試
+  # =============================================================================
+  # llm-service/ 是獨立的子專案，不 import backend/ 的任何東西，所以有自己的依賴與測試。
+  # 測試不會呼叫任何模型商。
+  llm-service-lint-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./llm-service/llm_service
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          # 與後端相同的 Python 版本
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: llm-service/llm_service/requirements.lock
+      - name: Install dependencies
+        # 以 requirements.lock 安裝；ruff 不在鎖定檔內，版本與後端的檢查一致
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock ruff==0.15.16
+      - name: Lint with Ruff
+        # 規則集定義於 llm-service/llm_service/ruff.toml（與後端相同）
+        run: ruff check app scripts tests
+      - name: Run tests
         run: python -m pytest tests -q
 
   # =============================================================================
