@@ -189,10 +189,10 @@ def test_unknown_link_does_not_suggest_typing_a_word():
     assert "直接傳送單字" not in reply and "weird" not in reply
 
 
-def test_tts_link_gets_a_reply():
-    """卡片上的 AI TTS 連結：後端還沒實作也要回一句，不能按了沒反應。"""
-    message, _ = _start("ttsaudio-Prompt_Audios-0-SC_1")
-    assert _sent(message.answer) == ["🚧 AI 語音生成尚未開放。"]
+def test_tts_link_for_a_missing_card_says_so():
+    """卡片上的 AI 語音連結：卡片不在了要說原因，不能按了沒反應（完整流程見 test_tts_bot.py）。"""
+    message, _ = _start("ttsaudio-Prompt_Audios-0-SC_1", anki=_anki(find_notes=mock.AsyncMock(return_value=[])))
+    assert _sent(message.answer) == [texts.CARD_NOT_FOUND]
 
 
 def test_card_not_found_does_not_blame_anki_being_closed():
