@@ -38,6 +38,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.infrastructure.tts.registry import close_registry as close_tts_registry
 from app.api import handlers
 from app.api.health import router as health_router
 from app.api.relations import router as relations_router
@@ -238,6 +239,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await app.state.anki_client.close()
     logger.info("✅ AnkiClient 連線池已釋放。")
+
+    await close_tts_registry()
     
     await dispose_corpus_engine()
     

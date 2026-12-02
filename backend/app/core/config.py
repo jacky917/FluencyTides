@@ -3,22 +3,22 @@
 應用程式配置管理模組。
 
 Centralizes all environment variables via Pydantic V2 BaseSettings, covering
-connection info for AnkiConnect, Cloudflare Access, MinIO, LLM, VOICEPEAK and
+connection info for AnkiConnect, Cloudflare Access, MinIO, LLM, speech synthesis and
 other external services.
 
 使用 Pydantic V2 BaseSettings 集中管理所有環境變數，
-涵蓋 AnkiConnect、Cloudflare Access、MinIO、LLM、VOICEPEAK
+涵蓋 AnkiConnect、Cloudflare Access、MinIO、LLM、語音合成
 等外部服務的連線資訊。
 
 Refactored from old/Anki/utils/config_manager.py with these improvements:
 - Adopted Pydantic V2 syntax (SettingsConfigDict).
 - Centralized env vars for all services (previously scattered per module).
-- Added VOICEPEAK speech-synthesis settings fields.
+- Added speech-synthesis (TTS) engine settings fields.
 
 重構自 old/Anki/utils/config_manager.py，改進：
 - 使用 Pydantic V2 語法（SettingsConfigDict）。
 - 集中管理所有服務的環境變數（舊版散落在各模組中）。
-- 新增 VOICEPEAK 語音合成引擎的設定欄位。
+- 新增語音合成（TTS）引擎的設定欄位。
 
 Design decisions:
 - A global singleton ``settings`` is created when this module is imported,
@@ -139,20 +139,18 @@ class Settings(BaseSettings):
             OpenAI 相容 API 端點 URL
         LLM_MODEL_NAME: the LLM model name
             LLM 模型名稱
-        VOICEPEAK_EXECUTABLE_PATH: the path to the VOICEPEAK CLI executable
-            VOICEPEAK CLI 執行檔路徑
-        VOICEPEAK_DEFAULT_NARRATOR: the default VOICEPEAK narrator character
-            VOICEPEAK 預設旁白角色
-        VOICEPEAK_CHARACTERS_CONFIG_PATH: the path to the character configuration JSON file
-            角色設定 JSON 檔案路徑
+        TTS_ENGINES: the speech engines, ``TTS_ENGINES__<ID>__<FIELD>``
+            語音引擎，``TTS_ENGINES__<ID>__<欄位>``
+        TTS_DEFAULT_VOICES: the default voice of each language, ``TTS_DEFAULT_VOICES__<LANG>``
+            各語言的預設角色，``TTS_DEFAULT_VOICES__<語言>``
     """
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
-        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；目前只有
-        # LLM_ENDPOINTS 是巢狀欄位，其他設定不受影響。此後新增的設定名不可含 "__"
+        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；巢狀欄位只有 LLM_ENDPOINTS、
+        # TTS_ENGINES、TTS_DEFAULT_VOICES，其他設定不受影響。此後新增的設定名不可含 "__"
         env_nested_delimiter="__",
     )
 
@@ -713,25 +711,20 @@ class Settings(BaseSettings):
     )
 
     # ====================================================================
-    # VOICEPEAK 語音合成設定
+    # AI 語音（TTS）：計畫書 tts_voicepeak_FEAT_2026-12-02.md §4.1
     # ====================================================================
-    VOICEPEAK_EXECUTABLE_PATH: str = Field(
-        default="voicepeak",
+    # 型別比照 LLM_ENDPOINTS 寫成 dict[str, Any] | Any：巢狀變數照常組成字典，格式錯誤交給
+    # app/infrastructure/tts/registry.py 逐組驗證後停用那一組，不讓 Settings() 失敗
+    TTS_ENGINES: dict[str, Any] | Any = Field(
+        default_factory=dict,
         description=(
-            "VOICEPEAK CLI 執行檔的完整路徑或命令名稱。"
-            "若已加入 PATH 環境變數，可直接使用 'voicepeak'。"
+            "語音引擎：TTS_ENGINES__<ID>__<欄位>；TYPE 不寫時等於 ID（對應 app/infrastructure/tts/engines/<TYPE>.py）。"
+            "VOICEPEAK：TTS_ENGINES__VOICEPEAK__BASE_URL / TIMEOUT / SPEED / LANGUAGES / ENABLED"
         ),
     )
-    VOICEPEAK_DEFAULT_NARRATOR: str = Field(
-        default="Japanese Male Child",
-        description="VOICEPEAK 預設旁白角色名稱（CLI 英文 ID）",
-    )
-    VOICEPEAK_CHARACTERS_CONFIG_PATH: str = Field(
-        default="characters.json",
-        description=(
-            "角色設定 JSON 檔案路徑（相對或絕對路徑）。"
-            "此檔案定義了角色顯示名稱、CLI ID 與情緒映射。"
-        ),
+    TTS_DEFAULT_VOICES: dict[str, Any] | Any = Field(
+        default_factory=dict,
+        description="各語言的預設角色：TTS_DEFAULT_VOICES__<ZH|JA|EN>=<引擎 ID>:<角色 ID>，例如 voicepeak:maki",
     )
 
     # ====================================================================
