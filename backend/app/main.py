@@ -56,6 +56,7 @@ from app.api.media import router as media_router
 from app.api.avatars import router as avatars_router
 from app.api.drafts import router as drafts_router
 from app.api.story import router as story_router
+from app.api.tts import router as tts_router
 from app.api.jp_verb_readings import router as jp_verb_readings_router
 from app.bot.dispatcher import create_bot, setup_dispatcher
 from app.core.config import settings
@@ -424,6 +425,7 @@ app.include_router(media_router, prefix="/api/v1")
 app.include_router(avatars_router, prefix="/api/v1")
 app.include_router(drafts_router, prefix="/api/v1")
 app.include_router(story_router, prefix="/api/v1")
+app.include_router(tts_router, prefix="/api/v1")
 
 # 註冊 Webhook Router路由 (不受 prefix 限制，完全依照 TG_WEBHOOK_PATH 設定)
 app.include_router(webhook_router)

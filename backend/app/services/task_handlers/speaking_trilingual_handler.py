@@ -65,6 +65,7 @@ from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
+from app.services.task_handlers.shared.tts_source import TTSSource, reference_text
 from app.services.task_handlers.shared.speaking_actions import AddAudioParams, AddRecordingParams, DeleteEntryParams
 from app.services.task_handlers.shared.trilingual_familiarity import parse_familiarity
 from app.services.task_handlers.shared.trilingual_title import (
@@ -75,6 +76,7 @@ from app.services.task_handlers.shared.trilingual_title import (
 )
 from app.services.task_handlers.shared.trilingual_lang import (
     LANG_CODES,
+    LANG_DISPLAY,
     LangCode,
     LANG_TEMPLATE_MAP,
     LANG_TO_LOCALE,
@@ -316,6 +318,42 @@ def _recording_target(field_name: str, fields: Mapping[str, Any]) -> RecordingTa
     )
 
 
+def _tts_source(field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSource | None:
+    """Return what the "AI 語音" button of a trilingual card reads: one answer of ``References_XX``.
+
+    回傳三語卡「AI 語音」按鈕要念的文字：``References_XX`` 的某一筆回答。
+
+    The language is the field's suffix. ``Prompt_Audios`` has no button (the prompt is the shared scenario, not
+    target-language text).
+
+    語言就是欄位的後綴。``Prompt_Audios`` 沒有按鈕（題目是共用的情境，不是目標語言的文字）。
+
+    Args:
+        field_name: ``References_ZH``, ``References_JA`` or ``References_EN``
+            ``References_ZH``、``References_JA`` 或 ``References_EN``
+        index: the answer's position; ``none``/``last`` for the last one
+            第幾筆回答；``none``／``last`` 是最後一筆
+        fields: the note's fields
+            筆記欄位
+
+    Returns:
+        the source, or ``None`` for any other field
+        要念的文字；其他欄位為 ``None``
+
+    Raises:
+        AnkiFieldCorruptedError: if the field cannot be parsed
+            若欄位解析不了
+        JsonItemChangedError: if there is no such answer
+            若沒有那一筆回答
+        TTSNoTextError: if the text is blank
+            若文字是空白
+    """
+    lang = lang_from_field(field_name)
+    if lang is None or not field_name.startswith("References_"):
+        return None
+    return TTSSource(text=reference_text(fields, field_name, index, f"{LANG_DISPLAY[lang]}文參考回答"), language=lang)
+
+
 @register_handler
 class SpeakingTrilingualHandler(BaseHandler):
     """Trilingual speaking practice task handler.
@@ -347,6 +385,7 @@ class SpeakingTrilingualHandler(BaseHandler):
     INTERNAL_ACTIONS = ("add_recording",)
     WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_TRILINGUAL, _recording_target)
+    TTS_SOURCE = staticmethod(_tts_source)
     #: The web field-search buttons, the short title first. References are JSON holding both sentences and notes,
     #: so a "contains" match finds both.
     #: 網頁欄位搜尋的按鈕，短標題排第一個。參考答案是 JSON，句子與說明都在裡面，「包含」比對會一起找到。

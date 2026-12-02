@@ -13,6 +13,8 @@ TTS errors can become subclasses of its ``OutboundError`` without changing any e
 
 from enum import StrEnum
 
+from app.core.exceptions.base import FluencyTidesError
+
 
 class TTSFailureKind(StrEnum):
     """Why a request to a speech engine failed.
@@ -50,7 +52,7 @@ class TTSFailureKind(StrEnum):
 
 #: The HTTP status the API answers with for each kind.
 #: API 對每種類型回應的 HTTP 狀態碼。
-_HTTP_STATUS: dict[TTSFailureKind, int] = {
+HTTP_STATUS: dict[TTSFailureKind, int] = {
     TTSFailureKind.UNREACHABLE: 503,
     TTSFailureKind.TIMEOUT: 504,
     TTSFailureKind.OUTCOME_UNKNOWN: 503,
@@ -62,36 +64,20 @@ _HTTP_STATUS: dict[TTSFailureKind, int] = {
 }
 
 
-class TTSError(Exception):
+class TTSError(FluencyTidesError):
     """A speech-synthesis failure that the API and the bot report to the user as is.
 
     API 與 bot 會原樣告訴使用者的語音合成失敗。
 
-    ``str(error)`` is the user-facing message (Traditional Chinese, never containing a key).
+    ``message`` is the user-facing text (Traditional Chinese, never containing a key). The global exception handler
+    turns it into an ``ErrorResponse`` with ``error_code`` and ``status_code``.
 
-    ``str(error)`` 就是給使用者看的訊息（繁體中文，不含任何金鑰）。
-
-    Attributes:
-        error_code: the stable code, for example ``TTS_UNREACHABLE``
-            穩定的錯誤代碼，例如 ``TTS_UNREACHABLE``
-        http_status: the HTTP status the API answers with
-            API 回應的 HTTP 狀態碼
+    ``message`` 是給使用者看的文字（繁體中文，不含任何金鑰）。全域的例外處理器會把它轉成帶 ``error_code`` 與
+    ``status_code`` 的 ``ErrorResponse``。
     """
 
-    error_code: str = "TTS_ERROR"
-    http_status: int = 500
-
-    def __init__(self, message: str) -> None:
-        """Create the error with its user-facing message.
-
-        以給使用者看的訊息建立錯誤。
-
-        Args:
-            message: the user-facing message
-                給使用者看的訊息
-        """
-        super().__init__(message)
-        self.message = message
+    error_code = "TTS_ERROR"
+    status_code = 500
 
 
 class TTSEngineError(TTSError):
@@ -100,8 +86,8 @@ class TTSEngineError(TTSError):
     向語音引擎的請求失敗。
 
     Attributes:
-        kind: why it failed; decides the error code, the HTTP status and whether it may be retried
-            失敗的原因；決定錯誤代碼、HTTP 狀態碼與能不能重試
+        kind: why it failed; decides ``error_code``, ``status_code`` and whether it may be retried
+            失敗的原因；決定 ``error_code``、``status_code`` 與能不能重試
         engine_id: the engine that failed, or ``None`` when not known yet
             失敗的引擎；還不知道時為 ``None``
     """
@@ -123,7 +109,7 @@ class TTSEngineError(TTSError):
         self.kind = kind
         self.engine_id = engine_id
         self.error_code = f"TTS_{kind.name}"
-        self.http_status = _HTTP_STATUS[kind]
+        self.status_code = HTTP_STATUS[kind]
 
 
 class TTSNotSupportedError(TTSError):
@@ -133,7 +119,7 @@ class TTSNotSupportedError(TTSError):
     """
 
     error_code = "TTS_NOT_SUPPORTED"
-    http_status = 422
+    status_code = 422
 
 
 class TTSNoTextError(TTSError):
@@ -143,4 +129,4 @@ class TTSNoTextError(TTSError):
     """
 
     error_code = "TTS_NO_TEXT"
-    http_status = 422
+    status_code = 422

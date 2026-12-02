@@ -135,7 +135,7 @@ def test_rejected_text_shows_the_service_reason():
     with pytest.raises(TTSEngineError) as caught:
         run(engine.synthesize("。。", "maki", "JA"))
     assert caught.value.message == f"這段文字念不了：{detail}"
-    assert caught.value.http_status == 422
+    assert caught.value.status_code == 422
 
 
 def test_validation_errors_are_joined():

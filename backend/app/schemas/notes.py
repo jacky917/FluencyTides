@@ -497,3 +497,56 @@ class SearchQueryResponse(BaseModel):
 
 # json_field_specs、search_fields 用到後面才定義的模型
 HandlerInfo.model_rebuild()
+
+
+class TTSVoiceOut(BaseModel):
+    """One voice the "AI 語音" dialog can choose (tts_voicepeak plan §4.6).
+
+    「AI 語音」對話框可以選的一個角色（tts_voicepeak 計畫書 §4.6）。
+    """
+
+    id: str = Field(description="完整的角色 ID：<引擎 ID>:<角色 ID>，例如 voicepeak:maki；生成時填進 voice")
+    name: str = Field(description="角色名；存進卡片時當說話者")
+    avatar: str = Field(description="以角色名命名的內建頭像檔名（GET /avatars/{filename}）；沒有時是空字串")
+
+
+class TTSChoiceResponse(BaseModel):
+    """The response of ``GET …/notes/{note_id}/tts``: what the position reads and which voices can read it.
+
+    ``GET …/notes/{note_id}/tts`` 的回應：這個位置要念什麼，以及哪些角色能念。
+    """
+
+    text: str = Field(description="要念的文字（純文字）")
+    language: Literal["ZH", "JA", "EN"]
+    voices: list[TTSVoiceOut] = Field(description="能念這個語言的角色，預設角色排第一；不會是空的")
+    default_voice: str = Field(description="預設角色的完整 ID")
+
+
+class TTSSynthesizeRequest(BaseModel):
+    """The body of ``POST …/notes/{note_id}/tts``.
+
+    ``POST …/notes/{note_id}/tts`` 的 body。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    field_name: str = Field(min_length=1, description="音檔要寫進的欄位，和深連結上的一樣（例如 References_JA）")
+    index: str = Field(default="none", min_length=1, max_length=8, description="深連結上的位置：none、last、數字或語言碼")
+    voice: str = Field(min_length=3, max_length=80, description="完整的角色 ID（GET …/tts 的 voices[].id）")
+
+
+class TTSSynthesizeResponse(BaseModel):
+    """The response of ``POST …/notes/{note_id}/tts``: the clip waits in the staging area like an upload.
+
+    ``POST …/notes/{note_id}/tts`` 的回應：音檔像上傳一樣在暫存區等著。
+
+    Save it with ``POST …/actions/add_audio`` (``audio`` = ``filename``, plus ``speaker`` and ``avatar``).
+
+    用 ``POST …/actions/add_audio`` 存進卡片（``audio`` 填 ``filename``，再帶 ``speaker`` 與 ``avatar``）。
+    """
+
+    filename: str = Field(description="暫存區的檔名（mp3）；GET /media/{filename} 可以試聽")
+    kind: Literal["audio"] = "audio"
+    size: int
+    speaker: str = Field(description="角色名，存檔時填進 speaker")
+    avatar: str = Field(description="角色的內建頭像，存檔時填進 avatar；沒有時是空字串")

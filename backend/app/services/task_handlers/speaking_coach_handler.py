@@ -35,6 +35,13 @@ from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
+from app.services.task_handlers.shared.tts_source import (
+    TTSSource,
+    field_plain_text,
+    language_of_locale,
+    reference_text,
+    require_text,
+)
 from app.services.task_handlers.shared.speaking_actions import (
     AddAudioParams,
     AddRecordingParams,
@@ -171,6 +178,46 @@ def _recording_target(field_name: str, fields: Mapping[str, Any]) -> RecordingTa
     )
 
 
+def _tts_source(field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSource | None:
+    """Return what the "AI 語音" button of a speaking-coach card reads.
+
+    回傳對話卡「AI 語音」按鈕要念的文字。
+
+    ``Prompt_Audios`` reads the prompt; ``References`` reads one reference answer. The language is the card's
+    ``Target_Language``.
+
+    ``Prompt_Audios`` 念題目；``References`` 念某一筆參考回答。語言是卡片的 ``Target_Language``。
+
+    Args:
+        field_name: ``Prompt_Audios`` or ``References``
+            ``Prompt_Audios`` 或 ``References``
+        index: the slot index from the link; for ``References`` the answer's position, ``none``/``last`` for the
+            last one
+            連結上的位置；``References`` 是第幾筆回答，``none``／``last`` 是最後一筆
+        fields: the note's fields
+            筆記欄位
+
+    Returns:
+        the source, or ``None`` for any other field
+        要念的文字；其他欄位為 ``None``
+
+    Raises:
+        AnkiFieldCorruptedError: if ``References`` cannot be parsed
+            若 ``References`` 解析不了
+        JsonItemChangedError: if there is no such answer
+            若沒有那一筆回答
+        TTSNoTextError: if the text is blank
+            若文字是空白
+    """
+    if field_name == "Prompt_Audios":
+        text = require_text(field_plain_text(fields, "Prompt"), "題目")
+    elif field_name == "References":
+        text = reference_text(fields, "References", index, "參考回答")
+    else:
+        return None
+    return TTSSource(text=text, language=language_of_locale(field_plain_text(fields, "Target_Language")))
+
+
 @register_handler
 class SpeakingCoachHandler(BaseHandler):
     """Speaking coach task handler.
@@ -200,6 +247,7 @@ class SpeakingCoachHandler(BaseHandler):
     INTERNAL_ACTIONS = ("add_recording",)
     WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_COACH, _recording_target)
+    TTS_SOURCE = staticmethod(_tts_source)
 
     @property
     @override

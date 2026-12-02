@@ -209,6 +209,7 @@ if TYPE_CHECKING:
     from app.services.card_service import CardService
     from app.services.relation_service import RelationService
     from app.services.task_handlers.shared.recording_spec import RecordingEvaluation
+    from app.services.task_handlers.shared.tts_source import TTSSourceResolver
 
 
 class BaseHandler(ABC):
@@ -263,6 +264,10 @@ class BaseHandler(ABC):
             prompt, reference answers and target language); ``None`` means the cards cannot be recorded
             這個 handler 的卡片怎麼錄音評分（用途鍵，以及每個欄位的提示詞、參考答案與目標語言）；
             ``None`` 表示卡片不能錄音評分
+        TTS_SOURCE: what the card face's "AI 語音" button reads at each position, and in which language (see
+            ``shared/tts_source.py``); ``None`` means the cards have no such button
+            卡面「AI 語音」按鈕在每個位置要念什麼、是哪種語言（見 ``shared/tts_source.py``）；``None`` 表示卡片沒有這個
+            按鈕
         ACTION_PARAMS: the parameter model of each named action (an ``ActionParams`` subclass); every action in
             ``CAPABILITIES.actions`` must have one, so the web API can validate before writing (card_face_deep_links
             plan D3)
@@ -304,6 +309,7 @@ class BaseHandler(ABC):
     MEDIA_FIELDS: ClassVar[Mapping[str, MediaKind]] = {}
     SEARCH_FIELDS: ClassVar[tuple[SearchField, ...]] = ()
     RECORDING_EVAL: ClassVar[RecordingEvaluation | None] = None
+    TTS_SOURCE: ClassVar[TTSSourceResolver | None] = None
 
     def search_fields(self) -> tuple[SearchField, ...]:
         """Return the field buttons of the web field search.

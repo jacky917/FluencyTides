@@ -41,6 +41,7 @@ from app.schemas.llm.expression import LLMExpressionCorrectionResult
 from app.core.config import settings
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.services.task_handlers.shared.anki_transaction import AnkiNoteTransaction
+from app.services.task_handlers.shared.tts_source import TTSSource, field_plain_text, guess_language, require_text
 
 if TYPE_CHECKING:
     from app.services.card_service import CardService
@@ -255,6 +256,44 @@ class _AddAudio(ActionParams):
     avatar: str | None = Field(default=None, description="不使用")
 
 
+def _tts_source(field_name: str, index: str, fields: Mapping[str, object]) -> TTSSource | None:
+    """Return what the "AI 語音" button of an expression card reads.
+
+    回傳表達卡「AI 語音」按鈕要念的文字。
+
+    The master card reads ``Reorganized_Expression`` (the button sits in that box), falling back to
+    ``Correct_Answer``; the micro card reads ``Target_Phrase``. The note does not record its language, so it is
+    guessed from the text (plan D4, D5). ``index`` is always ``none`` and is ignored.
+
+    母卡念 ``Reorganized_Expression``（按鈕就在那個框裡），空的時候退回 ``Correct_Answer``；子卡念
+    ``Target_Phrase``。筆記沒有記語言，所以從文字判斷（計畫書 D4、D5）。``index`` 一律是 ``none``，不使用。
+
+    Args:
+        field_name: ``Answer_Audios`` or ``Phrase_Audios``
+            ``Answer_Audios`` 或 ``Phrase_Audios``
+        index: the slot index from the link
+            連結上的位置
+        fields: the note's fields
+            筆記欄位
+
+    Returns:
+        the source, or ``None`` for any other field
+        要念的文字；其他欄位為 ``None``
+
+    Raises:
+        TTSNoTextError: if the text is blank
+            若文字是空白
+    """
+    if field_name == "Answer_Audios":
+        text = field_plain_text(fields, "Reorganized_Expression") or field_plain_text(fields, "Correct_Answer")
+        text = require_text(text, "改寫後的說法")
+    elif field_name == "Phrase_Audios":
+        text = require_text(field_plain_text(fields, "Target_Phrase"), "目標片語")
+    else:
+        return None
+    return TTSSource(text=text, language=guess_language(text))
+
+
 @register_handler
 class ExpressionCorrectionHandler(BaseHandler):
     """Handler for foreign-language correction and atomic knowledge points.
@@ -274,6 +313,7 @@ class ExpressionCorrectionHandler(BaseHandler):
     )
     ACTION_PARAMS = {"add_audio": _AddAudio}
     ACTION_MEDIA = {"add_audio": {"audio": "audio"}}
+    TTS_SOURCE = staticmethod(_tts_source)
 
     @property
     @override

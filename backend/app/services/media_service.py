@@ -240,6 +240,46 @@ class MediaService:
         logger.info("網頁上傳媒體，已暫存：%s（%s，%d bytes）", filename, detected, len(data))
         return {"filename": filename, "kind": kind, "size": len(data)}
 
+    async def stage_as_mp3(self, data: bytes, source_format: str) -> dict[str, object]:
+        """Convert generated audio to mp3 and put it in the staging area, as an upload would be.
+
+        把產生出來的音訊轉成 mp3，像上傳一樣放進暫存區。
+
+        Used for synthesized speech (a 48 kHz wav is about ten times the size of its mp3). The content is trusted,
+        so its format is not sniffed; the size limit of audio uploads still applies after conversion.
+
+        用於合成出來的語音（48 kHz 的 wav 約是 mp3 的十倍大）。內容是可信的，所以不判斷格式；轉檔後仍套用音檔上傳的大小
+        上限。
+
+        Args:
+            data: the audio content; not empty
+                音訊內容，不是空的
+            source_format: its file extension, for example ``"wav"``
+                它的副檔名，例如 ``"wav"``
+
+        Returns:
+            ``{"filename", "kind", "size"}``, the same shape as :meth:`upload`
+            ``{"filename", "kind", "size"}``，和 ``upload`` 相同
+
+        Raises:
+            MediaConvertFailedError: if converting to mp3 fails, times out, or produces nothing
+                若轉 mp3 失敗、逾時或轉出空的
+            MediaConverterUnavailableError: if the backend cannot find or start ffmpeg
+                若後端找不到或無法啟動 ffmpeg
+            MediaTooLargeError: if the mp3 exceeds the audio size limit
+                若 mp3 超過音檔的大小上限
+            OSError: if the staging directory cannot be written
+                若暫存目錄寫不進去
+        """
+        mp3 = await self._to_mp3(data, source_format)
+        limit = MAX_MEDIA_BYTES["audio"]
+        if len(mp3) > limit:
+            raise MediaTooLargeError(f"音檔轉成 mp3 後是 {_megabytes(len(mp3))}，超過上限 {limit // (1024 * 1024)} MB")
+        filename = new_media_name("audio", "mp3")
+        self.staging.put(filename, mp3)
+        logger.info("合成語音已暫存：%s（%s 轉 mp3，%d bytes）", filename, source_format, len(mp3))
+        return {"filename": filename, "kind": "audio", "size": len(mp3)}
+
     def read_staged(self, filename: str) -> bytes:
         """Read a staged file (for the web page to preview an upload not yet submitted).
 

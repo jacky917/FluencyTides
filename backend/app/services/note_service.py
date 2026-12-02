@@ -53,7 +53,10 @@ from app.schemas.person_profile import item_fingerprint
 from app.services import avatar_service
 from app.services.media_commit import committed_media, staged_names
 from app.services.media_names import MEDIA_KINDS, uploaded_media_kind
+from app.services import tts_service
+from app.services.media_service import MediaService
 from app.services.media_staging import media_staging
+from app.services.task_handlers.shared.tts_source import TTSSource
 from app.services.task_handlers.base import (
     DRAFT_SYSTEM_KEYS,
     DUPLICATE_CHECK_SKIPPED_KEY,
@@ -1112,6 +1115,112 @@ class NoteService:
             await handler.execute_update(self.card_service, self.relation_service, note_id, parameters)
         sync_warning = await self.sync_after_write()
         return {**await self.get(note_id), "sync_warning": sync_warning}
+
+    # =========================================================================
+    # AI 語音（tts_voicepeak 計畫書 §4.6）
+    # =========================================================================
+
+    async def _tts_source(self, handler_name: str, note_id: int, field_name: str, index: str) -> TTSSource:
+        """Check that the note is the handler's and its audio can be saved from the web, then read the position.
+
+        檢查筆記歸這個 handler、網頁可以存它的音檔，再讀出這個位置要念的內容。
+        """
+        handler = self.registry.get_handler(handler_name)
+        _require_web_action(handler, "add_audio")
+        note = await self.card_service.get_note(note_id)
+        _require_owned(handler, str(note["modelName"]))
+        fields = note.get("fields")
+        return tts_service.source_for(handler, field_name, index, fields if isinstance(fields, dict) else {})
+
+    async def tts_choice(self, handler_name: str, note_id: int, field_name: str, index: str) -> dict[str, object]:
+        """Return what a card position reads aloud and the voices that can read it, default first.
+
+        回傳卡片某個位置要念的文字，以及能念的角色（預設角色排第一）。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            field_name: the field the audio goes into, as on the card's link
+                音檔要寫進的欄位，和卡面連結上的一樣
+            index: the slot index from the link
+                連結上的位置
+
+        Returns:
+            ``{"text", "language", "voices": [{"id", "name", "avatar"}], "default_voice"}``
+            ``{"text", "language", "voices": [{"id", "name", "avatar"}], "default_voice"}``
+
+        Raises:
+            HandlerNotFoundError: if there is no such handler
+                若沒有這個 handler
+            HandlerOperationUnsupportedError: if the handler does not offer ``add_audio`` to the web
+                若 handler 沒有對網頁開放 ``add_audio``
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            TTSError: if the position cannot be read aloud (see ``tts_service``)
+                若這個位置無法朗讀（見 ``tts_service``）
+        """
+        source = await self._tts_source(handler_name, note_id, field_name, index)
+        choice = await tts_service.voice_choice(source)
+        return {
+            "text": source.text,
+            "language": source.language,
+            "voices": [
+                {"id": voice.full_id, "name": voice.name, "avatar": tts_service.avatar_for(voice)}
+                for voice in choice.voices
+            ],
+            "default_voice": choice.default_voice,
+        }
+
+    async def tts_synthesize(
+        self, handler_name: str, note_id: int, field_name: str, index: str, voice: str
+    ) -> dict[str, object]:
+        """Synthesize a card position with one voice and put the mp3 in the staging area.
+
+        用一個角色合成卡片某個位置，把 mp3 放進暫存區。
+
+        Nothing is written to Anki; the web saves the clip with ``add_audio``.
+
+        不寫進 Anki；網頁再用 ``add_audio`` 存進卡片。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            field_name: the field the audio goes into
+                音檔要寫進的欄位
+            index: the slot index from the link
+                連結上的位置
+            voice: the full voice ID
+                完整的角色 ID
+
+        Returns:
+            ``{"filename", "kind", "size", "speaker", "avatar"}``
+            ``{"filename", "kind", "size", "speaker", "avatar"}``
+
+        Raises:
+            HandlerNotFoundError: if there is no such handler
+                若沒有這個 handler
+            HandlerOperationUnsupportedError: if the handler does not offer ``add_audio`` to the web
+                若 handler 沒有對網頁開放 ``add_audio``
+            MediaConvertFailedError: if converting to mp3 fails
+                若轉 mp3 失敗
+            MediaConverterUnavailableError: if the backend cannot find or start ffmpeg
+                若後端找不到或無法啟動 ffmpeg
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            TTSError: if the position cannot be read or the synthesis fails
+                若這個位置無法朗讀或合成失敗
+        """
+        source = await self._tts_source(handler_name, note_id, field_name, index)
+        clip = await tts_service.synthesize(source, voice, media=MediaService(staging=self.staging))
+        return {"filename": clip.filename, "kind": "audio", "size": clip.size, "speaker": clip.speaker, "avatar": clip.avatar}
 
     async def delete(self, handler_name: str, note_id: int) -> str | None:
         """Delete a note (§4.5); when deleting is not offered, neither Anki nor relations are touched.
