@@ -518,7 +518,7 @@ class TTSChoiceResponse(BaseModel):
 
     text: str = Field(description="要念的文字（純文字）")
     language: Literal["ZH", "JA", "EN"]
-    voices: list[TTSVoiceOut] = Field(description="能念這個語言的角色，預設角色排第一；不會是空的")
+    voices: list[TTSVoiceOut] = Field(min_length=1, description="能念這個語言的角色，預設角色排第一；不會是空的")
     default_voice: str = Field(description="預設角色的完整 ID")
 
 
@@ -530,9 +530,15 @@ class TTSSynthesizeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    field_name: str = Field(min_length=1, description="音檔要寫進的欄位，和深連結上的一樣（例如 References_JA）")
+    field_name: str = Field(
+        min_length=1, max_length=64, description="音檔要寫進的欄位，和深連結上的一樣（例如 References_JA）"
+    )
     index: str = Field(default="none", min_length=1, max_length=8, description="深連結上的位置：none、last、數字或語言碼")
-    voice: str = Field(min_length=3, max_length=80, description="完整的角色 ID（GET …/tts 的 voices[].id）")
+    voice: str = Field(
+        max_length=80,
+        pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,31}:\S.*$",
+        description="完整的角色 ID：<引擎 ID>:<角色 ID>（GET …/tts 的 voices[].id）",
+    )
 
 
 class TTSSynthesizeResponse(BaseModel):
@@ -547,6 +553,6 @@ class TTSSynthesizeResponse(BaseModel):
 
     filename: str = Field(description="暫存區的檔名（mp3）；GET /media/{filename} 可以試聽")
     kind: Literal["audio"] = "audio"
-    size: int
+    size: int = Field(ge=1)
     speaker: str = Field(description="角色名，存檔時填進 speaker")
     avatar: str = Field(description="角色的內建頭像，存檔時填進 avatar；沒有時是空字串")

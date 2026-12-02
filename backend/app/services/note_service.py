@@ -1130,7 +1130,10 @@ class NoteService:
         note = await self.card_service.get_note(note_id)
         _require_owned(handler, str(note["modelName"]))
         fields = note.get("fields")
-        return tts_service.source_for(handler, field_name, index, fields if isinstance(fields, dict) else {})
+        if not isinstance(fields, dict):
+            logger.error("AI 語音：筆記 %s 的欄位格式不對（%s），無法讀出要念的文字", note_id, type(fields).__name__)
+            raise AnkiFieldCorruptedError(f"筆記 {note_id} 的欄位格式不對，無法讀出要念的文字。")
+        return tts_service.source_for(handler, field_name, index, fields)
 
     async def tts_choice(self, handler_name: str, note_id: int, field_name: str, index: str) -> dict[str, object]:
         """Return what a card position reads aloud and the voices that can read it, default first.
@@ -1160,8 +1163,13 @@ class NoteService:
                 若筆記不存在
             NoteNotOwnedByHandlerError: if the note does not belong to this handler
                 若筆記不歸這個 handler
-            TTSError: if the position cannot be read aloud (see ``tts_service``)
-                若這個位置無法朗讀（見 ``tts_service``）
+            AnkiFieldCorruptedError: if a field cannot be read
+                若欄位讀不出來
+            JsonItemChangedError: if the position points at an answer that does not exist
+                若位置指到不存在的回答
+            TTSError: if the position cannot be read aloud, or the engines cannot list their voices (see
+                ``tts_service``)
+                若這個位置無法朗讀，或引擎取不到角色清單（見 ``tts_service``）
         """
         source = await self._tts_source(handler_name, note_id, field_name, index)
         choice = await tts_service.voice_choice(source)
@@ -1215,6 +1223,14 @@ class NoteService:
                 若筆記不存在
             NoteNotOwnedByHandlerError: if the note does not belong to this handler
                 若筆記不歸這個 handler
+            AnkiFieldCorruptedError: if a field cannot be read
+                若欄位讀不出來
+            JsonItemChangedError: if the position points at an answer that does not exist
+                若位置指到不存在的回答
+            MediaTooLargeError: if the mp3 exceeds the audio size limit
+                若 mp3 超過音檔的大小上限
+            OSError: if the staging directory cannot be written
+                若暫存目錄寫不進去
             TTSError: if the position cannot be read or the synthesis fails
                 若這個位置無法朗讀或合成失敗
         """

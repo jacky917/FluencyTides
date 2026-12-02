@@ -1,26 +1,31 @@
-"""TG 的「AI 語音」流程（tts_voicepeak 計畫書 P3）：選角色 → 生成 → 試聽 → 存進卡片、換角色、取消、連點。
+"""TG 的「AI 語音」流程（tts_voicepeak 計畫書 P3）：選角色 → 生成 → 試聽 → 存進卡片、換角色、取消、連點與例外。
 
 The Telegram flow of the "AI 語音" button. Engines are fakes, ffmpeg is replaced, the staging area is a temporary
-folder, Anki and the note service are mocks: the test checks what is sent, what state is kept, and that a double
-tap never synthesizes or writes twice.
+folder, Anki and the note service are mocks. Besides the happy path the tests check that a double tap never
+synthesizes or writes twice, that a button of an older flow does nothing, and that no exception leaves the flow stuck
+in "generating" or "saving".
 """
 
 import asyncio
 import json
+import logging
 from unittest import mock
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
 
 from app.bot.handlers import tts as tts_bot
+from app.bot.handlers.tts import TTSPhase
 from app.bot.state import UserStateManager
 from app.bot.utils import texts
+from app.core.exceptions import JsonItemChangedError
+from app.infrastructure.anki.client import AnkiConnectError
 from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
-from app.infrastructure.tts.registry import TTSRegistry
 from app.schemas.tg.deep_link import TTSAudioAction
 from app.services import media_service, tts_service
 from app.services.media_staging import MediaStaging, media_staging
 from tests.test_note_service import _model_note
-from tests.test_tts_service import FakeEngine
+from tests.tts_fakes import FakeEngine, fake_registry
 
 CHAT = 42
 REFS = json.dumps([{"content": "はじめまして", "audios": []}], ensure_ascii=False)
@@ -31,24 +36,17 @@ def run(coro):
 
 
 @pytest.fixture
-def engine():
-    FakeEngine.failures = []
-    FakeEngine.calls = []
-    return FakeEngine
-
-
-@pytest.fixture(autouse=True)
-def environment(engine, tmp_path, monkeypatch):
-    registry = TTSRegistry({"fake": {}}, {"JA": "fake:kou"}, engine_types={"fake": engine})
+def engine(monkeypatch, tmp_path) -> FakeEngine:
+    registry = fake_registry()
     monkeypatch.setattr(tts_service, "get_registry", lambda: registry)
 
-    async def to_mp3(self, data, detected):
+    async def to_mp3(self, data, detected, *, purpose="upload"):
         return b"ID3mp3"
 
     monkeypatch.setattr(media_service.MediaService, "_to_mp3", to_mp3)
-    staging = MediaStaging(tmp_path / "staging")
-    monkeypatch.setattr(media_staging, "root", staging.root)
+    monkeypatch.setattr(media_staging, "root", MediaStaging(tmp_path / "staging").root)
     monkeypatch.setattr(tts_service.avatar_service, "web_avatars", lambda: ["弦巻マキ.jpg"])
+    return registry.engine("fake")
 
 
 def anki(note=None):
@@ -73,142 +71,54 @@ def message():
     return msg, status
 
 
-def callback(data: str):
-    cb = mock.MagicMock()
-    cb.data = data
-    cb.answer = mock.AsyncMock()
-    cb.message, _ = message()
-    return cb
-
-
 def sent(method) -> list[str]:
     return [call.args[0] for call in method.await_args_list]
-
-
-def start(field="References", index="0", client=None, manager=None):
-    manager = manager or UserStateManager()
-    msg, status = message()
-    action = TTSAudioAction(action_type="tts_audio", field_name=field, index=index, card_id="SC_1")
-    run(tts_bot.start_tts(msg, client or anki(), manager, action))
-    return manager, msg, status
 
 
 def buttons(markup) -> list[tuple[str, str]]:
     return [(button.text, button.callback_data) for row in markup.inline_keyboard for button in row]
 
 
-# ---------------------------------------------------------------- 開始
+class Flow:
+    """One user's flow: starts it, then presses its buttons (``verb`` is for example ``"v:1"`` or ``"pick"``)."""
 
+    def __init__(self, engine, client=None, field="References", index="0"):
+        self.engine = engine
+        self.client = client or anki()
+        self.manager = UserStateManager()
+        msg, self.status = message()
+        action = TTSAudioAction(action_type="tts_audio", field_name=field, index=index, card_id="SC_1")
+        run(tts_bot.start_tts(msg, self.client, self.manager, action))
+        self.start_message = msg
 
-def test_start_shows_the_text_and_the_voices_default_first():
-    manager, _, status = start()
-    (call,) = status.edit_text.await_args_list
-    assert "はじめまして" in call.args[0]
-    assert "參考範本" in call.args[0]
-    assert buttons(call.kwargs["reply_markup"]) == [("⭐ 水奈瀬コウ", "tts_v:0"), ("弦巻マキ", "tts_v:1"), ("✖️ 取消", "tts_cancel")]
-    state = manager.get_state(CHAT)
-    assert state.action == tts_bot.PICK
-    assert state.extra["note_id"] == "7"
+    @property
+    def state(self):
+        return self.manager.get_state(CHAT)
 
+    @property
+    def flow_id(self) -> str:
+        return self.state.extra["flow"]
 
-def test_start_for_a_missing_card():
-    manager, msg, _ = start(client=anki(note=False))
-    assert sent(msg.answer) == [texts.CARD_NOT_FOUND]
-    assert manager.get_state(CHAT) is None
+    def callback(self, verb: str, flow_id: str | None = None):
+        cb = mock.MagicMock()
+        cb.data = f"tts:{flow_id or self.flow_id}:{verb}"
+        cb.answer = mock.AsyncMock()
+        cb.message, _ = message()
+        return cb
 
+    def press(self, verb: str):
+        cb = self.callback(verb)
+        handler = {"v": tts_bot.handle_voice, "pick": tts_bot.handle_pick_again, "cancel": tts_bot.handle_cancel}
+        run(handler[verb.split(":")[0]](cb, self.manager))
+        return cb
 
-def test_start_for_a_language_without_voices():
-    note = _model_note(7, "Speaking_Coach_Dark", Prompt="Hi", Target_Language="en-US")
-    manager, _, status = start(field="Prompt_Audios", index="none", client=anki(note))
-    assert sent(status.edit_text) == ["❌ 英文還不支援 AI 語音。"]
-    assert manager.get_state(CHAT) is None
+    def save(self, service):
+        cb = self.callback("save")
+        run(tts_bot.handle_save(cb, self.manager, self.client, service))
+        return cb
 
-
-def test_start_for_a_stale_reference():
-    manager, _, status = start(index="4")
-    assert "沒有這一筆" in sent(status.edit_text)[0]
-    assert manager.get_state(CHAT) is None
-
-
-def test_start_when_the_service_is_off(engine, monkeypatch):
-    async def down(self):
-        raise TTSEngineError(TTSFailureKind.UNREACHABLE, "連不上語音服務（FAKE），可能沒開機")
-
-    monkeypatch.setattr(engine, "list_voices", down)
-    _, _, status = start()
-    assert sent(status.edit_text) == ["❌ 連不上語音服務（FAKE），可能沒開機"]
-
-
-# ---------------------------------------------------------------- 生成與試聽
-
-
-def generate(manager, data="tts_v:1"):
-    cb = callback(data)
-    run(tts_bot.handle_voice(cb, manager))
-    return cb
-
-
-def test_choosing_a_voice_synthesizes_and_sends_the_clip(engine):
-    manager, _, _ = start()
-    cb = generate(manager)
-    assert engine.calls == [("はじめまして", "maki", "JA")]
-    assert sent(cb.message.edit_text) == ["⏳ 生成語音中…（弦巻マキ）", "✅ 生成好了（弦巻マキ），請試聽："]
-    (audio_call,) = cb.message.answer_audio.await_args_list
-    assert audio_call.args[0].data == b"ID3mp3"
-    assert audio_call.kwargs["performer"] == "弦巻マキ"
-    assert [data for _, data in buttons(audio_call.kwargs["reply_markup"])] == ["tts_save", "tts_pick", "tts_cancel"]
-    state = manager.get_state(CHAT)
-    assert state.action == tts_bot.PREVIEW
-    assert state.extra["speaker"] == "弦巻マキ"
-    assert state.extra["avatar"] == "弦巻マキ.jpg"
-    assert media_staging.read(state.extra["filename"]) == b"ID3mp3"
-
-
-def test_a_retry_is_shown(engine):
-    engine.failures = [TTSEngineError(TTSFailureKind.UNREACHABLE, "off")]
-    manager, _, _ = start()
-    cb = generate(manager)
-    assert "⏳ 重試中（2/3）…（弦巻マキ）" in sent(cb.message.edit_text)
-
-
-def test_a_failure_offers_retry_another_voice_or_cancel(engine):
-    engine.failures = [TTSEngineError(TTSFailureKind.REJECTED, "這段文字念不了：x")]
-    manager, _, _ = start()
-    cb = generate(manager)
-    last = cb.message.edit_text.await_args_list[-1]
-    assert last.args[0] == "❌ 這段文字念不了：x"
-    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == ["tts_v:1", "tts_pick", "tts_cancel"]
-    assert manager.get_state(CHAT).action == tts_bot.PICK
-    generate(manager)  # 重試會再合成一次
-    assert len(engine.calls) == 2
-
-
-def test_a_voice_button_while_generating_does_nothing(engine):
-    manager, _, _ = start()
-    manager.get_state(CHAT).action = tts_bot.GENERATING
-    cb = generate(manager)
-    assert engine.calls == []
-    cb.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
-
-
-def test_a_button_after_the_flow_expired():
-    cb = generate(UserStateManager())
-    cb.answer.assert_awaited_once_with(tts_bot.TTS_EXPIRED_ALERT, show_alert=True)
-
-
-def test_a_voice_index_out_of_range():
-    manager, _, _ = start()
-    cb = generate(manager, "tts_v:9")
-    cb.answer.assert_awaited_once_with(tts_bot.TTS_EXPIRED_ALERT, show_alert=True)
-
-
-# ---------------------------------------------------------------- 存進卡片
-
-
-def save(manager, client, service):
-    cb = callback("tts_save")
-    run(tts_bot.handle_save(cb, manager, client, service))
-    return cb
+    def clip_name(self) -> str:
+        return json.loads(self.state.extra["clip"])["filename"]
 
 
 def note_service(**kwargs):
@@ -217,14 +127,224 @@ def note_service(**kwargs):
     return service
 
 
-def test_save_stores_the_clip_and_runs_add_audio():
+# ---------------------------------------------------------------- 開始
+
+
+def test_start_shows_the_text_and_the_voices_default_first(engine):
+    flow = Flow(engine)
+    (call,) = flow.status.edit_text.await_args_list
+    assert "はじめまして" in call.args[0]
+    assert "參考範本" in call.args[0]
+    fid = flow.flow_id
+    assert buttons(call.kwargs["reply_markup"]) == [
+        ("⭐ 水奈瀬コウ", f"tts:{fid}:v:0"), ("弦巻マキ", f"tts:{fid}:v:1"), ("✖️ 取消", f"tts:{fid}:cancel")
+    ]
+    assert flow.state.action == TTSPhase.PICK
+    assert flow.state.extra["note_id"] == "7"
+
+
+def test_start_for_a_missing_card(engine):
+    flow = Flow(engine, client=anki(note=False))
+    assert sent(flow.start_message.answer) == [texts.CARD_NOT_FOUND]
+    assert flow.state is None
+
+
+def test_start_when_anki_is_unreachable(engine):
     client = anki()
-    manager, _, _ = start(client=client)
-    generate(manager)
-    filename = manager.get_state(CHAT).extra["filename"]
+    client.find_notes = mock.AsyncMock(side_effect=AnkiConnectError("refused"))
+    flow = Flow(engine, client=client)
+    assert sent(flow.start_message.answer) == [texts.ANKI_UNREACHABLE]
+    assert flow.state is None
+
+
+def test_start_for_a_note_type_without_a_handler(engine):
+    with mock.patch.object(tts_bot.handler_registry, "handler_for_note_type", return_value=None):
+        flow = Flow(engine, client=anki(_model_note(7, "Speaking_Coach_Dark")))
+    assert "Speaking_Coach_Dark" in sent(flow.start_message.answer)[0]
+    assert flow.state is None
+
+
+def test_start_for_a_language_without_voices(engine):
+    note = _model_note(7, "Speaking_Coach_Dark", Prompt="Hi", Target_Language="en-US")
+    flow = Flow(engine, client=anki(note), field="Prompt_Audios", index="none")
+    assert sent(flow.status.edit_text) == ["❌ 英文還不支援 AI 語音。"]
+    assert flow.state is None
+
+
+def test_start_for_a_stale_reference(engine):
+    flow = Flow(engine, index="4")
+    assert "沒有這一筆" in sent(flow.status.edit_text)[0]
+    assert flow.state is None
+
+
+def test_start_when_the_service_is_off(monkeypatch, engine):
+    async def down(self):
+        raise TTSEngineError(TTSFailureKind.UNREACHABLE, "連不上語音服務（FAKE），可能沒開機")
+
+    monkeypatch.setattr(FakeEngine, "list_voices", down)
+    flow = Flow(engine)
+    assert sent(flow.status.edit_text) == ["❌ 連不上語音服務（FAKE），可能沒開機"]
+
+
+# ---------------------------------------------------------------- 生成與試聽
+
+
+def test_choosing_a_voice_synthesizes_and_sends_the_clip(engine):
+    flow = Flow(engine)
+    cb = flow.press("v:1")
+    assert engine.calls == [("はじめまして", "maki", "JA")]
+    assert sent(cb.message.edit_text) == ["⏳ 生成語音中…（弦巻マキ）", "✅ 生成好了（弦巻マキ），請試聽："]
+    (audio_call,) = cb.message.answer_audio.await_args_list
+    assert audio_call.args[0].data == b"ID3mp3"
+    assert audio_call.kwargs["performer"] == "弦巻マキ"
+    fid = flow.flow_id
+    assert [data for _, data in buttons(audio_call.kwargs["reply_markup"])] == [
+        f"tts:{fid}:save", f"tts:{fid}:pick", f"tts:{fid}:cancel"
+    ]
+    assert flow.state.action == TTSPhase.PREVIEW
+    clip = json.loads(flow.state.extra["clip"])
+    assert (clip["speaker"], clip["avatar"]) == ("弦巻マキ", "弦巻マキ.jpg")
+    assert media_staging.read(clip["filename"]) == b"ID3mp3"
+
+
+def test_a_retry_is_shown(engine):
+    engine.failures = [TTSEngineError(TTSFailureKind.UNREACHABLE, "off")]
+    flow = Flow(engine)
+    assert "⏳ 重試中（2/3）…（弦巻マキ）" in sent(flow.press("v:1").message.edit_text)
+
+
+def test_a_failure_offers_retry_another_voice_or_cancel_and_is_logged(engine, caplog):
+    engine.failures = [TTSEngineError(TTSFailureKind.REJECTED, "這段文字念不了：x", engine_id="fake")]
+    flow = Flow(engine)
+    with caplog.at_level(logging.WARNING):
+        cb = flow.press("v:1")
+    last = cb.message.edit_text.await_args_list[-1]
+    assert last.args[0] == "❌ 這段文字念不了：x"
+    fid = flow.flow_id
+    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [f"tts:{fid}:v:1", f"tts:{fid}:pick", f"tts:{fid}:cancel"]
+    assert flow.state.action == TTSPhase.PICK
+    assert "TTS_REJECTED" in caplog.text and "SC_1" in caplog.text
+    flow.press("v:1")  # 重試會再合成一次
+    assert len(engine.calls) == 2
+
+
+def test_after_a_timeout_there_is_no_immediate_retry_button(engine):
+    """逾時時服務可能還在排隊：馬上重送只會多排一次，所以不給「重試」，只給換角色與取消。"""
+    engine.failures = [TTSEngineError(TTSFailureKind.TIMEOUT, "語音服務超過 600 秒沒有回應")]
+    flow = Flow(engine)
+    last = flow.press("v:1").message.edit_text.await_args_list[-1]
+    assert [data.split(":")[2] for _, data in buttons(last.kwargs["reply_markup"])] == ["pick", "cancel"]
+
+
+def test_a_second_tap_while_generating_does_nothing(engine):
+    """真的並行：第一次還在合成時，第二次點擊只回「正在處理」，只合成一次。"""
+    flow = Flow(engine)
+
+    async def both():
+        engine.gate = asyncio.Event()
+        first = asyncio.create_task(tts_bot.handle_voice(flow.callback("v:1"), flow.manager))
+        await asyncio.sleep(0.01)
+        second = flow.callback("v:0")
+        await tts_bot.handle_voice(second, flow.manager)
+        engine.gate.set()
+        await first
+        return second
+
+    second = run(both())
+    second.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
+    assert len(engine.calls) == 1
+
+
+def test_a_button_of_an_older_flow_does_nothing(engine):
+    """先後開兩張卡：前一張卡訊息上的按鈕不能作用在新的流程上。"""
+    flow = Flow(engine)
+    old_id = flow.flow_id
+    action = TTSAudioAction(action_type="tts_audio", field_name="Prompt_Audios", index="none", card_id="SC_1")
+    msg, _ = message()
+    run(tts_bot.start_tts(msg, flow.client, flow.manager, action))
+    assert flow.flow_id != old_id
+    cb = flow.callback("v:1", flow_id=old_id)
+    run(tts_bot.handle_voice(cb, flow.manager))
+    cb.answer.assert_awaited_once_with(tts_bot.TTS_EXPIRED_ALERT, show_alert=True)
+    assert engine.calls == []
+
+
+def test_a_button_after_the_flow_expired(engine):
+    flow = Flow(engine)
+    flow.manager.clear_state(CHAT)
+    cb = flow.callback("v:1", flow_id="abcdef")
+    run(tts_bot.handle_voice(cb, flow.manager))
+    cb.answer.assert_awaited_once_with(tts_bot.TTS_EXPIRED_ALERT, show_alert=True)
+
+
+def test_a_voice_index_out_of_range(engine):
+    cb = Flow(engine).press("v:9")
+    cb.answer.assert_awaited_once_with(tts_bot.TTS_EXPIRED_ALERT, show_alert=True)
+
+
+def test_an_unexpected_error_while_synthesizing_does_not_leave_the_flow_stuck(engine):
+    flow = Flow(engine)
+    engine.failures = [RuntimeError("bug")]
+    with pytest.raises(RuntimeError):
+        flow.press("v:1")
+    assert flow.state.action == TTSPhase.PICK
+    flow.press("v:1")  # 之後照常能用
+    assert flow.state.action == TTSPhase.PREVIEW
+
+
+def test_a_telegram_error_before_synthesizing_does_not_leave_the_flow_stuck(engine):
+    flow = Flow(engine)
+    cb = flow.callback("v:1")
+    cb.message.edit_text = mock.AsyncMock(side_effect=TelegramBadRequest(mock.MagicMock(), "message is not modified"))
+    with pytest.raises(TelegramBadRequest):
+        run(tts_bot.handle_voice(cb, flow.manager))
+    assert flow.state.action == TTSPhase.PICK
+    assert engine.calls == []
+
+
+def test_a_clip_that_cannot_be_sent_is_dropped_and_the_flow_goes_back(engine):
+    flow = Flow(engine)
+    cb = flow.callback("v:1")
+    cb.message.answer_audio = mock.AsyncMock(side_effect=TelegramBadRequest(mock.MagicMock(), "file too big"))
+    with pytest.raises(TelegramBadRequest):
+        run(tts_bot.handle_voice(cb, flow.manager))
+    assert flow.state.action == TTSPhase.PICK
+    assert "clip" not in flow.state.extra
+    assert list(media_staging.root.glob("*.mp3")) == []
+
+
+def test_a_flow_replaced_during_synthesis_drops_the_clip(engine):
+    """合成期間使用者開了另一張卡的 AI 語音：舊的結果不能套到新的流程上，暫存檔要丟掉。"""
+    flow = Flow(engine)
+    cb = flow.callback("v:1")
+
+    async def replaced():
+        engine.gate = asyncio.Event()
+        task = asyncio.create_task(tts_bot.handle_voice(cb, flow.manager))
+        await asyncio.sleep(0.01)
+        msg, _ = message()
+        action = TTSAudioAction(action_type="tts_audio", field_name="Prompt_Audios", index="none", card_id="SC_1")
+        await tts_bot.start_tts(msg, flow.client, flow.manager, action)
+        engine.gate.set()
+        await task
+
+    run(replaced())
+    assert "過期或被新的取代" in sent(cb.message.edit_text)[-1]
+    cb.message.answer_audio.assert_not_awaited()
+    assert flow.state.action == TTSPhase.PICK
+    assert list(media_staging.root.glob("*.mp3")) == []
+
+
+# ---------------------------------------------------------------- 存進卡片
+
+
+def test_save_stores_the_clip_and_runs_add_audio(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    filename = flow.clip_name()
     service = note_service(return_value=None)
-    cb = save(manager, client, service)
-    stored = client.store_media_file.await_args.args[0]
+    cb = flow.save(service)
+    stored = flow.client.store_media_file.await_args.args[0]
     assert stored.filename == filename
     service.run_action.assert_awaited_once_with(
         7, "add_audio",
@@ -232,73 +352,122 @@ def test_save_stores_the_clip_and_runs_add_audio():
     )
     status = cb.message.answer.return_value
     assert sent(status.edit_text) == ["✅ 已加入參考範本（說話者：弦巻マキ）"]
-    assert manager.get_state(CHAT) is None
+    assert flow.state is None
     assert media_staging.read(filename) is None
 
 
-def test_a_second_save_tap_does_not_write_twice():
-    client = anki()
-    manager, _, _ = start(client=client)
-    generate(manager)
-    manager.get_state(CHAT).action = tts_bot.SAVING
+def test_a_second_save_tap_while_saving_does_not_write_twice(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+
+    async def both():
+        gate = asyncio.Event()
+
+        async def slow_write(*args):
+            await gate.wait()
+
+        service = note_service(side_effect=slow_write)
+        first = asyncio.create_task(tts_bot.handle_save(flow.callback("save"), flow.manager, flow.client, service))
+        await asyncio.sleep(0.01)
+        second = flow.callback("save")
+        await tts_bot.handle_save(second, flow.manager, flow.client, service)
+        gate.set()
+        await first
+        return second, service
+
+    second, service = run(both())
+    second.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
+    service.run_action.assert_awaited_once()
+    flow.client.store_media_file.assert_awaited_once()
+
+
+def test_an_expired_clip_asks_to_generate_again(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    media_staging.discard(flow.clip_name())
     service = note_service(return_value=None)
-    cb = save(manager, client, service)
+    cb = flow.save(service)
+    status = cb.message.answer.return_value
+    last = status.edit_text.await_args_list[-1]
+    assert "已經過期" in last.args[0] and "重新選角色" in last.args[0]
+    assert buttons(last.kwargs["reply_markup"])[0][1].endswith(":v:0")
     service.run_action.assert_not_awaited()
-    cb.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
+    flow.client.store_media_file.assert_not_awaited()
+    assert flow.state.action == TTSPhase.PICK
 
 
-def test_a_failed_save_undoes_the_stored_clip():
-    from app.core.exceptions import JsonItemChangedError
+def test_anki_unreachable_keeps_the_clip_so_saving_can_be_retried(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    filename = flow.clip_name()
+    flow.client.find_notes = mock.AsyncMock(return_value=[])  # 撤回前會查「有沒有筆記在用這個檔」
+    cb = flow.save(note_service(side_effect=AnkiConnectError("refused")))
+    status = cb.message.answer.return_value
+    last = status.edit_text.await_args_list[-1]
+    assert "音檔還在" in last.args[0]
+    assert buttons(last.kwargs["reply_markup"])[0] == ("💾 再存一次", f"tts:{flow.flow_id}:save")
+    assert flow.state.action == TTSPhase.PREVIEW
+    assert media_staging.read(filename) == b"ID3mp3"
+    flow.save(note_service(return_value=None))
+    assert flow.state is None
 
-    client = anki()
-    manager, _, _ = start(client=client)
-    generate(manager)
-    filename = manager.get_state(CHAT).extra["filename"]
-    client.find_notes = mock.AsyncMock(return_value=[])  # 撤回前會查「有沒有筆記在用這個檔」
-    service = note_service(side_effect=JsonItemChangedError("參考範本沒有這一筆，請重新整理卡片後再試。"))
-    cb = save(manager, client, service)
-    client.delete_media_file.assert_awaited_once_with(filename)
+
+def test_a_failed_save_undoes_the_stored_clip(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    filename = flow.clip_name()
+    flow.client.find_notes = mock.AsyncMock(return_value=[])
+    cb = flow.save(note_service(side_effect=JsonItemChangedError("參考範本沒有這一筆，請重新整理卡片後再試。")))
+    flow.client.delete_media_file.assert_awaited_once_with(filename)
     status = cb.message.answer.return_value
     assert sent(status.edit_text)[0].startswith("❌ 寫回 Anki 失敗：")
-    assert manager.get_state(CHAT) is None
+    assert flow.state is None
+    assert media_staging.read(filename) is None
+
+
+def test_an_unexpected_error_while_saving_ends_the_flow(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    filename = flow.clip_name()
+    flow.client.find_notes = mock.AsyncMock(return_value=[])
+    with pytest.raises(RuntimeError):
+        flow.save(note_service(side_effect=RuntimeError("bug")))
+    flow.client.delete_media_file.assert_awaited_once_with(filename)
+    assert flow.state is None
     assert media_staging.read(filename) is None
 
 
 # ---------------------------------------------------------------- 換角色與取消
 
 
-def test_pick_again_drops_the_clip_and_shows_the_voices():
-    manager, _, _ = start()
-    generate(manager)
-    filename = manager.get_state(CHAT).extra["filename"]
-    cb = callback("tts_pick")
-    run(tts_bot.handle_pick_again(cb, manager))
+def test_pick_again_drops_the_clip_and_shows_the_voices(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    filename = flow.clip_name()
+    cb = flow.press("pick")
     assert media_staging.read(filename) is None
-    state = manager.get_state(CHAT)
-    assert state.action == tts_bot.PICK
-    assert "filename" not in state.extra
+    assert flow.state.action == TTSPhase.PICK
+    assert "clip" not in flow.state.extra
     (call,) = cb.message.answer.await_args_list
-    assert buttons(call.kwargs["reply_markup"])[0] == ("⭐ 水奈瀬コウ", "tts_v:0")
+    assert buttons(call.kwargs["reply_markup"])[0] == ("⭐ 水奈瀬コウ", f"tts:{flow.flow_id}:v:0")
 
 
-def test_cancel_drops_the_clip_and_ends_the_flow():
-    manager, _, _ = start()
-    generate(manager)
-    filename = manager.get_state(CHAT).extra["filename"]
-    cb = callback("tts_cancel")
-    run(tts_bot.handle_cancel(cb, manager))
+def test_cancel_drops_the_clip_and_ends_the_flow(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    filename = flow.clip_name()
+    cb = flow.press("cancel")
     assert media_staging.read(filename) is None
-    assert manager.get_state(CHAT) is None
+    assert flow.state is None
     assert sent(cb.message.answer) == ["✖️ 已取消 AI 語音，卡片沒有變動。"]
 
 
-def test_cancel_while_saving_does_nothing():
-    manager, _, _ = start()
-    generate(manager)
-    manager.get_state(CHAT).action = tts_bot.SAVING
-    cb = callback("tts_cancel")
-    run(tts_bot.handle_cancel(cb, manager))
-    assert manager.get_state(CHAT) is not None
+def test_cancel_while_saving_does_nothing(engine):
+    flow = Flow(engine)
+    flow.press("v:1")
+    flow.state.action = TTSPhase.SAVING
+    cb = flow.press("cancel")
+    assert flow.state is not None
     cb.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
 
 

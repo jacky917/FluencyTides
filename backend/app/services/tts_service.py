@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from app.infrastructure.tts.base import TTSVoice
+from app.infrastructure.tts.base import LANGUAGE_NAMES, TTSVoice
 from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind, TTSNotSupportedError
 from app.infrastructure.tts.registry import TTSRegistry, get_registry
 from app.infrastructure.tts.retry import OnRetry, run_with_retry
@@ -33,10 +33,6 @@ from app.services.task_handlers.base import BaseHandler
 from app.services.task_handlers.shared.tts_source import TTSSource
 
 logger = logging.getLogger(__name__)
-
-#: The language names used in messages.
-#: 訊息裡用的語言名稱。
-LANGUAGE_NAMES: dict[str, str] = {"JA": "日文", "EN": "英文", "ZH": "中文"}
 
 
 @dataclass(frozen=True)
@@ -50,13 +46,30 @@ class VoiceChoice:
             文字與它的語言
         voices: the voices reading that language, default first; never empty
             能念這個語言的角色，預設角色排第一；不會是空的
-        default_voice: the full ID of the default voice (the first of ``voices``)
-            預設角色的完整 ID（``voices`` 的第一個）
     """
 
     source: TTSSource
-    voices: list[TTSVoice]
-    default_voice: str
+    voices: tuple[TTSVoice, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse an empty list of voices.
+
+        拒絕空的角色清單。
+
+        Raises:
+            ValueError: if ``voices`` is empty
+                若 ``voices`` 是空的
+        """
+        if not self.voices:
+            raise ValueError("VoiceChoice 至少要有一個角色")
+
+    @property
+    def default_voice(self) -> str:
+        """The full ID of the default voice (the first one).
+
+        預設角色的完整 ID（第一個）。
+        """
+        return self.voices[0].full_id
 
 
 @dataclass(frozen=True)
@@ -108,11 +121,11 @@ def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mappin
             若位置指到不存在的回答
         TTSNoTextError: if the position has no text
             若這個位置沒有文字
-        TTSNotSupportedError: if the card type or this position has no AI voice
-            若卡片類型或這個位置沒有 AI 語音
+        TTSNotSupportedError: if the card type, this position or the card's language has no AI voice
+            若卡片類型、這個位置或卡片的語言沒有 AI 語音
     """
-    resolver = handler.TTS_SOURCE
-    source = resolver(field_name, index, fields) if resolver is not None else None
+    spec = handler.TTS_SOURCE
+    source = spec.resolve(field_name, index, fields) if spec is not None else None
     if source is None:
         raise TTSNotSupportedError(f"這種卡片的「{field_name}」沒有 AI 語音。")
     return source
@@ -122,6 +135,12 @@ async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None
     """Return the voices that can read ``source``, default first.
 
     回傳能念 ``source`` 的角色，預設角色排第一。
+
+    When no voice reads the language and an engine is configured but broken, that is reported as a settings error
+    instead of "not supported", so a typo in ``.env`` is not mistaken for a missing feature.
+
+    沒有角色能念這個語言、而且有引擎設定了卻壞掉時，回報成設定錯誤而不是「不支援」，免得把 ``.env`` 打錯字誤會成功能
+    還沒有。
 
     Args:
         source: the text and its language
@@ -134,19 +153,24 @@ async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None
         可選的角色
 
     Raises:
-        TTSEngineError: if every engine reading the language fails to list its voices
-            若能念這個語言的引擎全部取不到角色清單
-        TTSNotSupportedError: if the card's language has no voice
-            若卡片的語言沒有任何角色
+        TTSEngineError: if every engine reading the language fails to list its voices (``UNREACHABLE`` and so on), or
+            an engine is misconfigured and no voice reads the language (``CONFIG``)
+            若能念這個語言的引擎全部取不到角色清單（``UNREACHABLE`` 等），或有引擎設定錯誤而沒有角色能念這個語言
+            （``CONFIG``）
+        TTSNotSupportedError: if no engine reads the card's language
+            若沒有引擎能念卡片的語言
     """
     registry = registry or get_registry()
-    if source.language is None:
-        raise TTSNotSupportedError("這張卡片的語言還不支援 AI 語音。")
     voices = await registry.voices(source.language)
     if not voices:
-        raise TTSNotSupportedError(f"{LANGUAGE_NAMES.get(source.language, source.language)}還不支援 AI 語音。")
-    default = registry.default_voice_id(source.language, voices) or voices[0].full_id
-    return VoiceChoice(source=source, voices=voices, default_voice=default)
+        broken = registry.misconfigured()
+        if broken:
+            status = broken[0]
+            raise TTSEngineError(
+                TTSFailureKind.CONFIG, f"語音引擎 {status.engine_id} 的設定有誤：{status.reason}", engine_id=status.engine_id
+            )
+        raise TTSNotSupportedError(f"{LANGUAGE_NAMES[source.language]}還不支援 AI 語音。")
+    return VoiceChoice(source=source, voices=tuple(voices))
 
 
 def avatar_for(voice: TTSVoice) -> str:
@@ -200,35 +224,36 @@ async def synthesize(
             若後端找不到或無法啟動 ffmpeg
         MediaTooLargeError: if the mp3 exceeds the audio size limit
             若 mp3 超過音檔的大小上限
-        TTSEngineError: if the synthesis fails after the retries the engine allows
-            若引擎允許的重試都用完後仍合成失敗
+        OSError: if the staging directory cannot be written
+            若暫存目錄寫不進去
+        TTSEngineError: if the engine cannot list its voices, is not enabled, or the synthesis still fails after the
+            retries the engine allows
+            若引擎取不到角色清單、沒有啟用，或引擎允許的重試都用完後仍合成失敗
         TTSNotSupportedError: if the voice does not exist or cannot read the language
             若角色不存在或念不了這個語言
     """
     registry = registry or get_registry()
-    language = source.language
     voice = await registry.find_voice(voice_id)
     if voice is None:
         raise TTSNotSupportedError(f"找不到角色 {voice_id}，請重新選擇。")
-    if language is None or language not in voice.languages:
-        raise TTSNotSupportedError(
-            f"{voice.name}念不了{LANGUAGE_NAMES.get(language or '', '這張卡片的語言')}，請換一個角色。"
-        )
+    if source.language not in voice.languages:
+        raise TTSNotSupportedError(f"{voice.name}念不了{LANGUAGE_NAMES[source.language]}，請換一個角色。")
     engine = registry.engine(voice.engine_id)
-    if engine is None:  # find_voice only returns voices of enabled engines. find_voice 只回傳啟用引擎的角色。
-        raise TTSEngineError(TTSFailureKind.CONFIG, f"語音引擎 {voice.engine_id} 沒有啟用。")
+    if engine is None:
+        # Defensive: find_voice only returns voices of enabled engines.
+        # 防禦性檢查：find_voice 只回傳啟用引擎的角色。
+        raise TTSEngineError(TTSFailureKind.CONFIG, f"語音引擎 {voice.engine_id} 沒有啟用。", engine_id=voice.engine_id)
     audio = await run_with_retry(
-        lambda: engine.synthesize(source.text, voice.voice_id, language),
+        lambda: engine.synthesize(source.text, voice.voice_id, source.language),
         engine.retry_policy(),
         deadline=engine.deadline,
         on_retry=on_retry,
         engine_id=engine.engine_id,
     )
     staged = await (media or MediaService()).stage_as_mp3(audio.data, audio.format)
-    logger.info("AI 語音：%s 念了 %d 字（%s），暫存為 %s", voice.full_id, len(source.text), language, staged["filename"])
+    logger.info(
+        "AI 語音：%s 念了 %d 字（%s），暫存為 %s", voice.full_id, len(source.text), source.language, staged["filename"]
+    )
     return SynthesizedAudio(
-        filename=str(staged["filename"]),
-        size=int(staged["size"]),  # type: ignore[call-overload]
-        speaker=voice.name,
-        avatar=avatar_for(voice),
+        filename=staged["filename"], size=staged["size"], speaker=voice.name, avatar=avatar_for(voice)
     )

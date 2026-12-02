@@ -41,7 +41,13 @@ from app.schemas.llm.expression import LLMExpressionCorrectionResult
 from app.core.config import settings
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.services.task_handlers.shared.anki_transaction import AnkiNoteTransaction
-from app.services.task_handlers.shared.tts_source import TTSSource, field_plain_text, guess_language, require_text
+from app.services.task_handlers.shared.tts_source import (
+    TTSSource,
+    TTSSourceSpec,
+    field_plain_text,
+    guess_language,
+    require_text,
+)
 
 if TYPE_CHECKING:
     from app.services.card_service import CardService
@@ -313,7 +319,7 @@ class ExpressionCorrectionHandler(BaseHandler):
     )
     ACTION_PARAMS = {"add_audio": _AddAudio}
     ACTION_MEDIA = {"add_audio": {"audio": "audio"}}
-    TTS_SOURCE = staticmethod(_tts_source)
+    TTS_SOURCE = TTSSourceSpec(_tts_source)
 
     @property
     @override

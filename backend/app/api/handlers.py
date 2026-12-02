@@ -521,14 +521,23 @@ async def update_json_field(
 
 
 _TTS_ERRORS = {
+    409: {"model": ErrorResponse, "description": "連結指的那一筆回答不在了（JSON_ITEM_CHANGED）"},
+    413: {"model": ErrorResponse, "description": "合成的語音轉成 mp3 後超過音檔上限（MEDIA_TOO_LARGE，只有生成會遇到）"},
     422: {
         "model": ErrorResponse,
-        "description": "這個位置不能念或沒有文字、這個語言沒有角色、角色念不了這個語言（TTS_NOT_SUPPORTED、TTS_NO_TEXT），"
-        "或語音服務拒絕這段文字（TTS_REJECTED）",
+        "description": "這個位置不能念或沒有文字、這個語言沒有角色、角色念不了這個語言（TTS_NOT_SUPPORTED、TTS_NO_TEXT）、"
+        "語音服務拒絕這段文字（TTS_REJECTED），或轉 mp3 失敗（MEDIA_CONVERT_FAILED）",
     },
-    409: {"model": ErrorResponse, "description": "連結指的那一筆回答不在了（JSON_ITEM_CHANGED）"},
-    502: {"model": ErrorResponse, "description": "語音服務出錯（TTS_UPSTREAM），或 AnkiConnect 連不上"},
-    503: {"model": ErrorResponse, "description": "連不上語音服務或設定有誤（TTS_UNREACHABLE、TTS_CONFIG）"},
+    429: {"model": ErrorResponse, "description": "語音服務太忙或額度用完（TTS_RATE_LIMITED、TTS_QUOTA）"},
+    502: {
+        "model": ErrorResponse,
+        "description": "語音服務出錯（TTS_UPSTREAM）、AnkiConnect 連不上，或欄位解析不了（ANKI_FIELD_CORRUPTED）",
+    },
+    503: {
+        "model": ErrorResponse,
+        "description": "連不上語音服務、引擎設定有誤（TTS_UNREACHABLE、TTS_CONFIG、TTS_OUTCOME_UNKNOWN），"
+        "或後端沒有 ffmpeg（MEDIA_CONVERTER_UNAVAILABLE）",
+    },
     504: {"model": ErrorResponse, "description": "語音服務太久沒回應（TTS_TIMEOUT）"},
 }
 
@@ -581,7 +590,7 @@ async def get_tts_choice(
     description=(
         "用一個角色合成這個位置的文字，轉成 mp3 放進上傳暫存區（24 小時），不寫進 Anki。"
         "試聽用 GET /media/{filename}；存進卡片用 POST …/actions/add_audio，audio 填 filename，"
-        "speaker、avatar 填回應裡的值。一句通常十幾秒，語音服務排隊時會更久。"
+        "speaker、avatar 填回應裡的值。一句通常幾秒到十幾秒，語音服務排隊時會更久（最多約 10 分鐘）。"
     ),
     responses={**_REFUSED, **_NOT_FOUND, **_TTS_ERRORS},
 )

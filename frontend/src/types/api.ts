@@ -238,7 +238,7 @@ export interface TtsChoice {
   text: string;
   language: 'ZH' | 'JA' | 'EN';
   /** 預設角色排第一；不會是空的。Default first; never empty. */
-  voices: TtsVoice[];
+  voices: [TtsVoice, ...TtsVoice[]];
   default_voice: string;
 }
 

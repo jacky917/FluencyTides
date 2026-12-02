@@ -209,7 +209,7 @@ if TYPE_CHECKING:
     from app.services.card_service import CardService
     from app.services.relation_service import RelationService
     from app.services.task_handlers.shared.recording_spec import RecordingEvaluation
-    from app.services.task_handlers.shared.tts_source import TTSSourceResolver
+    from app.services.task_handlers.shared.tts_source import TTSSourceSpec
 
 
 class BaseHandler(ABC):
@@ -309,7 +309,7 @@ class BaseHandler(ABC):
     MEDIA_FIELDS: ClassVar[Mapping[str, MediaKind]] = {}
     SEARCH_FIELDS: ClassVar[tuple[SearchField, ...]] = ()
     RECORDING_EVAL: ClassVar[RecordingEvaluation | None] = None
-    TTS_SOURCE: ClassVar[TTSSourceResolver | None] = None
+    TTS_SOURCE: ClassVar[TTSSourceSpec | None] = None
 
     def search_fields(self) -> tuple[SearchField, ...]:
         """Return the field buttons of the web field search.

@@ -540,7 +540,9 @@ export const FluencyTidesAPI = {
     }),
 
   /**
-   * 「AI 語音」：用一個角色合成，放進暫存區（不寫進 Anki）。一句通常十幾秒，語音服務排隊時更久，所以放寬逾時。
+   * 「AI 語音」：用一個角色合成，放進暫存區（不寫進 Anki）。逾時 700 秒：後端最多等
+   * `TTS_ENGINES__VOICEPEAK__TIMEOUT`（預設 600）加上重試與退避約 18 秒，再加轉 mp3 最多 90 秒；nginx 的
+   * `/api/` 是 720 秒。調高後端的 TIMEOUT 時這裡與 nginx 要一起調。
    * Synthesizes a card position into the staging area.
    * @param handlerName - handler 名稱。Handler name.
    * @param noteId - 筆記 ID。Note ID.
@@ -552,7 +554,7 @@ export const FluencyTidesAPI = {
     noteId: number,
     body: { field_name: string; index: string; voice: string },
   ): Promise<TtsClip> =>
-    apiClient.post(`/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/tts`, body, { timeout: 330_000 }),
+    apiClient.post(`/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/tts`, body, { timeout: 700_000 }),
 
   /**
    * 上傳一個檔案（`docs/wip/media_upload_FEAT_2026-10-20.md` D1、D2）：只放在後端的暫存區，不寫進 Anki。

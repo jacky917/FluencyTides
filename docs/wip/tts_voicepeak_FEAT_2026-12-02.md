@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-12-02 |
 | **性質** | 新增機能設計 + 實作工作項 |
-| **狀態** | 📝 設計定案（2026-12-02，§9 全部照建議），實作中 |
+| **狀態** | 🚧 P1～P5 完成、審查意見全部修正（2026-12-03），待合回 `main` 與上線 |
 | **分支** | `feat/tts-voicepeak`（從 `origin/main` `5250610` 開），做完合回 `main` |
 | **程式碼基準** | `origin/main` `5250610`（PR #80 頭像搬出版控之後） |
 | **範圍** | 後端：TTS 引擎層、VoicePeak 引擎、卡片「這個位置念什麼」、合成到暫存區、API；TG 的 `ttsaudio` 流程；網頁攔截 `ttsaudio` 與生成對話框；清掉舊的 `voicepeak_runner` |
@@ -69,110 +69,123 @@
 ## 4. 架構
 
 ```
-TG handler ─┐                       ┌─ engines/voicepeak.py ── VoicePeakService
+TG handler ─┐                         ┌─ engines/voicepeak.py ── VoicePeakService
             ├─ tts_service ─ registry ┤
-網頁 API ───┘   │                    └─ engines/<之後的引擎>.py
-               ├─ handler.tts_source(note, field, index) → (文字, 語言)
-               └─ MediaService（轉 mp3、放暫存區）
+網頁 API ───┘   │                      └─ engines/<之後的引擎>.py
+               ├─ handler.TTS_SOURCE.resolve(field_name, index, fields) → TTSSource(文字, 語言)
+               └─ MediaService.stage_as_mp3（轉 mp3、放暫存區）
 ```
 
 ### 4.1 引擎層 `app/infrastructure/tts/`
 
 | 檔案 | 內容 |
 |---|---|
-| `base.py` | `TTSVoice`（`engine_id`、`voice_id`、`name`、`languages`）；`TTSEngine` 抽象類別：`list_voices()`、`synthesize(text, voice_id, language) -> TTSAudio(data, format)`、`aclose()`；每個引擎附一個 pydantic 設定模型 `Settings`、一個預設的重試政策 |
-| `errors.py` | `TTSFailureKind`（八種，名字與值照抄 `v2` 的 `FailureKind`）、`TTSError(kind, message)`，`error_code = "TTS_" + kind.upper()` |
-| `retry.py` | `run_with_retry(operation, policy, *, deadline, on_retry)`：只重試政策允許的類型、指數退避、總時限、每次重試記 log 並回呼 `on_retry(attempt, total)` |
-| `registry.py` | 掃 `engines/` 底下的模組；讀 `settings.TTS_ENGINES`；建立啟用的引擎；合併角色目錄；`voice_for(full_id)` |
+| `base.py` | `Language`（`ZH`／`JA`／`EN`）與 `LANGUAGE_NAMES`；`VoiceRef`（`<引擎ID>:<角色ID>`，只有引擎 ID 轉小寫）；`TTSVoice`（`ref`、`name`、`languages`）；`TTSAudio`；`RetryPolicy`（建立時檢查次數不為負、`retry_on` 只能放可重試的類型；`total_backoff`）；`EngineSettings`（`extra="forbid"`、不可變）；`TTSEngine` 抽象類別：類別屬性 `SETTINGS`、`DEFAULT_LANGUAGES`、`DISPLAY_NAME`，方法 `retry_policy()`、`deadline`、`list_voices()`、`synthesize(text, voice_id, language)`、`aclose()` |
+| `errors.py` | `TTSFailureKind`（八種，名字、值、`retryable`、`may_have_run` 與 `v2` 的 `FailureKind` 相同）；`TTSError`（繼承 `FluencyTidesError`，全域例外處理器直接轉成 `ErrorResponse`）；`TTSEngineError(kind, message, *, engine_id)`，`error_code = f"TTS_{kind.name}"`；`TTSNotSupportedError`、`TTSNoTextError` |
+| `retry.py` | `run_with_retry(operation, policy, *, deadline, on_retry, engine_id)`：只重試政策允許的類型、指數退避、總時限（含退避）、每次重試與最後放棄時記 log，重試前回調 `on_retry(attempt, total)`；`operation` 自己拋的 `TimeoutError` 不會被當成總時限 |
+| `registry.py` | 掃 `engines/` 底下的模組；讀 `settings.TTS_ENGINES`；建立啟用的引擎（建構子失敗也只停用那一組）；`EngineStatus`（`reason is None` 才是可用，`disabled` 標出刻意停用）；`voices()`、`voices_with_failures()`、`find_voice()`、`default_voice_id()`、`misconfigured()` |
 | `engines/voicepeak.py` | VoicePeak 引擎（§4.3） |
 
-**自動發現**：`registry` 用 `pkgutil.iter_modules` 掃 `engines/`，每個模組宣告一個 `ENGINE` 類別，類型就是模組名。某個模組 import 失敗時，標成「不可用」並記 ERROR log，其他引擎照常；`GET /tts/voices` 的回應會列出不可用的引擎與原因。
+**自動發現**：`registry` 用 `pkgutil.iter_modules` 掃 `engines/`，每個模組宣告一個 `ENGINE` 類別，類型就是模組名。某個模組 import 失敗時，標成「不可用」並記 ERROR log，其他引擎照常；`GET /tts/voices` 的回應會列出每個引擎的狀態與原因。後端啟動時就建立 registry，設定錯誤當場出現在 log。
 
-**設定**：`TTS_ENGINES__<ID>__<欄位>`。`<ID>` 不分大小寫，轉成小寫；`TYPE` 不寫時等於 ID，所以 `TTS_ENGINES__VOICEPEAK__BASE_URL=…` 就會找到 `voicepeak.py`。同一種服務要開兩組時寫 `TTS_ENGINES__<另一個ID>__TYPE=voicepeak`。每組先用該引擎的 `Settings` 驗證；驗證失敗的那一組不啟用，log 指出是哪個引擎的哪個欄位。`ENABLED=false` 可以暫時關掉一組。
+**設定**：`TTS_ENGINES__<ID>__<欄位>`。`<ID>` 不分大小寫，轉成小寫；`TYPE` 不寫時等於 ID，所以 `TTS_ENGINES__VOICEPEAK__BASE_URL=…` 就會找到 `voicepeak.py`。同一種服務要開兩組時寫 `TTS_ENGINES__<另一個ID>__TYPE=voicepeak`；轉小寫後重複的 ID 只用第一組。每組先用該引擎的 `SETTINGS` 驗證；驗證失敗的那一組不啟用，log 指出是哪個引擎的哪個欄位。`ENABLED=false` 可以暫時關掉一組（記 INFO，不算設定錯誤）。
 
 **語言**：引擎類別寫自己能念的語言當預設（VoicePeak 是 `JA`）；`TTS_ENGINES__<ID>__LANGUAGES=JA,EN` 可以縮小或改寫。語言碼用三語卡現有的 `ZH`／`JA`／`EN`。
 
-**角色 ID**：對外一律是 `<引擎ID>:<角色ID>`，例如 `voicepeak:maki`。
+**角色 ID**：對外一律是 `<引擎ID>:<角色ID>`，例如 `voicepeak:maki`。引擎 ID 不分大小寫，角色 ID 照服務原樣。
 
-**預設角色**：`TTS_DEFAULT_VOICES__JA=voicepeak:maki`。沒設、或設的角色不存在時，用目錄裡第一個能念這個語言的角色。
+**預設角色**：`TTS_DEFAULT_VOICES__JA=voicepeak:maki`，在建立 registry 時解析，格式或語言碼錯的記一次 ERROR。沒設、或設的角色不在清單上時，用目錄裡第一個能念這個語言的角色（每個語言只記一次 WARNING）。
 
 ### 4.2 卡片這一層：「這個位置念什麼」
 
-每個有 TTS 按鈕的 handler 實作 `tts_source(fields, field_name, index) -> TTSSource(text, language)`；沒有實作的 handler 預設回 `None`，代表這張卡不支援。這一層完全不知道有哪些引擎。
+有 TTS 按鈕的 handler 宣告 `TTS_SOURCE = TTSSourceSpec(_tts_source)`（和 `RECORDING_EVAL` 一樣包在資料物件裡，函式不會被綁成方法）；`_tts_source(field_name, index, fields)` 回傳 `TTSSource(text, language)`，那個位置沒有按鈕時回 `None`。這一層完全不知道有哪些引擎。
 
-- 文字一律先去 HTML（沿用 `plain_text()` 的做法）、去前後空白；空字串時回「這個位置沒有文字可以念」。
+- 文字一律先去 HTML、去前後空白；空白時拋 `TTSNoTextError`。`TTSSource` 建立時也拒絕空白文字。
 - 語言的判斷：
-  - 口說教練：`Target_Language` 的主語言（`ja-JP` → `JA`、`en-*` → `EN`、`zh-*` → `ZH`），其他語言回 `None` 語言（等於不支援）。
+  - 口說教練：`Target_Language` 的主語言（`ja-JP` → `JA`、`en-*` → `EN`、`zh-*` → `ZH`）；空白或其他語言直接拋 `TTSNotSupportedError`，訊息帶上讀到的值。
   - 三語卡：欄位後綴。
   - 表達卡：§5 D4。
 
 ### 4.3 VoicePeak 引擎
 
-- 照搬呼叫端範例 `voicepeak.py` 的做法，但只留這次用得到的兩個呼叫：`GET /v1/voicepeak/voices`（快取在記憶體，失敗不快取）、`POST /v1/audio/speech`。
-- httpx：`retries=0`、連線逾時 5 秒、讀取逾時 `TIMEOUT`（預設 300 秒，涵蓋排隊）。
-- 錯誤分類（依狀態碼，不比對 `detail`）：
+- 照搬呼叫端範例 `voicepeak.py` 的做法，但只留這次用得到的兩個呼叫：`GET /v1/voicepeak/voices`（快取在記憶體；失敗或空清單都不快取；讀取逾時 10 秒，因為它不排隊）、`POST /v1/audio/speech`。
+- httpx：`retries=0`、連線逾時 5 秒、讀取逾時 `TIMEOUT`（預設 600 秒，契約 §2.6 建議涵蓋排隊的下限）。
+- 錯誤分類（依狀態碼與 422 的 `loc`，不比對 `detail`）：
 
   | 情況 | 類型 | 重試？ |
   |---|---|---|
   | 連線被拒、DNS 失敗、連線逾時 | `UNREACHABLE` | 重試（請求沒送到，重送安全） |
-  | 讀取逾時 | `TIMEOUT` | 不重試：服務可能還在排隊合成，再送會多排一次 |
-  | 400、422 | `REJECTED` | 不重試；訊息帶上 `detail`（給人看） |
-  | 404 | `CONFIG`（網址指錯了） | 不重試 |
-  | 500、其他 5xx、回應不是 wav、中途斷線 | `UPSTREAM` | 不重試：服務已經在內部重試過 3 次 |
+  | 等不到連線池的空位 | `UPSTREAM` | 不重試（再送也是排進同一個滿的連線池） |
+  | 讀取逾時 | `TIMEOUT` | 不重試：服務可能還在排隊合成，再送會多排一次；TG 也不提供「馬上重試」 |
+  | 400；422 指到 `input` 或沒有 `loc` | `REJECTED` | 不重試；訊息帶上 `detail`（給人看） |
+  | 422 指到 `voice` | `CONFIG`（角色已不在服務上；同時丟掉角色快取） | 不重試 |
+  | 422 指到其他欄位、401、403、404 | `CONFIG` | 不重試；記 ERROR |
+  | 429 | `RATE_LIMITED` | 不重試 |
+  | 500、其他 5xx、回應不是 wav、中途斷線 | `UPSTREAM` | 不重試：服務已經在內部重試過 3 次；訊息附上 `job_id`（有的話） |
 
-- 設定欄位：`BASE_URL`（必填）、`TIMEOUT`、`SPEED`（0.5–2.0，預設 1.0）、`LANGUAGES`、`ENABLED`。
-- 重試政策：只重試 `UNREACHABLE`，最多 2 次重試，退避 1 秒、2 秒，總時限 = `TIMEOUT` + 10 秒。
+- 設定欄位：`BASE_URL`（必填，要有主機名稱）、`TIMEOUT`、`SPEED`（0.5–2.0，預設 1.0）、`LANGUAGES`、`ENABLED`。
+- 重試政策：只重試 `UNREACHABLE`，最多 2 次重試，退避 1 秒、2 秒。總時限由政策算出：`TIMEOUT` ＋ 重試次數 × 連線逾時 ＋ 退避總和 ＋ 3 秒餘裕（預設 616 秒）。
 
 ### 4.4 錯誤代碼與訊息
 
 | 類型 | 錯誤代碼 | HTTP | 使用者看到的 |
 |---|---|---|---|
 | `UNREACHABLE` | `TTS_UNREACHABLE` | 503 | 「連不上語音服務（{引擎}），可能沒開機」 |
-| `TIMEOUT` | `TTS_TIMEOUT` | 504 | 「語音服務太久沒回應，可能正在排隊，稍後再試」 |
+| `TIMEOUT` | `TTS_TIMEOUT` | 504 | 「語音服務（{引擎}）超過 N 秒沒有回應，可能正在排隊，請過一兩分鐘再試」 |
 | `REJECTED` | `TTS_REJECTED` | 422 | 「這段文字念不了：{原因}」 |
-| `CONFIG` | `TTS_CONFIG` | 503 | 「語音服務的設定有誤：{原因}」 |
-| `UPSTREAM` | `TTS_UPSTREAM` | 502 | 「語音服務出錯，稍後再試」 |
-| 其他三種（`OUTCOME_UNKNOWN`、`RATE_LIMITED`、`QUOTA`） | 同規則 | 503／429 | VoicePeak 不會出現；留給之後的外部服務 |
+| `CONFIG` | `TTS_CONFIG` | 503 | 「語音服務（{引擎}）的設定有誤…」「這個角色已經不在語音服務上，請重新選擇角色」「語音引擎 {ID} 的設定有誤：{原因}」 |
+| `UPSTREAM` | `TTS_UPSTREAM` | 502 | 「語音服務（{引擎}）出錯（HTTP …），稍後再試」 |
+| `RATE_LIMITED` | `TTS_RATE_LIMITED` | 429 | 「語音服務（{引擎}）太忙，稍後再試」 |
+| `OUTCOME_UNKNOWN`、`QUOTA` | 同規則 | 503／429 | VoicePeak 不會出現；留給之後的外部服務 |
 
 另外兩個不是對外請求的錯誤：
 
 | 情況 | 錯誤代碼 | HTTP |
 |---|---|---|
-| 這張卡或這個位置不支援，或這個語言沒有任何角色 | `TTS_NOT_SUPPORTED` | 422 |
+| 這張卡或這個位置不支援，或這個語言沒有任何角色（而且沒有設定壞掉的引擎） | `TTS_NOT_SUPPORTED` | 422 |
 | 這個位置沒有文字 | `TTS_NO_TEXT` | 422 |
+
+有引擎設定了卻壞掉、而這個語言又沒有角色時，回 `TTS_CONFIG`（503），不說成「不支援」。
 
 ### 4.5 合成服務 `app/services/tts_service.py`（TG 與網頁共用）
 
-1. `source(note, field_name, index)`：找 handler → `tts_source` → `TTSSource`。
-2. `voices(language)`：這個語言能用的角色，預設角色排第一。
-3. `synthesize(source, voice_id, on_retry)`：檢查角色能念這個語言 → 引擎合成（走 `run_with_retry`）→ wav 轉 mp3 → 放進暫存區 → 回傳 `{filename, speaker, avatar}`。
+1. `source_for(handler, field_name, index, fields)`：`handler.TTS_SOURCE.resolve` → `TTSSource`。
+2. `voice_choice(source)`：這個語言能用的角色（`VoiceChoice`，預設角色排第一，`default_voice` 就是第一個）。
+3. `synthesize(source, voice_id, *, on_retry)`：檢查角色能念這個語言 → 引擎合成（走 `run_with_retry`）→ `MediaService.stage_as_mp3`（轉 mp3、放暫存區）→ 回傳 `SynthesizedAudio(filename, size, speaker, avatar)`。
    - `speaker` 是角色名（例如 `弦巻マキ`）；`avatar` 是 `AVATARS_DIR` 裡同名的頭像檔名，沒有就空白。
-   - 轉 mp3 用 `MediaService` 現有的轉檔（ffmpeg，90 秒逾時）：48 kHz 的 wav 10 秒約 1 MB，mp3 小很多，Anki 同步也快。
+   - 轉 mp3 用 `MediaService` 現有的轉檔（ffmpeg，90 秒逾時）：16 位元 48 kHz 單聲道的 wav 約是 128 kbps mp3 的六倍大，Anki 同步也快。這條路徑的錯誤訊息不會叫人「改上傳別的檔案」。
 
 ### 4.6 API（都在 `/api/v1`、`verify_api_key` 之後）
 
 | 方法與路徑 | 用途 | 回應 |
 |---|---|---|
 | `GET /handlers/{handler}/notes/{note_id}/tts?field_name=&index=` | 對話框打開時：要念的文字、語言、可選的角色、預設角色 | `{text, language, voices:[{id, name, avatar}], default_voice}` |
-| `POST /handlers/{handler}/notes/{note_id}/tts` | 生成：`{field_name, index, voice}` | 201 `{filename, kind:"audio", size, speaker, avatar}`；錯誤照 §4.4 |
-| `GET /tts/voices` | 診斷：所有角色、各引擎狀態（不可用的附原因） | `{voices, engines:[{id, type, available, reason}]}` |
+| `POST /handlers/{handler}/notes/{note_id}/tts` | 生成：`{field_name, index, voice}`（`voice` 要是 `<引擎ID>:<角色ID>`） | 201 `{filename, kind:"audio", size, speaker, avatar}`；錯誤照 §4.4 |
+| `GET /tts/voices` | 診斷：每個引擎的狀態，以及這次取不到角色清單的原因 | `{engines:[{id, type, available, reason, voices_error, error_code}], voices:[{id, name, languages}]}` |
 
 存進卡片沿用 `POST /handlers/{handler}/notes/{note_id}/actions/add_audio`，網頁不需要新的存檔路徑。生成的檔名是暫存區的 `web_audio_…`，所以 `committed_media` 的寫入與撤回都照舊。
 
+生成最久約 10 分鐘（服務排隊時），所以前端 `synthesizeTts` 的逾時是 700 秒，nginx 的 `/api/` `proxy_read_timeout` 是 720 秒。
+
 ### 4.7 TG 流程
 
-1. `/start ttsaudio-…`：找卡片 → `tts_service.source`。不支援或沒有角色時直接回原因。
-2. 回一則訊息：要念的文字（太長就截斷顯示），加角色按鈕（預設角色排第一，標 ⭐）與「取消」。狀態 `UserState(action="tts_pick_voice", card_id, extra={field_name, index})`。
-3. 按角色：同一則訊息改成「⏳ 生成語音中…（弦巻マキ）」，重試時改成「⏳ 重試中（2/3）…」。狀態先改成 `tts_generating`，這段期間再按任何按鈕都回「生成中，請稍候」。
-4. 生成成功：用 `send_audio` 傳 mp3 試聽，附按鈕「💾 存進卡片」「🔄 換角色重新生成」「✖️ 取消」。狀態 `tts_preview`，`extra` 記暫存檔名、說話者、頭像。
-5. 「存進卡片」：從暫存區讀出 → `store_media_file` 存進 Anki → `run_action("add_audio", …)` → 成功訊息，清掉狀態與暫存檔。`run_action` 失敗時撤回剛存的媒體檔（沿用 `undo_stored_media`）。
+1. `/start ttsaudio-…`：找卡片 → `tts_service.source_for` → `voice_choice`。不支援、沒有角色或連不上時直接回原因，不留下狀態。
+2. 回一則訊息：要念的文字（太長就截斷顯示），加角色按鈕（預設角色排第一，標 ⭐）與「取消」。階段 `TTSPhase.PICK` 存在 `UserState.action`，其餘內容（`_TTSFlow`：流程 ID、筆記、欄位、位置、文字與語言、角色清單、試聽檔）存在 `extra`。每個按鈕的 callback data 都是 `tts:{流程ID}:{動作}`，前一張卡的舊按鈕按了只會回「已過期」。
+3. 按角色：同一則訊息改成「⏳ 生成語音中…（弦巻マキ）」，重試時改成「⏳ 重試中（2/3）…」。階段先改成 `GENERATING`（在第一個 `await` 之前），並重新計算有效期限；這段期間再按任何按鈕都回「正在處理，請稍候」。
+4. 生成成功：用 `answer_audio` 傳 mp3 試聽，附按鈕「💾 存進卡片」「🔄 換角色重新生成」「✖️ 取消」。階段 `PREVIEW`。合成期間流程過期或被另一張卡取代時，丟掉剛合成的檔案並告知。
+5. 「存進卡片」：階段 `SAVING` → `committed_media` 把暫存檔存進 Anki，包住 `run_action("add_audio", …)`（失敗就撤回）→ 成功訊息，清掉狀態與暫存檔。
+   - 試聽檔已經過期：回「已經過期，請重新選角色生成」，附角色按鈕。
+   - Anki 暫時連不上：保留試聽檔，附「💾 再存一次」。
+   - 其他失敗：撤回、丟掉暫存檔、結束流程。
 6. 「換角色重新生成」回到第 2 步（舊的暫存檔丟掉）；「取消」丟掉暫存檔、清狀態。
-7. 生成失敗：訊息改成 §4.4 的文字，附「重試」與「換角色」「取消」。
+7. 生成失敗：訊息改成 §4.4 的文字，附「重試」「換角色」「取消」；逾時（可能還在排隊）不附「重試」。每次失敗都記 log（設定與服務本身的錯是 ERROR，其他是 WARNING）。
+8. 任何未預期的例外（Telegram 的錯誤、程式錯誤）都會把流程放回 `PICK`（生成時）或結束流程（存檔時），不會卡在「生成中」「存檔中」，再交給全域錯誤處理。
 
 ### 4.8 網頁
 
 - `ttsaudio` 加進 `WEB_DEEP_LINK_ACTIONS`；`planDeepLink` 新增 `tts-audio` 的計畫，`useCardDeepLinks` 打開 `TtsAudioDialog`。
-- `TtsAudioDialog`：顯示要念的文字 → 角色下拉（預設角色先選好）→「生成」→ `<audio>` 試聽 →「存進卡片」（`add_audio`，帶 `speaker`、`avatar`）／「重新生成」。生成中按鈕停用並顯示「生成中…」。錯誤顯示後端的訊息。
+- `TtsAudioDialog`：顯示要念的文字 → 角色下拉（預設角色先選好）→「生成」→ `<audio>` 試聽 →「存進卡片」（`add_audio`，參數由 `lib/tts.ts` 的 `ttsSaveParams` 組）／「重新生成」。生成中按鈕停用並顯示「生成中…」。
+- 錯誤：讀不到角色時顯示原因與「重試」；前端自己等太久（`ECONNABORTED`）時說「語音服務可能還在排隊」，不說連不到後端；試聽檔讀不到時顯示原因、停用「存進卡片」；存檔時試聽檔已過期就清掉試聽、請使用者重新生成。
 - 表達卡的 `index` 是 `none`：送 `add_audio` 時照送（handler 忽略）。
 
 ## 5. 設計決策
@@ -184,7 +197,7 @@ TG handler ─┐                       ┌─ engines/voicepeak.py ── Voice
 TG 與網頁都列出能念這個語言的角色，預設角色排第一、先選好。不做「一鍵用預設角色生成」的捷徑：多按一下成本很低，而且能看到要念的文字。
 
 ### D3 同步等結果（照建議）
-卡片上的句子都短，簡單合成十幾秒內會回來。直接等，不做背景 job；等太久照 §4.4 給 `TTS_TIMEOUT`。
+卡片上的句子都短，簡單合成幾秒到十幾秒會回來（實測一句約 5 秒）。直接等，不做背景 job；服務排隊時最多約 10 分鐘，超過照 §4.4 給 `TTS_TIMEOUT`。
 
 ### D4 表達卡的語言用文字判斷
 筆記上沒記目標語言（`target_language` 只進提示詞）。判斷規則：文字裡有平假名或片假名 → `JA`；沒有假名、有拉丁字母、沒有漢字 → `EN`；只有漢字 → `JA`（母卡牌組固定在 `日本語::外語糾錯`）。之後要更準可以加欄位，這裡先不改模板。
@@ -196,7 +209,7 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 情緒只有細調 job 支援，要輪詢、最少二十幾秒。第一版只用簡單合成與 `SPEED`；之後要情緒再在引擎裡加，外層不用動。
 
 ### D7 自帶小重試層，錯誤類型照抄 `v2`
-`main` 上沒有共用的重試層。這裡的 `TTSFailureKind` 名字、值、`retryable` 與 `v2` 的 `FailureKind` 一致，合併時 `TTSError` 可以直接換成 `v2` 的 `OutboundError` 子類別，`run_with_retry` 換成 `call()`。
+`main` 上沒有共用的重試層。這裡的 `TTSFailureKind` 名字、值、`retryable`、`may_have_run` 與 `v2` 的 `FailureKind` 一致（`test_tts_engines.py` 有測），合併時 `TTSError` 可以直接換成 `v2` 的 `OutboundError` 子類別，`run_with_retry` 換成 `call()`。
 
 ### D8 舊的 `voicepeak_runner` 刪掉
 連同 `schemas/voice.py` 的兩個 VOICEPEAK 模型、`config.py` 的三個 `VOICEPEAK_*` 欄位、`.env.example` 第 14 節的 VOICEPEAK 部分、README 的那一句。`schemas/voice.py` 的 `FfmpegMerge*` 還有人用，保留。
@@ -214,9 +227,9 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 
 ## 7. 之後加一個引擎要做什麼（以 OpenAI TTS 為例）
 
-1. 在 `app/infrastructure/tts/engines/` 加 `openai.py`：`ENGINE` 類別（固定角色清單、預設語言、合成、錯誤分類）與它的 `Settings`（`API_KEY`、`MODEL`…；要借用 LLM 端點的金鑰時加一個 `ENDPOINT` 欄位，在引擎裡讀 `LLM_ENDPOINTS`）。
+1. 在 `app/infrastructure/tts/engines/` 加 `openai.py`：`ENGINE` 類別（`DEFAULT_LANGUAGES`、`DISPLAY_NAME`、固定角色清單、`retry_policy()`、`deadline`、合成、錯誤分類）與它的設定模型（繼承 `EngineSettings`，指定給 `SETTINGS`；`API_KEY`、`MODEL`…；要借用 LLM 端點的金鑰時加一個 `ENDPOINT` 欄位，在引擎裡讀 `LLM_ENDPOINTS`）。
 2. 本機 `.env`（先備份）與 `.env.example` 加 `TTS_ENGINES__OPENAI__*`；正式機 `.env` 給 sudo 指令。
-3. 補它自己特有的測試。共用的契約測試會自動套到每個找到的引擎。
+3. 補它自己特有的測試。`test_every_discovered_engine_builds_from_its_own_settings` 會自動套到每個找到的引擎（設定模型建得起來、有能念的語言、重試政策只放可重試的類型）；它要的必填欄位寫進那個測試的 `required`。
 
 卡片、合成服務、API、TG、網頁、模板都不用動。
 
@@ -241,11 +254,47 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 | # | 風險 | 對策 |
 |---|---|---|
 | R1 | NAS 的容器連不到 VoicePeak 的 VM（不同網段或防火牆） | P5 從容器裡實際打 `/health`；連不到時 TG／網頁會回 `TTS_UNREACHABLE`，其他功能不受影響 |
-| R2 | 正式機的 `.env` 沒設 `TTS_ENGINES__VOICEPEAK__BASE_URL` | 沒設時沒有任何引擎，按鈕回「這個語言還不支援」；上線前給 sudo 指令 |
+| R2 | 正式機的 `.env` 沒設 `TTS_ENGINES__VOICEPEAK__BASE_URL` | 沒設時沒有任何引擎，按鈕回「日文還不支援 AI 語音」；設了但寫錯時回「語音引擎 … 的設定有誤」；上線前給 sudo 指令 |
 | R3 | 三個角色的頭像不在 NAS 上 | 沒有頭像時 `avatar` 空白，照樣能存；要不要放上 NAS 由你決定（授權只限個人使用） |
-| R4 | 暫存區在 `/tmp`，重新部署會清掉 | 和網頁上傳一樣；TG 試聽後過久才按「存進卡片」會回「已過期，請重新生成」 |
+| R4 | 暫存區在 `/tmp`，重新部署會清掉 | 和網頁上傳一樣；試聽後過久才按「存進卡片」，TG 回「試聽的音檔已經過期…請重新選角色生成」並附角色按鈕，網頁清掉試聽、請使用者重新生成 |
 | R5 | `v2` 合回 `main` 時的衝突 | D7；預期衝突在 `config.py`、`.env.example`，以及 TTS 換成共用層 |
 
 ## 11. 實作紀錄
 
-（實作時補上）
+分支 `feat/tts-voicepeak`，照「每階段只 commit，全部做完再總結審查」。
+
+| 階段 | commit | 內容 |
+|---|---|---|
+| 計畫書 | `06944a1` | 本文件 |
+| P1 | `afe06a1` | 引擎層、VoicePeak 引擎、設定欄位；刪掉 `voicepeak_runner` 與 `VOICEPEAK_*`；本機 `.env`（備份為 `backend/.env.bak-20261202-tts`）與 `.env.example` |
+| P2 | `a636407` | 三種卡的 `TTS_SOURCE`、`tts_service`、`MediaService.stage_as_mp3`、兩條 `/tts` 路由與 `GET /tts/voices` |
+| P3 | `73bb07e` | TG 的 `ttsaudio` 流程 |
+| P4 | `dd51090` | 網頁攔截 `ttsaudio`、`TtsAudioDialog` |
+| P5 | （本次） | 實機驗證、`/multi-review`、審查意見全部修正 |
+
+### 11.1 驗證
+
+- 網頁：用假 Anki（記憶體）＋真的 VoicePeakService 走完「點卡面 → 生成（約 5 秒）→ 試聽 → 存進卡片」，卡片寫入的音檔、說話者、頭像都對；英文卡回「英文還不支援 AI 語音」；指到卡片上沒有的欄位時提示卡面過時。沒有寫進真的 Anki。
+- NAS：正式機的後端容器連得到 `192.168.50.174:8000`（`/health` 200、三個角色），容器裡有 ffmpeg，頭像資料夾已掛載（PR #80）。
+- TG 只有單元測試，沒有在真的 Telegram 上試過。
+
+### 11.2 審查（`/multi-review`，五個面向）與修正
+
+| 審查者 | 主要發現 | 處理 |
+|---|---|---|
+| code-reviewer | 沒有 ≥80 分的問題；參考：nginx `/api/` 180 秒比合成逾時短 | nginx 改 720 秒、前端 700 秒、`TIMEOUT` 預設 600 秒 |
+| silent-failure-hunter | TG 遇到未預期例外時狀態卡住；TG 合成失敗沒記 log；422 指到 `voice` 被說成「文字念不了」；設定錯誤被說成「不支援」；暫存檔過期的訊息錯；ffmpeg 訊息叫人改上傳；空角色清單被永久快取；`except TimeoutError` 太寬；試聽讀取失敗被吞掉 | 全部照修（§4.3、§4.4、§4.7、§4.8） |
+| type-design-analyzer | 舊流程的按鈕會作用在新流程上（可能存錯卡）；角色 ID 與語言碼是裸字串；`TTS_SOURCE` 用 `staticmethod` 容易出錯 | 按鈕帶流程 ID；`VoiceRef`、`Language`；`TTSSourceSpec`；`EngineStatus`、`VoiceChoice`、`RetryPolicy` 在建立時檢查 |
+| pr-test-analyzer | 缺真正的並行連點測試、未預期例外、暫存檔過期、`stage_as_mp3` 實際走轉檔器、引擎串上重試層 | 都補上 |
+| comment-analyzer | `retry.py` 說網頁會顯示重試（實際沒有）；對話框說 GET 已在後端重試（實際沒有）；README 拿掉了「尚未接線」；計畫書與實作對不上 | 都改了，本文件 §4 依實作重寫 |
+
+### 11.3 和原本設計不同的地方
+
+- `TIMEOUT` 預設從 300 秒改成 600 秒（契約建議的下限），nginx 的 `/api/` 讀取逾時隨之放到 720 秒（只有一個 `location`，另開一個要重複注入 API 金鑰的設定，風險較大）。
+- TG 狀態除了階段字串，其他內容改成 `_TTSFlow` 一次讀寫；按鈕格式改成 `tts:{流程ID}:{動作}`。
+- `GET /tts/voices` 改成逐引擎回報取不到角色清單的原因。
+
+### 11.4 上線前要做的
+
+- 正式機後端的 `.env` 加 `TTS_ENGINES__VOICEPEAK__BASE_URL`（與 `TTS_DEFAULT_VOICES__JA`），sudo 指令另外給。
+- 三個角色的頭像要不要放上 NAS 的頭像資料夾，由使用者決定（授權只限個人使用）。

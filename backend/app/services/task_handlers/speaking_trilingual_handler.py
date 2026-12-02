@@ -65,7 +65,7 @@ from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
-from app.services.task_handlers.shared.tts_source import TTSSource, reference_text
+from app.services.task_handlers.shared.tts_source import TTSSource, TTSSourceSpec, reference_text
 from app.services.task_handlers.shared.speaking_actions import AddAudioParams, AddRecordingParams, DeleteEntryParams
 from app.services.task_handlers.shared.trilingual_familiarity import parse_familiarity
 from app.services.task_handlers.shared.trilingual_title import (
@@ -385,7 +385,7 @@ class SpeakingTrilingualHandler(BaseHandler):
     INTERNAL_ACTIONS = ("add_recording",)
     WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_TRILINGUAL, _recording_target)
-    TTS_SOURCE = staticmethod(_tts_source)
+    TTS_SOURCE = TTSSourceSpec(_tts_source)
     #: The web field-search buttons, the short title first. References are JSON holding both sentences and notes,
     #: so a "contains" match finds both.
     #: 網頁欄位搜尋的按鈕，短標題排第一個。參考答案是 JSON，句子與說明都在裡面，「包含」比對會一起找到。

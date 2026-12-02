@@ -188,6 +188,9 @@ describe('planDeepLink: speaking card', () => {
     expect(plan('ttsaudio-Prompt_Audios-none-SC_1', card, coach)).toEqual({ kind: 'tts-audio', field: 'Prompt_Audios', index: 'none' })
     // 欄位不在（卡面比筆記舊）就說卡面過時；要念什麼、能不能念交給後端
     expect(plan('ttsaudio-Answer_Audios-none-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    // 表達卡的連結位置一律是 none，原樣交給後端
+    const master = note({ Card_ID: 'SC_1', Answer_Audios: '[]' })
+    expect(plan('ttsaudio-Answer_Audios-none-SC_1', master, coach)).toEqual({ kind: 'tts-audio', field: 'Answer_Audios', index: 'none' })
     const corrupted = note({ Card_ID: 'SC_1', References: '[' }, { References: broken })
     const result = plan('ttsaudio-References-0-SC_1', corrupted, coach)
     expect(result.kind === 'error' && result.message).toContain('資料格式壞了')

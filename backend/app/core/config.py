@@ -13,12 +13,10 @@ other external services.
 Refactored from old/Anki/utils/config_manager.py with these improvements:
 - Adopted Pydantic V2 syntax (SettingsConfigDict).
 - Centralized env vars for all services (previously scattered per module).
-- Added speech-synthesis (TTS) engine settings fields.
 
 重構自 old/Anki/utils/config_manager.py，改進：
 - 使用 Pydantic V2 語法（SettingsConfigDict）。
 - 集中管理所有服務的環境變數（舊版散落在各模組中）。
-- 新增語音合成（TTS）引擎的設定欄位。
 
 Design decisions:
 - A global singleton ``settings`` is created when this module is imported,

@@ -12,6 +12,7 @@ TTS errors can become subclasses of its ``OutboundError`` without changing any e
 """
 
 from enum import StrEnum
+from types import MappingProxyType
 
 from app.core.exceptions.base import FluencyTidesError
 
@@ -49,10 +50,36 @@ class TTSFailureKind(StrEnum):
     REJECTED = "rejected"
     UPSTREAM = "upstream"
 
+    @property
+    def retryable(self) -> bool:
+        """Whether sending the same request again later can succeed.
 
-#: The HTTP status the API answers with for each kind.
-#: API 對每種類型回應的 HTTP 狀態碼。
-HTTP_STATUS: dict[TTSFailureKind, int] = {
+        同樣的請求稍後再送有沒有機會成功。
+
+        ``OUTCOME_UNKNOWN`` is not retryable: the result has to be checked first. The same set as ``v2``.
+
+        ``OUTCOME_UNKNOWN`` 不算：要先確認結果。和 ``v2`` 是同一組。
+        """
+        return self in _RETRYABLE
+
+    @property
+    def may_have_run(self) -> bool:
+        """Whether the service may have carried out the request when it fails this way.
+
+        以這種方式失敗時，對方有沒有可能已經執行了這個請求。
+        """
+        return self in _MAY_HAVE_RUN
+
+
+_RETRYABLE = frozenset(
+    {TTSFailureKind.UNREACHABLE, TTSFailureKind.TIMEOUT, TTSFailureKind.RATE_LIMITED, TTSFailureKind.UPSTREAM}
+)
+_MAY_HAVE_RUN = frozenset({TTSFailureKind.TIMEOUT, TTSFailureKind.OUTCOME_UNKNOWN, TTSFailureKind.UPSTREAM})
+
+
+#: The HTTP status the API answers with for each kind (read-only; covers every kind).
+#: API 對每種類型回應的 HTTP 狀態碼（唯讀；涵蓋每一種類型）。
+HTTP_STATUS = MappingProxyType({
     TTSFailureKind.UNREACHABLE: 503,
     TTSFailureKind.TIMEOUT: 504,
     TTSFailureKind.OUTCOME_UNKNOWN: 503,
@@ -61,7 +88,9 @@ HTTP_STATUS: dict[TTSFailureKind, int] = {
     TTSFailureKind.CONFIG: 503,
     TTSFailureKind.REJECTED: 422,
     TTSFailureKind.UPSTREAM: 502,
-}
+})
+if set(HTTP_STATUS) != set(TTSFailureKind):  # pragma: no cover - a programming error caught at import
+    raise RuntimeError("HTTP_STATUS 要涵蓋每一種 TTSFailureKind")
 
 
 class TTSError(FluencyTidesError):

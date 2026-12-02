@@ -12,18 +12,23 @@ adding an engine never touches the handlers (plan ``tts_voicepeak_FEAT_2026-12-0
 
 import html
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from app.core.exceptions import AnkiFieldCorruptedError, JsonItemChangedError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
+from app.infrastructure.tts.base import Language
 from app.infrastructure.tts.errors import TTSNoTextError
 
 _BREAK = re.compile(r"<\s*br\s*/?\s*>|</\s*(div|p|li)\s*>", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]+>")
-_KANA = re.compile(r"[぀-ヿㇰ-ㇿｦ-ﾟ]")
-_HAN = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+# Hiragana and katakana (U+3040–30FF), katakana phonetic extensions (U+31F0–31FF), half-width katakana (U+FF66–FF9F).
+# 平假名與片假名（U+3040–30FF）、片假名音標擴充（U+31F0–31FF）、半形片假名（U+FF66–FF9F）。
+_KANA = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
+# CJK extension A (U+3400–4DBF), unified ideographs (U+4E00–9FFF), compatibility ideographs (U+F900–FAFF).
+# 中日韓擴充 A（U+3400–4DBF）、統一漢字（U+4E00–9FFF）、相容漢字（U+F900–FAFF）。
+_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _LATIN = re.compile(r"[A-Za-z]")
 
 
@@ -36,19 +41,79 @@ class TTSSource:
     Attributes:
         text: the plain text; not blank
             純文字，不是空白
-        language: ``ZH``, ``JA`` or ``EN``; ``None`` when the card's language is none of them
-            ``ZH``、``JA`` 或 ``EN``；卡片的語言不是這三種時為 ``None``
+        language: the language of the text
+            文字的語言
     """
 
     text: str
-    language: str | None
+    language: Language
+
+    def __post_init__(self) -> None:
+        """Refuse blank text.
+
+        拒絕空白的文字。
+
+        Raises:
+            ValueError: if ``text`` is blank
+                若 ``text`` 是空白
+        """
+        if not self.text.strip():
+            raise ValueError("TTSSource 的文字不可為空白")
 
 
-#: Given the audio field, the slot index from the link (``none``/``last``/a number/a language code) and the note's
-#: fields (``{name: {"value": ...}}``), return the source, or ``None`` when that position has no TTS.
-#: 依音檔欄位、連結上的位置（``none``／``last``／數字／語言碼）與筆記欄位（``{名稱: {"value": ...}}``）回傳來源；
-#: 那個位置沒有 TTS 時回 ``None``。
-TTSSourceResolver = Callable[[str, str, Mapping[str, Any]], TTSSource | None]
+class TTSSourceResolver(Protocol):
+    """Tells what one card position reads aloud.
+
+    說出卡片某個位置要念什麼。
+    """
+
+    def __call__(self, field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSource | None:
+        """Return the source of a position, or ``None`` when that position has no AI voice.
+
+        回傳某個位置要念的內容；那個位置沒有 AI 語音時回傳 ``None``。
+
+        Args:
+            field_name: the field the audio goes into
+                音檔要寫進的欄位
+            index: the slot index from the link (``none``, ``last``, a number or a language code)
+                連結上的位置（``none``、``last``、數字或語言碼）
+            fields: the note's fields, ``{name: {"value": ...}}``
+                筆記欄位，``{名稱: {"value": ...}}``
+
+        Returns:
+            the source, or ``None`` for a position without an AI voice
+            要念的內容；沒有 AI 語音的位置為 ``None``
+
+        Raises:
+            AnkiFieldCorruptedError: if a JSON field cannot be parsed
+                若 JSON 欄位解析不了
+            JsonItemChangedError: if the index points at an answer that does not exist
+                若位置指到不存在的回答
+            TTSNoTextError: if the position has no text
+                若這個位置沒有文字
+            TTSNotSupportedError: if the card's language has no AI voice
+                若卡片的語言沒有 AI 語音
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class TTSSourceSpec:
+    """A handler's declaration that its card faces have "AI 語音" buttons (like ``RecordingEvaluation``).
+
+    handler 宣告「它的卡面有 AI 語音按鈕」（和 ``RecordingEvaluation`` 同樣的寫法）。
+
+    Wrapping the resolver in a data object keeps it a plain function: a function assigned directly to a class
+    attribute would be bound to the handler and receive it as its first argument.
+
+    把解析函式包在資料物件裡，它就一直是普通函式：直接指定給類別屬性的函式會被綁到 handler 上，第一個參數變成 handler。
+
+    Attributes:
+        resolve: tells what each position reads; see :class:`TTSSourceResolver`
+            說出每個位置要念什麼；見 ``TTSSourceResolver``
+    """
+
+    resolve: TTSSourceResolver
 
 
 def plain_text(value: object) -> str:
@@ -165,7 +230,7 @@ def reference_text(fields: Mapping[str, Any], field_name: str, index: str, what:
     return require_text(plain_text(item.get("content")), f"{what}第 {position + 1} 筆")
 
 
-def language_of_locale(locale: str) -> str | None:
+def language_of_locale(locale: str) -> Language | None:
     """Return the language code of a BCP-47 tag such as ``ja-JP``.
 
     回傳 BCP-47 語言標籤（例如 ``ja-JP``）的語言碼。
@@ -182,7 +247,7 @@ def language_of_locale(locale: str) -> str | None:
     return {"ja": "JA", "en": "EN", "zh": "ZH"}.get(primary)
 
 
-def guess_language(text: str) -> str:
+def guess_language(text: str) -> Language:
     """Guess whether an expression card's text is Japanese or English (plan D4).
 
     猜表達卡的文字是日文還是英文（計畫書 D4）。

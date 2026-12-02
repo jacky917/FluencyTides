@@ -1,10 +1,11 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Loader2, Sparkles, X } from 'lucide-react'
+import { Loader2, RotateCw, Sparkles, X } from 'lucide-react'
 import { FluencyTidesAPI } from '../../api/client'
 import { useNoteAction } from '../../hooks/useNoteAction'
 import { describeApiError } from '../../lib/apiError'
 import { FIELD_FOCUS } from '../../lib/interactionStyles'
+import { describeTtsError, isExpiredClip, ttsSaveParams } from '../../lib/tts'
 import type { TtsClip } from '../../types/api'
 import { Button } from '../ui/button'
 
@@ -14,7 +15,7 @@ interface TtsAudioDialogProps {
   noteId: number
   /** 音檔要寫進的欄位（卡面連結上的）。The audio field from the link. */
   fieldName: string
-  /** 卡面連結上的位置（`none`、數字或語言碼）。The slot from the link. */
+  /** 卡面連結上的位置（`none`、`last`、數字或語言碼）。The slot from the link. */
   index: string
   onClose: () => void
 }
@@ -31,19 +32,20 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
   const choice = useQuery({
     queryKey: ['tts-choice', handlerName, noteId, fieldName, index],
     queryFn: () => FluencyTidesAPI.getTtsChoice(handlerName, noteId, fieldName, index),
-    // 後端已經依語音服務的性質重試過；這裡再重試只會讓「服務沒開」更晚才顯示
+    // 失敗多半是服務沒開、卡片不支援或設定有誤，自動重試不會變好，只會讓錯誤更晚出現；要再試由使用者按「重試」
     retry: false,
     staleTime: 0,
   })
   const [voice, setVoice] = useState('')
   const [clip, setClip] = useState<TtsClip | null>(null)
+  const [expired, setExpired] = useState(false)
   const generate = useMutation({
     mutationFn: (voiceId: string) =>
       FluencyTidesAPI.synthesizeTts(handlerName, noteId, { field_name: fieldName, index, voice: voiceId }),
     onSuccess: setClip,
   })
   const save = useNoteAction(() => onClose())
-  const previewUrl = useStagedAudioUrl(clip?.filename ?? null)
+  const preview = useStagedAudioUrl(clip?.filename ?? null)
 
   useEffect(() => {
     if (choice.data && !voice) setVoice(choice.data.default_voice)
@@ -53,18 +55,30 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
   const onGenerate = () => {
     if (!voice || busy) return
     setClip(null)
+    setExpired(false)
     generate.mutate(voice)
   }
   const onSave = () => {
     if (!clip || busy) return
-    save.mutate({
-      handlerName,
-      noteId,
-      action: 'add_audio',
-      params: { field_name: fieldName, index, audio: clip.filename, speaker: clip.speaker, avatar: clip.avatar },
-      label: '存進卡片',
-      success: `已加上 AI 語音（${clip.speaker}）`,
-    })
+    save.mutate(
+      {
+        handlerName,
+        noteId,
+        action: 'add_audio',
+        params: ttsSaveParams(fieldName, index, clip),
+        label: '存進卡片',
+        success: `已加上 AI 語音（${clip.speaker}）`,
+      },
+      {
+        // 試聽檔不在暫存區了（超過一天或後端重新部署過）：要重新生成，不是重新上傳
+        onError: (error) => {
+          if (isExpiredClip(error)) {
+            setClip(null)
+            setExpired(true)
+          }
+        },
+      },
+    )
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     event.stopPropagation()
@@ -89,7 +103,13 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
             </p>
           )}
           {choice.error !== null && (
-            <p role="alert" className="text-sm text-destructive">{describeApiError(choice.error).message}</p>
+            <div className="space-y-2">
+              <p role="alert" className="text-sm text-destructive">{describeApiError(choice.error).message}</p>
+              <Button variant="outline" size="sm" onClick={() => choice.refetch()} disabled={choice.isFetching}>
+                {choice.isFetching ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RotateCw className="mr-2 h-4 w-4" />}
+                重試
+              </Button>
+            </div>
           )}
           {choice.data && (
             <>
@@ -117,17 +137,24 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
               </div>
               {generate.isPending && (
                 <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />生成中…（一句通常十幾秒，語音服務排隊時會更久）
+                  <Loader2 className="h-4 w-4 animate-spin" />生成中…（一句通常幾秒到十幾秒，語音服務排隊時會更久）
                 </p>
               )}
               {generate.error !== null && !generate.isPending && (
-                <p role="alert" className="text-sm text-destructive">{describeApiError(generate.error).message}</p>
+                <p role="alert" className="text-sm text-destructive">{describeTtsError(generate.error)}</p>
+              )}
+              {expired && (
+                <p role="alert" className="text-sm text-destructive">試聽的音檔已經過期（超過一天或後端重新部署過），請重新生成。</p>
               )}
               {clip && (
                 <div className="space-y-1">
                   <p className="text-sm font-medium">試聽（{clip.speaker}）</p>
-                  {previewUrl ? (
-                    <audio controls src={previewUrl} className="w-full" aria-label={`試聽 ${clip.speaker}`} />
+                  {preview.error !== null ? (
+                    <p role="alert" className="text-sm text-destructive">
+                      試聽檔讀不到：{describeApiError(preview.error).message}。請重新生成。
+                    </p>
+                  ) : preview.url ? (
+                    <audio controls src={preview.url} className="w-full" aria-label={`試聽 ${clip.speaker}`} />
                   ) : (
                     <span className="block h-10 w-full animate-pulse rounded bg-primary/10" aria-hidden="true" />
                   )}
@@ -145,7 +172,7 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
             </Button>
           )}
           {clip && (
-            <Button onClick={onSave} disabled={busy}>
+            <Button onClick={onSave} disabled={busy || preview.error !== null}>
               {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {save.isPending ? '寫入並同步中…' : '存進卡片'}
             </Button>
@@ -157,17 +184,19 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
 }
 
 /**
- * 暫存區音檔的播放網址（經 API 讀成 Blob，帶認證）；檔名換掉或卸載時釋放。
- * An object URL for a staged clip, read through the API with authentication.
+ * 暫存區音檔的播放網址（經 API 讀成 Blob，帶認證）；檔名換掉或卸載時釋放。讀不到（多半是已經過期）時不重試，
+ * 直接把錯誤交給呼叫端顯示。
+ * An object URL for a staged clip, read through the API with authentication; a failure is returned, not retried.
  * @param filename - 暫存區的檔名；null 時沒有網址。The staged name, or null.
- * @returns 網址；還沒讀到時為 null。The URL, or null while loading.
+ * @returns 網址（還沒讀到時為 null）與錯誤。The URL (null while loading) and the error.
  */
-function useStagedAudioUrl(filename: string | null): string | null {
-  const { data } = useQuery({
+function useStagedAudioUrl(filename: string | null): { url: string | null; error: unknown } {
+  const { data, error } = useQuery({
     queryKey: ['staged-media', filename],
     queryFn: () => FluencyTidesAPI.getStagedMedia(filename as string),
     enabled: filename !== null,
     staleTime: Infinity,
+    retry: false,
   })
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
@@ -179,5 +208,5 @@ function useStagedAudioUrl(filename: string | null): string | null {
     setUrl(objectUrl)
     return () => URL.revokeObjectURL(objectUrl)
   }, [data, filename])
-  return url
+  return { url, error: filename === null ? null : error }
 }

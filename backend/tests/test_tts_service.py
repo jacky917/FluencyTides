@@ -1,8 +1,9 @@
-"""AI 語音的卡片層、合成服務與 API（tts_voicepeak 計畫書 P2）。
+"""AI 語音的卡片層、合成服務、轉檔與 API（tts_voicepeak 計畫書 P2）。
 
 What each card position reads aloud and in which language, the synthesis service (voice choice, retry, staging,
-speaker and avatar), and the two endpoints under ``/handlers/{handler}/notes/{note_id}/tts``. Engines are fakes;
-Anki is the in-memory fake of the note-action tests; ffmpeg is replaced.
+speaker and avatar), the mp3 conversion of synthesized speech, and the endpoints under
+``/handlers/{handler}/notes/{note_id}/tts`` and ``/tts/voices``. Engines are fakes; Anki is the in-memory fake of the
+note-action tests; ffmpeg is replaced.
 """
 
 import json
@@ -10,27 +11,26 @@ from unittest import mock
 
 import pytest
 
-from app.core.exceptions import AnkiFieldCorruptedError, JsonItemChangedError
-from app.infrastructure.tts.base import RetryPolicy, TTSAudio, TTSEngine, TTSVoice
-from app.infrastructure.tts.errors import (
-    TTSEngineError,
-    TTSFailureKind,
-    TTSNotSupportedError,
-    TTSNoTextError,
+from app.core.config import settings
+from app.core.exceptions import (
+    AnkiFieldCorruptedError,
+    JsonItemChangedError,
+    MediaConverterUnavailableError,
+    MediaConvertFailedError,
+    MediaTooLargeError,
 )
-from app.infrastructure.tts.registry import TTSRegistry
+from app.infrastructure.ffmpeg.client import FfmpegError
+from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind, TTSNotSupportedError, TTSNoTextError
 from app.services import media_service, tts_service
+from app.services.media_service import MAX_MEDIA_BYTES, MediaService
 from app.services.media_staging import MediaStaging
 from app.services.task_handlers.registry import handler_registry
 from app.services.task_handlers.shared.tts_source import TTSSource, guess_language, language_of_locale, plain_text
-from tests.test_note_actions_api import ActionAnki, _coach, _error, _trilingual, avatars, client, staging  # noqa: F401
+from tests.test_media_upload import FakeConverter
+from tests.test_note_actions_api import _coach, _error, _trilingual, avatars, client, staging  # noqa: F401
 from tests.test_note_service import _model_note, _run
-
-WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 28
-
-
-def fields_of(note) -> dict:
-    return note.fields
+from app.infrastructure.tts.engines.voicepeak import VoicePeakEngine
+from tests.tts_fakes import FakeEngine, fake_registry, wav_bytes
 
 
 def source(note_type: str, field_name: str, index: str = "none", **values: str) -> TTSSource:
@@ -43,11 +43,12 @@ def source(note_type: str, field_name: str, index: str = "none", **values: str) 
 
 
 def test_expression_master_reads_the_reorganized_expression():
-    assert source("Expression_Master_Dark", "Answer_Audios", Reorganized_Expression="今日は<b>暑い</b>ですね", Correct_Answer="x") == TTSSource("今日は暑いですね", "JA")
+    values = {"Reorganized_Expression": "今日は<b>暑い</b>ですね", "Correct_Answer": "x"}
+    assert source("Expression_Master_Dark", "Answer_Audios", **values) == TTSSource("今日は暑いですね", "JA")
 
 
 def test_expression_master_falls_back_to_the_correct_answer():
-    assert source("Expression_Master_Dark", "Answer_Audios", Correct_Answer="It's hot today.").text == "It's hot today."
+    assert source("Expression_Master_Dark", "Answer_Audios", Correct_Answer="It's hot today.") == TTSSource("It's hot today.", "EN")
 
 
 def test_expression_micro_reads_the_target_phrase():
@@ -67,23 +68,29 @@ def test_coach_prompt_and_references_use_the_target_language():
     assert source("Speaking_Coach_Dark", "References", "none", **values).text == "よろしくお願いします"
 
 
-def test_coach_in_a_language_without_engines_has_no_language():
-    assert source("Speaking_Coach_Dark", "Prompt_Audios", Prompt="Hola", Target_Language="es-ES").language is None
+@pytest.mark.parametrize(
+    ("locale", "message"),
+    [("es-ES", "這張卡片的目標語言是 es-ES，還不支援 AI 語音。"), ("", "這張卡片沒有填目標語言（Target_Language）")],
+)
+def test_coach_in_a_language_without_ai_voice_says_which(locale, message):
+    with pytest.raises(TTSNotSupportedError) as caught:
+        source("Speaking_Coach_Dark", "Prompt_Audios", Prompt="Hola", Target_Language=locale)
+    assert caught.value.message.startswith(message)
 
 
 def test_a_reference_that_is_gone():
     with pytest.raises(JsonItemChangedError):
-        source("Speaking_Coach_Dark", "References", "5", References=json.dumps([{"content": "a"}]))
+        source("Speaking_Coach_Dark", "References", "5", References=json.dumps([{"content": "a"}]), Target_Language="ja-JP")
 
 
 def test_a_reference_that_is_not_an_object():
     with pytest.raises(AnkiFieldCorruptedError):
-        source("Speaking_Coach_Dark", "References", "0", References=json.dumps(["just text"]))
+        source("Speaking_Coach_Dark", "References", "0", References=json.dumps(["just text"]), Target_Language="ja-JP")
 
 
 def test_a_blank_reference():
     with pytest.raises(TTSNoTextError):
-        source("Speaking_Coach_Dark", "References", "0", References=json.dumps([{"content": " "}]))
+        source("Speaking_Coach_Dark", "References", "0", References=json.dumps([{"content": " "}]), Target_Language="ja-JP")
 
 
 def test_trilingual_reads_the_answer_in_the_field_language():
@@ -105,9 +112,22 @@ def test_positions_without_a_button_are_not_supported(note_type, field_name):
         source(note_type, field_name)
 
 
+def test_every_handler_declares_its_source_as_a_plain_function():
+    """TTS_SOURCE 從 handler 實例取用時不能被綁成方法（參數會錯位）：包在 TTSSourceSpec 裡。"""
+    for handler in handler_registry.all_handlers():
+        spec = handler.TTS_SOURCE
+        if spec is not None:
+            assert spec.resolve("No_Such_Field", "none", {}) is None, handler.handler_name
+
+
+def test_a_source_needs_text():
+    with pytest.raises(ValueError):
+        TTSSource("  ", "JA")
+
+
 @pytest.mark.parametrize(
     ("text", "language"),
-    [("こんにちは", "JA"), ("本日休業", "JA"), ("Good morning!", "EN"), ("カフェでcoffee", "JA"), ("2026", "JA")],
+    [("こんにちは", "JA"), ("本日休業", "JA"), ("Good morning!", "EN"), ("カフェでcoffee", "JA"), ("ｶﾀｶﾅ", "JA"), ("2026", "JA")],
 )
 def test_expression_language_is_guessed_from_the_text(text, language):
     assert guess_language(text) == language
@@ -125,49 +145,24 @@ def test_plain_text_decodes_entities_and_keeps_line_breaks():
 # ---------------------------------------------------------------- 合成服務
 
 
-class FakeEngine(TTSEngine):
-    DEFAULT_LANGUAGES = frozenset({"JA"})
-    DISPLAY_NAME = "FAKE"
-    failures: list = []
-    calls: list = []
-
-    def retry_policy(self):
-        return RetryPolicy(retry_on=frozenset({TTSFailureKind.UNREACHABLE}), max_retries=2, base_delay=0)
-
-    @property
-    def deadline(self):
-        return 5.0
-
-    async def list_voices(self):
-        return [TTSVoice(self.engine_id, "maki", "弦巻マキ", self.languages), TTSVoice(self.engine_id, "kou", "水奈瀬コウ", self.languages)]
-
-    async def synthesize(self, text, voice_id, language):
-        self.calls.append((text, voice_id, language))
-        if self.failures:
-            raise self.failures.pop(0)
-        return TTSAudio(WAV, "wav")
-
-
 @pytest.fixture
-def engine():
-    FakeEngine.failures = []
-    FakeEngine.calls = []
-    return FakeEngine
-
-
-@pytest.fixture
-def registry(engine):
-    reg = TTSRegistry({"fake": {}}, {"JA": "fake:kou"}, engine_types={"fake": engine})
+def registry():
+    reg = fake_registry()
     with mock.patch.object(tts_service, "get_registry", return_value=reg):
         yield reg
+
+
+@pytest.fixture
+def engine(registry) -> FakeEngine:
+    return registry.engine("fake")
 
 
 @pytest.fixture
 def mp3(monkeypatch):
     converted = []
 
-    async def to_mp3(self, data, detected):
-        converted.append((data, detected))
+    async def to_mp3(self, data, detected, *, purpose="upload"):
+        converted.append((data, detected, purpose))
         return b"ID3mp3"
 
     monkeypatch.setattr(media_service.MediaService, "_to_mp3", to_mp3)
@@ -177,63 +172,86 @@ def mp3(monkeypatch):
 JA = TTSSource("こんにちは", "JA")
 
 
+def media(tmp_path) -> MediaService:
+    return MediaService(staging=MediaStaging(tmp_path / "s"))
+
+
 def test_voice_choice_puts_the_default_first(registry):
     choice = _run(tts_service.voice_choice(JA))
     assert [voice.full_id for voice in choice.voices] == ["fake:kou", "fake:maki"]
     assert choice.default_voice == "fake:kou"
 
 
-@pytest.mark.parametrize(
-    ("src", "message"),
-    [(TTSSource("Hello", "EN"), "英文還不支援 AI 語音。"), (TTSSource("Hola", None), "這張卡片的語言還不支援 AI 語音。")],
-)
-def test_voice_choice_for_a_language_without_voices(registry, src, message):
+def test_voice_choice_for_a_language_without_voices(registry):
     with pytest.raises(TTSNotSupportedError) as caught:
-        _run(tts_service.voice_choice(src))
-    assert caught.value.message == message
+        _run(tts_service.voice_choice(TTSSource("Hello", "EN")))
+    assert caught.value.message == "英文還不支援 AI 語音。"
 
 
-def test_synthesize_stages_an_mp3_with_speaker_and_avatar(registry, engine, mp3, tmp_path, avatars):
+def test_a_broken_engine_is_reported_as_a_settings_error_not_as_unsupported():
+    """.env 打錯（例如 BASE_URL 少了 http://）不能被說成「日文還不支援」。"""
+    reg = fake_registry({"voicepeak": {"BASE_URL": "vp.test:8000"}}, voicepeak=VoicePeakEngine)
+    with pytest.raises(TTSEngineError) as caught:
+        _run(tts_service.voice_choice(JA, registry=reg))
+    assert caught.value.error_code == "TTS_CONFIG"
+    assert "BASE_URL" in caught.value.message
+
+
+def test_no_engine_at_all_is_still_unsupported():
+    with pytest.raises(TTSNotSupportedError):
+        _run(tts_service.voice_choice(JA, registry=fake_registry({})))
+
+
+def test_an_engine_turned_off_is_still_unsupported():
+    with pytest.raises(TTSNotSupportedError):
+        _run(tts_service.voice_choice(JA, registry=fake_registry({"fake": {"ENABLED": "false"}})))
+
+
+def test_a_service_that_is_off_is_not_reported_as_unsupported():
+    with pytest.raises(TTSEngineError) as caught:
+        _run(tts_service.voice_choice(JA, registry=fake_registry({"down": {}})))
+    assert caught.value.error_code == "TTS_UNREACHABLE"
+
+
+def test_synthesize_stages_an_mp3_with_speaker_and_avatar(engine, mp3, tmp_path, avatars):
     (avatars / "弦巻マキ.jpg").write_bytes(b"\xff\xd8\xff\xe0jpeg")
-    staging = MediaStaging(tmp_path / "s")
-    clip = _run(tts_service.synthesize(JA, "fake:maki", media=media_service.MediaService(staging=staging)))
+    service = media(tmp_path)
+    clip = _run(tts_service.synthesize(JA, "fake:maki", media=service))
     assert engine.calls == [("こんにちは", "maki", "JA")]
-    assert mp3 == [(WAV, "wav")]
+    assert mp3 == [(wav_bytes(), "wav", "tts")]
     assert clip.speaker == "弦巻マキ"
     assert clip.avatar == "弦巻マキ.jpg"
     assert clip.filename.startswith("web_audio_") and clip.filename.endswith(".mp3")
-    assert staging.read(clip.filename) == b"ID3mp3"
+    assert service.staging.read(clip.filename) == b"ID3mp3"
     assert clip.size == len(b"ID3mp3")
 
 
 def test_synthesize_without_an_avatar_leaves_it_blank(registry, mp3, tmp_path, avatars):
-    clip = _run(tts_service.synthesize(JA, "fake:kou", media=media_service.MediaService(staging=MediaStaging(tmp_path))))
-    assert clip.avatar == ""
+    assert _run(tts_service.synthesize(JA, "fake:kou", media=media(tmp_path))).avatar == ""
 
 
-def test_synthesize_retries_and_reports_progress(registry, engine, mp3, tmp_path):
+def test_synthesize_retries_and_reports_progress(engine, mp3, tmp_path):
     engine.failures = [TTSEngineError(TTSFailureKind.UNREACHABLE, "off")]
     progress = []
 
     async def on_retry(attempt, total):
         progress.append((attempt, total))
 
-    _run(tts_service.synthesize(JA, "fake:maki", on_retry=on_retry, media=media_service.MediaService(staging=MediaStaging(tmp_path))))
+    _run(tts_service.synthesize(JA, "fake:maki", on_retry=on_retry, media=media(tmp_path)))
     assert progress == [(2, 3)]
     assert len(engine.calls) == 2
 
 
-def test_a_rejected_text_is_not_retried_and_nothing_is_staged(registry, engine, mp3, tmp_path):
+def test_a_rejected_text_is_not_retried_and_nothing_is_staged(engine, mp3, tmp_path):
     engine.failures = [TTSEngineError(TTSFailureKind.REJECTED, "這段文字念不了：x")]
-    staging = MediaStaging(tmp_path / "s")
     with pytest.raises(TTSEngineError) as caught:
-        _run(tts_service.synthesize(JA, "fake:maki", media=media_service.MediaService(staging=staging)))
+        _run(tts_service.synthesize(JA, "fake:maki", media=media(tmp_path)))
     assert caught.value.error_code == "TTS_REJECTED"
     assert len(engine.calls) == 1
     assert mp3 == []
 
 
-@pytest.mark.parametrize("voice", ["fake:nobody", "other:maki", "maki"])
+@pytest.mark.parametrize("voice", ["fake:nobody", "other:maki", "maki", "fake:MAKI"])
 def test_unknown_voices_are_refused(registry, voice):
     with pytest.raises(TTSNotSupportedError):
         _run(tts_service.synthesize(JA, voice))
@@ -243,6 +261,45 @@ def test_a_voice_that_cannot_read_the_language_is_refused(registry):
     with pytest.raises(TTSNotSupportedError) as caught:
         _run(tts_service.synthesize(TTSSource("Hello", "EN"), "fake:maki"))
     assert caught.value.message == "弦巻マキ念不了英文，請換一個角色。"
+
+
+# ---------------------------------------------------------------- 轉 mp3（真的走轉檔器，只是不呼叫 ffmpeg）
+
+
+def test_synthesized_wav_goes_through_the_converter(tmp_path):
+    converter = FakeConverter()
+    service = MediaService(MediaStaging(tmp_path), converter_factory=lambda: converter)
+    staged = _run(service.stage_as_mp3(wav_bytes(), "wav"))
+    assert converter.sources[0][0] == "upload.wav"
+    assert converter.sources[0][1] == wav_bytes()
+    assert staged["filename"].endswith(".mp3")
+    assert staged["kind"] == "audio"
+
+
+def test_an_mp3_over_the_limit_is_refused(tmp_path):
+    converter = FakeConverter(result=b"\xff" * (MAX_MEDIA_BYTES["audio"] + 1))
+    service = MediaService(MediaStaging(tmp_path), converter_factory=lambda: converter)
+    with pytest.raises(MediaTooLargeError):
+        _run(service.stage_as_mp3(wav_bytes(), "wav"))
+
+
+def test_without_ffmpeg_the_message_does_not_ask_to_upload_another_file(tmp_path):
+    def missing():
+        raise FileNotFoundError("ffmpeg")
+
+    service = MediaService(MediaStaging(tmp_path), converter_factory=missing)
+    with pytest.raises(MediaConverterUnavailableError) as caught:
+        _run(service.stage_as_mp3(wav_bytes(), "wav"))
+    assert "上傳" not in caught.value.message
+    assert "AI 語音" in caught.value.message
+
+
+def test_a_failed_conversion_asks_to_generate_again(tmp_path):
+    converter = FakeConverter(error=FfmpegError("bad", return_code=1, stderr_output="bad"))
+    service = MediaService(MediaStaging(tmp_path), converter_factory=lambda: converter)
+    with pytest.raises(MediaConvertFailedError) as caught:
+        _run(service.stage_as_mp3(wav_bytes(), "wav"))
+    assert "重新生成" in caught.value.message
 
 
 # ---------------------------------------------------------------- API
@@ -300,9 +357,10 @@ def test_synthesize_then_save_with_add_audio(client, registry, mp3, coach_ja, av
         (TTSFailureKind.REJECTED, 422),
         (TTSFailureKind.UPSTREAM, 502),
         (TTSFailureKind.CONFIG, 503),
+        (TTSFailureKind.RATE_LIMITED, 429),
     ],
 )
-def test_engine_failures_become_error_codes(client, registry, engine, mp3, coach_ja, kind, status):
+def test_engine_failures_become_error_codes(client, engine, mp3, coach_ja, kind, status):
     engine.failures = [TTSEngineError(kind, "x")] * 3
     response = client.post(tts_url("speaking_coach", coach_ja), json={"field_name": "Prompt_Audios", "voice": "fake:maki"})
     assert _error(response) == (status, f"TTS_{kind.name}")
@@ -314,9 +372,20 @@ def test_a_language_without_voices_is_422(client, registry):
     assert _error(response) == (422, "TTS_NOT_SUPPORTED")
 
 
+def test_a_position_without_text_is_422(client, registry):
+    client.anki.notes[7] = _coach(7, Prompt="", Target_Language="ja-JP")
+    response = client.get(tts_url("speaking_coach", 7), params={"field_name": "Prompt_Audios"})
+    assert _error(response) == (422, "TTS_NO_TEXT")
+
+
 def test_a_note_of_another_handler_is_refused(client, registry, coach_ja):
     response = client.get(tts_url("speaking_trilingual", coach_ja), params={"field_name": "References"})
     assert _error(response) == (400, "NOTE_NOT_OWNED_BY_HANDLER")
+
+
+def test_a_handler_whose_audio_cannot_be_saved_from_the_web_is_refused(client, registry):
+    response = client.get(tts_url("person_profile", 3), params={"field_name": "Photo"})
+    assert _error(response) == (400, "HANDLER_OPERATION_UNSUPPORTED")
 
 
 def test_a_stale_reference_is_409(client, registry, coach_ja):
@@ -324,27 +393,38 @@ def test_a_stale_reference_is_409(client, registry, coach_ja):
     assert _error(response) == (409, "JSON_ITEM_CHANGED")
 
 
-def test_unknown_body_fields_are_refused(client, registry, coach_ja):
-    response = client.post(tts_url("speaking_coach", coach_ja), json={"field_name": "Prompt_Audios", "voice": "fake:maki", "extra": 1})
-    assert response.status_code == 422
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"field_name": "Prompt_Audios", "voice": "fake:maki", "extra": 1},
+        {"field_name": "Prompt_Audios", "voice": "maki"},
+        {"field_name": "Prompt_Audios", "voice": "fake:"},
+    ],
+)
+def test_malformed_bodies_are_refused(client, registry, coach_ja, body):
+    assert client.post(tts_url("speaking_coach", coach_ja), json=body).status_code == 422
 
 
 def test_status_lists_engines_and_voices(client):
-    reg = TTSRegistry({"fake": {}, "broken": {"TYPE": "nothing"}}, {}, engine_types={"fake": FakeEngine})
+    reg = fake_registry({"fake": {}, "broken": {"TYPE": "nothing"}})
     with mock.patch("app.api.tts.get_registry", return_value=reg):
         body = client.get("/api/v1/tts/voices").json()
-    assert [(e["id"], e["available"]) for e in body["engines"]] == [("fake", True), ("broken", False)]
+    assert [(e["id"], e["available"], e["voices_error"]) for e in body["engines"]] == [("fake", True, ""), ("broken", False, "")]
+    assert "沒有 nothing" in body["engines"][1]["reason"]
     assert [v["id"] for v in body["voices"]] == ["fake:maki", "fake:kou"]
-    assert body["voices_error"] == ""
 
 
-def test_status_reports_a_service_that_is_off(client):
-    class Down(FakeEngine):
-        async def list_voices(self):
-            raise TTSEngineError(TTSFailureKind.UNREACHABLE, "連不上語音服務（FAKE），可能沒開機")
-
-    reg = TTSRegistry({"down": {}}, {}, engine_types={"down": Down})
+def test_status_shows_which_engine_cannot_be_reached(client):
+    reg = fake_registry({"fake": {}, "down": {}})
     with mock.patch("app.api.tts.get_registry", return_value=reg):
         body = client.get("/api/v1/tts/voices").json()
-    assert body["voices"] == []
-    assert body["voices_error"] == "連不上語音服務（FAKE），可能沒開機"
+    down = next(e for e in body["engines"] if e["id"] == "down")
+    assert down["available"] is True
+    assert down["error_code"] == "TTS_UNREACHABLE"
+    assert down["voices_error"] == "連不上語音服務（FAKE），可能沒開機"
+    assert [v["id"] for v in body["voices"]] == ["fake:maki", "fake:kou"]
+
+
+def test_the_status_endpoint_needs_the_api_key(client):
+    with mock.patch.object(settings, "API_SECRET_KEY", "s3cret"):
+        assert client.get("/api/v1/tts/voices").status_code == 401
