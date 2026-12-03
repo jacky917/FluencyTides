@@ -1598,13 +1598,13 @@ networks:
 
 | 事項 | 為什麼還沒驗證 | 什麼時候會知道 |
 |---|---|---|
-| 服務的映像建不建得起來 | 開發機沒有裝 Docker | 第一次在正式機執行 `./deploy_remote.sh llm-service` 時（§9.0 第 3 步）。那一步不影響正在跑的後端 |
-| 映像裡的 Claude Code CLI 能不能用 token 認證 | 同上，而且要花一點額度 | §9.0 第 4 步的 `probe=auth`，要你同意才跑 |
-| `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`，沒有實際連過正式機 | 同上 |
+| ~~服務的映像建不建得起來~~ | 2026-12-04 已在正式機上建起來，跑成測試容器 `fluencytides-v2-llm-service`（§14.5） | |
+| ~~映像裡的 Claude Code CLI 能不能用 token 認證~~ | 2026-12-04 在測試容器裡真的生成過 70 次（§14.5） | |
+| `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`。§14.5 的測試容器是另外用 compose 建的，沒有經過這支腳本 | 第一次用它部署正式的服務容器時（§9.0 第 3 步） |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
 | 後端與服務在容器裡接起來跑 | 2026-12-03 已在桌機用 uvicorn 把兩個行程接起來、真的生成過（§14.4）；還沒有在容器與 Docker 網路裡跑過 | §9.0 在正式機布建時 |
-| `anthropic` 類端點的拒答與高 effort（N1） | 2026-12-03 在桌機真的呼叫過（§14.4），一般的結構化與純文字都成功；拒答、被截斷、高 effort 跑很久的情況沒有遇到 | 實際使用時。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
+| `anthropic` 類端點的拒答與高 effort（N1） | 2026-12-03 在桌機、2026-12-04 在正式機的測試容器真的呼叫過（§14.4、§14.5），14 個模型的每種 effort 都試過；拒答、被截斷、高 effort 跑很久的情況沒有遇到 | 實際使用時。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |
 
@@ -1656,6 +1656,79 @@ sudo grep -n '^STT_LLM_MODEL_NAME=' /DATA/AppData/FluencyTides/backend/.env
 |---|---|
 | `/v1/status` 的 `claude-code` 細節裡的 `effort` 是試建客戶端用的值（白名單第一個模型的第一個 effort），不是預設 effort | 只是顯示容易誤會，生成照預設 effort 走 |
 | 預設 effort 沒有設定時，錯誤訊息寫「預設值（`LLM_ENDPOINTS__ANTHROPIC__EFFORT`）不在白名單內」 | 措辭容易誤會成「設了一個錯的值」 |
+
+### 14.5 正式機上的測試容器與全模型實測（2026-12-04）
+
+**測試容器**
+
+在正式機上另外建了一個服務的容器，用 `c35a664` 的程式在正式機上建映像。正式的 `fluencytides-backend`、`fluencytides-frontend` 兩個容器沒有動，`main` 也沒有動。這次沒有用 `deploy_remote.sh`：它會建 `:latest` 標籤、用正式的容器名，跟「不影響現有容器」衝突。
+
+| 項目 | 測試容器 | 正式的（之後才建） |
+|---|---|---|
+| 容器名 | `fluencytides-v2-llm-service` | `fluencytides-llm-service` |
+| 映像 | `fluencytides-v2/llm-service:c35a664`（只在正式機本機，不推 GHCR） | `ghcr.io/jacky917/fluencytides-llm-service:latest` |
+| 網路 | 新建的 `fluencytides_v2_net`，別名 `llm-service`；不接 `fluencytides_net` | `fluencytides_net` |
+| 埠 | 不開到主機 | 不開到主機 |
+| 設定與資料 | `/DATA/AppData/FluencyTides-v2/llm-service/`（`.env` 權限 600，`logs`、`state` 歸 uid 1000） | `/DATA/AppData/LLMService/` |
+| compose 檔 | 正式機的 `/root/fluencytides-v2/compose-llm-service.yml`（不在 repo） | `llm-service/llm_service/docker-compose.yml` |
+
+`.env` 是用桌機服務的 `.env` 產生的：同一把服務 key 與模型商金鑰，白名單換成下面測的全部模型，拿掉只在本機用的路徑與 `antigravity` 的設定（映像裡沒有 Antigravity 命令列）。
+
+之後要接後端與前端的測試容器時，也接在 `fluencytides_v2_net` 上：前端的 nginx 寫死轉給 `fluencytides-backend`，只要測試用的後端在這個網路上用這個別名，就不會和正式的混在一起。
+
+收掉測試容器：
+
+```bash
+cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-service.yml down
+```
+
+**測了什麼**
+
+白名單是各家 API 實際列出的模型（Anthropic 的 `GET /v1/models`、Gemini 的 `models.list` 裡支援 `generateContent` 的），不是原本 `.env` 寫的那幾個。Gemini 列出 49 個，扣掉語音合成、圖片、音樂（lyria）、機器人、電腦操作、deep-research、`antigravity-preview` 這些不做一般文字生成的，剩 26 個。
+
+測試腳本在容器裡讀 `GET /v1/endpoints`，每個端點、每個模型、白名單上的每個 effort 都送一次：結構化輸出一次；支援純文字的端點另送一次純文字（帶白名單上的第一個 effort）；`audio` 端點的每個音訊模型另送一次帶音檔（`example2.wav`，「おはよう」）；`google` 的 `gemini-3.5-flash` 另測一次非同步模式。共 305 筆，228 筆成功。成功的每一筆都是一次就成功（`attempt_count` 1），模型標籤都對。
+
+| 端點 | 成功 | 失敗 |
+|---|---|---|
+| `anthropic`（14 個模型 × 5 種 effort，加純文字） | 74／84 | 10 |
+| `claude-code`（4 個別名 + 14 個完整 ID，× 5 種 effort） | 70／90 | 20 |
+| `google`（26 個，結構化與純文字；加非同步一次） | 35／53 | 18 |
+| `audio`（26 個，結構化、純文字、帶音檔） | 49／78 | 29 |
+
+**能用的**
+
+| 端點 | 模型 |
+|---|---|
+| `anthropic` | `claude-fable-5-2`、`claude-fable-5-1`、`claude-fable-5`、`claude-opus-5-5`、`claude-opus-5`、`claude-opus-4-8`、`claude-opus-4-7`、`claude-sonnet-5-5`、`claude-sonnet-5`、`claude-haiku-5-5`：5 種 effort 都可以。`claude-opus-4-6`、`claude-sonnet-4-6`：不收 `xhigh`。`claude-opus-4-5-20251101`：只收 `low`、`medium`、`high` |
+| `claude-code` | `opus`、`sonnet`、`haiku` 與 Opus、Sonnet、Haiku 的 11 個完整 ID，5 種 effort 都成功（包括 API 不收 effort 的 `claude-haiku-4-5-20251001`），每次 3–8 秒 |
+| `google`、`audio` | `gemini-3-flash-preview`、`gemini-3.1-flash-lite`、`gemini-3.1-flash-lite-preview`、`gemini-3.1-pro-preview`、`gemini-3.1-pro-preview-customtools`、`gemini-3.5-flash`、`gemini-3.5-flash-lite`、`gemini-3.6-flash`、`gemini-3.7-flash`、`gemini-3.8-flash`、`gemini-4-carbon`、`gemini-4-hydrogen`、`gemini-flash-latest`、`gemini-flash-lite-latest`、`gemini-pro-latest`：結構化、純文字、帶音檔都成功 |
+| `google`、`audio`（只有文字） | `gemma-4-26b-a4b-it`、`gemma-4-31b-it`：文字可以，聽不了音檔 |
+
+帶音檔的 15 個模型裡，14 個聽寫出「おはよう」（日文）；`gemini-3.5-flash-lite` 聽成「早安」（中文），不適合評日文錄音。`gemini-3.7-flash`、`gemini-3.8-flash` 的結構化輸出要 30 秒左右，其他多半在 10 秒內。
+
+**不能用的，原因在模型商那邊**
+
+服務都回了對的錯誤碼，訊息裡帶著模型商的原文。
+
+| 模型 | 結果 |
+|---|---|
+| `claude-haiku-4-5-20251001`（`anthropic`） | `LLM_REJECTED`：這個模型不收 effort。白名單要寫成不帶 effort 的 `claude-haiku-4-5-20251001` |
+| `claude-opus-4-5-20251101` 的 `xhigh`、`max`；`claude-opus-4-6`、`claude-sonnet-4-6` 的 `xhigh`（`anthropic`） | `LLM_REJECTED`：API 回這個模型可用的 effort |
+| `gemini-2.5-flash`、`gemini-2.5-flash-lite`、`gemini-2.5-pro`、`gemini-4-argon` | `LLM_CONFIG`：Google 回 404，已不對新使用者開放 |
+| `gemini-omni-flash-preview`、`gemini-omni-1.1-flash`、`gemini-omni-1.2-flash` | `LLM_REJECTED`：只能用 Interactions API |
+| `gemini-3.5-transcribe` | `LLM_REJECTED`：不收系統提示詞（developer instruction），也不收 JSON 模式 |
+| `gemini-4-neon` | `LLM_TIMEOUT`：每次嘗試約 57 秒沒有回應，試 3 次共 300 秒。用 Antigravity 命令列時能用（§14.4），經 API 不行 |
+
+**測出來、服務這邊要處理的事**
+
+| 事項 | 影響 |
+|---|---|
+| `claude-code` 的 Fable（`fable` 與三個 `claude-fable-*`）全部失敗，原因是訂閱的 Fable 用量到上限（CLI 回「You've hit your Fable limit · resets 5am」）。服務把它歸成 `LLM_RETRY_EXHAUSTED`，訊息寫「在所有嘗試後仍回傳空內容」，而且照樣重試 | 用量上限應該歸成限流類、不重試，訊息要帶 CLI 的原文與重置時間。Fable 經 `anthropic` 端點（API 金鑰）都成功，所以模型本身沒問題 |
+| `gemini-4-neon` 這種不回應的模型，要等滿 300 秒才失敗 | 逾時照樣重試 3 次。同步請求的呼叫端會卡 5 分鐘 |
+| `antigravity` 端點在映像裡沒有命令列、白名單也是空的，`GET /v1/endpoints` 與 `/v1/status` 卻回 `ready: true` | 呼叫端會以為它能用。應該和 `claude-code` 一樣檢查命令列找不找得到 |
+| `/v1/status` 的 `claude-code` 細節裡 `effort` 是 `low` | 和 §14.4 的第 3 點相同：那是試建客戶端用的值，不是預設的 `medium` |
+
+完整的結果（一筆一行）在正式機的 `/DATA/AppData/FluencyTides-v2/llm-service/logs/matrix-20261204-005154.jsonl`。
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 
