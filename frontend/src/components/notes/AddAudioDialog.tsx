@@ -163,8 +163,8 @@ export function AddAudioDialog({ handlerName, noteId, targets, initialTarget, on
   )
 }
 
-/** 一個頭像選項（內建頭像顯示圖片）。One avatar option. */
-function AvatarOption({ filename, label, selected, disabled, onSelect }: {
+/** 一個頭像選項（內建頭像顯示圖片；AI 語音的角色選擇也用它）。One avatar option. */
+export function AvatarOption({ filename, label, selected, disabled, onSelect }: {
   filename?: string
   label: string
   selected: boolean

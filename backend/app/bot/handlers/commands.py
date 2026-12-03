@@ -101,7 +101,8 @@ async def command_start_handler(
     - del-{FieldName}-{Index}-{Card_ID}: Workflow C, delete an entry
     - addaudio-{FieldName}-{Index}-{Card_ID}: upload an existing audio file
     - person-card prefixes (pview, padd, …): handled by ``person_profile.handle_person_link``
-    - ttsaudio-… and gen_…: reply that the feature is not available yet
+    - ttsaudio-{FieldName}-{Index}-{Card_ID}: AI voice, handled by ``tts.start_tts``
+    - gen_…: reply that the feature is not available yet
     - no payload: generic welcome message
 
     An unrecognized payload gets a reply asking the user to tap the Anki button again.
@@ -112,7 +113,8 @@ async def command_start_handler(
     - del-{FieldName}-{Index}-{Card_ID}: Workflow C 刪除條目
     - addaudio-{FieldName}-{Index}-{Card_ID}: 上傳現成音檔
     - 人脈卡前綴（pview、padd…）: 交給 ``person_profile.handle_person_link``
-    - ttsaudio-… 與 gen_…: 回覆功能尚未開放
+    - ttsaudio-{FieldName}-{Index}-{Card_ID}: AI 語音，交給 ``tts.start_tts``
+    - gen_…: 回覆功能尚未開放
     - 無 payload: 一般歡迎訊息
 
     無法辨識的 payload 會回覆請使用者回 Anki 重新點按鈕。
@@ -283,8 +285,10 @@ async def command_start_handler(
         return
 
     if isinstance(action, TTSAudioAction):
-        # 卡片模板已有「透過 AI TTS 生成語音」的連結，但後端還沒實作；不回覆的話使用者以為按了沒反應
-        await message.answer("🚧 AI 語音生成尚未開放。")
+        # 卡面「AI 語音」：選角色 → 生成 → 試聽 → 存進卡片（tts_voicepeak 計畫書 §4.7）
+        from app.bot.handlers.tts import start_tts
+
+        await start_tts(message, anki_client, user_state_manager, action)
         return
 
 

@@ -38,6 +38,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.infrastructure.tts.registry import close_registry as close_tts_registry
+from app.infrastructure.tts.registry import get_registry as get_tts_registry
 from app.api import handlers
 from app.api.health import router as health_router
 from app.api.relations import router as relations_router
@@ -55,6 +57,7 @@ from app.api.media import router as media_router
 from app.api.avatars import router as avatars_router
 from app.api.drafts import router as drafts_router
 from app.api.story import router as story_router
+from app.api.tts import router as tts_router
 from app.api.jp_verb_readings import router as jp_verb_readings_router
 from app.bot.dispatcher import create_bot, setup_dispatcher
 from app.core.config import settings
@@ -140,6 +143,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 初始化 Infrastructure Clients 為 Singleton
     app.state.anki_client = AnkiClient()
     logger.info("✅ AnkiClient Singleton 已初始化。")
+
+    # AI 語音的引擎在啟動時建立：設定錯誤當場記進 log，不必等第一次有人按「AI 語音」（不送任何請求）
+    tts_statuses = get_tts_registry().statuses
+    if tts_statuses:
+        logger.info(
+            "AI 語音引擎：%s",
+            "、".join(f"{s.engine_id}（{'可用' if s.available else s.reason}）" for s in tts_statuses),
+        )
+    else:
+        logger.info("AI 語音引擎：沒有設定（TTS_ENGINES__<ID>__*），卡面的 AI 語音按鈕會回「還不支援」")
 
     # 語料庫裡網站自己的設定表（已存在就略過；失敗只記 ERROR，能力路由退回 .env）
     if await ensure_site_tables():
@@ -238,6 +251,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await app.state.anki_client.close()
     logger.info("✅ AnkiClient 連線池已釋放。")
+
+    await close_tts_registry()
     
     await dispose_corpus_engine()
     
@@ -421,6 +436,7 @@ app.include_router(media_router, prefix="/api/v1")
 app.include_router(avatars_router, prefix="/api/v1")
 app.include_router(drafts_router, prefix="/api/v1")
 app.include_router(story_router, prefix="/api/v1")
+app.include_router(tts_router, prefix="/api/v1")
 
 # 註冊 Webhook Router路由 (不受 prefix 限制，完全依照 TG_WEBHOOK_PATH 設定)
 app.include_router(webhook_router)

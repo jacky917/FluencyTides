@@ -51,7 +51,7 @@ def setup_dispatcher() -> Dispatcher:
 
     # 2. 註冊 Routers (Handlers)
     # 這裡採用延遲匯入，避免模組循環依賴
-    from app.bot.handlers import commands, messages, voice, callbacks, media, person_profile
+    from app.bot.handlers import commands, messages, voice, callbacks, media, person_profile, tts
     from app.bot.handlers.fsm import expression_fsm, speaking_fsm, vocabulary_fsm
     from app.bot.handlers import models_menu, newcard_menu
     
@@ -62,6 +62,7 @@ def setup_dispatcher() -> Dispatcher:
     # 放在它後面就收不到照片
     dp.include_router(person_profile.router)
     dp.include_router(callbacks.router) # 回呼處理
+    dp.include_router(tts.router)       # 卡面「AI 語音」（tts_ 開頭的按鈕）
     dp.include_router(media.router)     # 圖片處理
     dp.include_router(voice.router)     # 語音處理必須在文字訊息之前註冊
     

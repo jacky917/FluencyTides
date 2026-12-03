@@ -87,6 +87,7 @@ export function parseDeepLink(payload: string): DeepLink | null {
  */
 export const WEB_DEEP_LINK_ACTIONS = [
   'padd', 'psec', 'pitm', 'pdone', 'pend', 'pdel', 'pedit', 'pfld', 'pview', 'pphoto', 'ptopic', 'pmask', 'del', 'addaudio',
+  'ttsaudio',
 ] as const satisfies readonly CardAction[]
 
 /** 網頁處理的動作。An action the web handles. */
@@ -111,6 +112,7 @@ export type DeepLinkPlan =
   | { kind: 'choose-field'; title: string; fields: string[] }
   | { kind: 'run'; request: PlannedAction }
   | { kind: 'add-audio'; initialTarget: string }
+  | { kind: 'tts-audio'; field: string; index: string }
   | { kind: 'topics' }
   | { kind: 'error'; message: string }
 
@@ -149,6 +151,7 @@ export function parseItemRef(raw: string): { index: number; fingerprint: string 
  * - `pitm`：定位到那一筆並打開它的選單；`pdel`：刪除（先確認）；`pdone`：標成完成（先確認）；
  *   `pend`：劃掉（直接做，可以取消劃掉）；`pmask`：切換內文遮名字；`ptopic`：AI 分析與話題。
  * - `del`：刪掉口說卡的一筆（先確認，帶上看到的那一筆）；`addaudio`：加音檔對話框，預選那個位置。
+ * - `ttsaudio`：AI 語音對話框（選角色、生成、試聽、存進卡片）。
  * Card_ID 對不上目前的筆記、欄位壞掉時是錯誤（這時已經攔下，不會再開 TG）。
  * Plans what the web does for a deep link, the same as TG does.
  * @param link - 拆開的連結。The link.
@@ -244,6 +247,12 @@ export function planDeepLink(link: DeepLink, context: DeepLinkContext): DeepLink
       const slot = index === 'none' ? 'last' : index
       const target = audioTargets(handler, note).find((t) => t.field_name === field && t.index === slot)
       return target ? { kind: 'add-audio', initialTarget: target.key } : { kind: 'error', message: STALE }
+    }
+    case 'ttsaudio': {
+      // 要念什麼、能不能念由後端決定（GET …/tts），這裡只擋欄位不在、清單壞掉的情況
+      const state = lists[field]
+      if (state && state.error !== null) return { kind: 'error', message: broken(field, state.error) }
+      return hasField(field) ? { kind: 'tts-audio', field, index } : { kind: 'error', message: STALE }
     }
     default: {
       // 名單內的動作都要有處理：漏寫時這裡的型別檢查不過

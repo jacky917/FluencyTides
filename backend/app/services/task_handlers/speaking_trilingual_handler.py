@@ -65,6 +65,7 @@ from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
+from app.services.task_handlers.shared.tts_source import reference_text
 from app.services.task_handlers.shared.speaking_actions import AddAudioParams, AddRecordingParams, DeleteEntryParams
 from app.services.task_handlers.shared.trilingual_familiarity import parse_familiarity
 from app.services.task_handlers.shared.trilingual_title import (
@@ -75,6 +76,7 @@ from app.services.task_handlers.shared.trilingual_title import (
 )
 from app.services.task_handlers.shared.trilingual_lang import (
     LANG_CODES,
+    LANG_DISPLAY,
     LangCode,
     LANG_TEMPLATE_MAP,
     LANG_TO_LOCALE,
@@ -311,7 +313,6 @@ def _recording_target(field_name: str, fields: Mapping[str, Any]) -> RecordingTa
     return RecordingTarget(
         template=f"prompts/anki/{LANG_TEMPLATE_MAP[lang]}",
         reference_field=references_field(lang),
-        target_language=LANG_TO_LOCALE[lang],
         action_params={"lang": lang},
     )
 
@@ -347,6 +348,30 @@ class SpeakingTrilingualHandler(BaseHandler):
     INTERNAL_ACTIONS = ("add_recording",)
     WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_TRILINGUAL, _recording_target)
+
+    @override
+    def field_language(self, field_name: str, fields: Mapping[str, Any]) -> str | None:
+        """Return the language of the field's suffix (``References_JA`` and ``Recordings_JA`` are ``ja-JP``).
+
+        回傳欄位後綴的語言（``References_JA``、``Recordings_JA`` 都是 ``ja-JP``）。
+
+        Fields without a suffix (the shared prompt, its audio by language code) have no single language.
+
+        沒有後綴的欄位（共用的題目、依語言碼分的題目音檔）沒有單一的語言。
+        """
+        lang = lang_from_field(field_name)
+        return LANG_TO_LOCALE[lang] if lang is not None else None
+
+    @override
+    def tts_text(self, field_name: str, index: str, fields: Mapping[str, Any]) -> str | None:
+        """Read one answer of ``References_XX``; ``Prompt_Audios`` has no button (the prompt is the shared scenario).
+
+        念 ``References_XX`` 的某一筆回答；``Prompt_Audios`` 沒有按鈕（題目是共用的情境，不是目標語言的文字）。
+        """
+        lang = lang_from_field(field_name)
+        if lang is None or not field_name.startswith("References_"):
+            return None
+        return reference_text(fields, field_name, index, f"{LANG_DISPLAY[lang]}文參考回答")
     #: The web field-search buttons, the short title first. References are JSON holding both sentences and notes,
     #: so a "contains" match finds both.
     #: 網頁欄位搜尋的按鈕，短標題排第一個。參考答案是 JSON，句子與說明都在裡面，「包含」比對會一起找到。
