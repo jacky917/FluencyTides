@@ -13,6 +13,7 @@ from app.endpoints import (
     TYPE_CLAUDE_CODE,
     TYPE_GEMINI_NATIVE,
     TYPE_OPENAI,
+    TYPE_OPENAI_NATIVE,
     Endpoint,
 )
 
@@ -73,4 +74,24 @@ def anthropic_endpoint(
         api_key_setting=f"LLM_ENDPOINTS__{endpoint_id.upper()}__API_KEY",
         default_effort=default_effort,
         max_tokens=max_tokens,
+    )
+
+
+def openai_native_endpoint(
+    endpoint_id: str = "openai",
+    *,
+    api_key: str | None = "test-key",
+    default_effort: str | None = None,
+    audio_models: tuple[str, ...] = (),
+) -> Endpoint:
+    """一個 OpenAI 官方 API 的端點。An endpoint of OpenAI's own API."""
+    from app.endpoints import ModelOption
+
+    return Endpoint(
+        id=endpoint_id,
+        type=TYPE_OPENAI_NATIVE,
+        api_key=SecretStr(api_key) if api_key else None,
+        api_key_setting=f"LLM_ENDPOINTS__{endpoint_id.upper()}__API_KEY",
+        default_effort=default_effort,
+        audio_models=tuple(ModelOption(name) for name in audio_models),
     )

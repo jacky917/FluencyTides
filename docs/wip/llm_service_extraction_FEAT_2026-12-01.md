@@ -1516,8 +1516,8 @@ networks:
 | L2 後端加上走 HTTP 的客戶端 | ✅ 完成（2026-12-03） | `4ef5d43` | 後端 3680 個測試、服務 792 個。新模組還沒有接上任何呼叫點，後端的行為不變 |
 | L3 聽音檔的評分 | ✅ 完成（2026-12-03） | `dcae277` | 服務多了 `POST /v1/audio/structured`；後端多了 `RemoteListenEvaluator`，還沒有接上 |
 | L4 刪掉後端舊的那套 | ✅ 完成（2026-12-03） | `be6f7d3` | 後端 3361 個測試、服務 905 個。後端不再 import 任何模型商的 SDK、不再執行命令列工具；映像不再裝 Claude Code CLI。**從這個 commit 起，後端沒有 LLM 服務就不能生成** |
-| N1 `anthropic` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `feat: LLM 服務新增 anthropic 類端點…（N1）` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
-| N2 `openai-native` | 未開始 | | |
+| N1 `anthropic` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `9363edf` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
+| N2 `openai-native` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `feat: LLM 服務新增 openai-native 類端點…（N2）` | 服務 1017 個測試。strict schema 的規則依 OpenAI 官方文件（2026-12-03 查閱） |
 | N3 `codex` | 未開始 | | |
 | L5 給其他應用的部分 | 未開始 | | |
 
@@ -1568,6 +1568,11 @@ networks:
 | N1 | 被安全分類器拒絕（`stop_reason=refusal`）與輸出被截斷（`stop_reason=max_tokens`）**不重試**，直接回錯誤 | 另外兩種 API 客戶端會把拒答重試到 3 次；Anthropic 的拒答是分類器的判定，同一個請求再送一次結果相同，重試只是多花錢。截斷同理：用同樣的上限再問還是截斷，錯誤訊息指出要調高哪個設定 |
 | N1 | **沒有啟用**伺服器端的拒答後備（API 可以把被拒絕的請求自動改交給另一個模型） | 這個服務的每個結果都標明是哪個模型產生的，後端會把標籤寫到卡片上；後備會讓回答的模型和請求指定的不一樣。之後要用的話，可以做成端點的選項，並把實際回答的模型寫進標籤 |
 | N1 | schema 送出前經過 SDK 的 `transform_schema`：API 不收的限制（`minimum`、`maxLength`…）會被移到欄位的說明文字 | 計畫書只寫「展平 `$ref`、補 `additionalProperties: false`」。這些限制不移走的話 API 會直接回 400；移走之後要靠後端自己的 Pydantic 驗證把關（契約文件已寫明） |
+| N2 | strict 模式要求「每個欄位都必填」，所以選填的欄位會被改成「必填但可為 null」。服務在回答回來之後，把因此多出來的 `null` 拿掉（`app/providers/openai_strict.py`） | 計畫書只寫「strict 模式對 schema 有要求」，沒有處理這個副作用。不處理的話，後端的 Pydantic 模型只要有「選填但不可為 null」的欄位（`note: str = ""`），驗證就會失敗 |
+| N2 | 轉不成 strict 的 schema 改以非 strict 的 `json_schema` 送出，並記一則警告；不是直接拒絕 | 後端的 schema 是各種卡片類型自己定義的，不該因為其中一個用了 strict 不支援的寫法（例如接受任意鍵的物件）就完全不能用這個端點 |
+| N2 | 不送 `temperature` | 計畫書沒有提。推理模型不接受預設值以外的 `temperature`，而這個類型的重點就是能帶 `reasoning_effort` |
+| N2 | effort 的值域是 `none`／`minimal`／`low`／`medium`／`high`／`xhigh`／`max`；預設值和 `anthropic` 類一樣寫在端點自己的 `EFFORT` | 值域依官方文件。哪個模型收哪幾個值由 API 把關，服務不維護對照表 |
+| N2 | 拒答（`message.refusal` 或 `finish_reason=content_filter`）與被輸出上限截斷（`finish_reason=length`）不重試 | 理由同 N1 |
 
 ### 14.2 還沒有驗證的事
 
@@ -1580,4 +1585,5 @@ networks:
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
 | 後端與服務實際接起來跑（真的服務、真的後端） | 後端的測試用的是照契約回應的假服務；兩邊各自的測試都過了，但沒有在桌機把兩個行程一起跑起來過（那需要真的金鑰，生成還會花額度） | 你在桌機照 README 的「本地啟動」把兩個都跑起來，或 §9.0 在正式機布建時。本機的 `llm-service/llm_service/.env` 已經由 `backend/.env` 產生好，載入端點的那一步驗證過 |
 | `anthropic` 類端點真的呼叫一次（N1） | 需要 Anthropic 的 API 金鑰，而且會花錢；測試只驗證了「送出去的請求長什麼樣、各種回應怎麼處理」，回應的格式是照文件寫的假資料 | 你在服務的 `.env` 定義一個 `anthropic` 端點之後，用 `POST /v1/check`（`probe=auth`）或實際生成一張卡。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
+| `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |

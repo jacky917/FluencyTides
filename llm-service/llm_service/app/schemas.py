@@ -136,7 +136,7 @@ class EndpointInfo(BaseModel):
     id: str = Field(..., description="端點 ID；請求裡的 endpoint 就填這個")
     type: str = Field(
         ...,
-        description="端點類型：openai、gemini-native、anthropic、claude-code、antigravity；之後可能再增加",
+        description="端點類型：openai、openai-native、gemini-native、anthropic、claude-code、antigravity；之後可能再增加",
     )
     listed: bool = Field(..., description="呼叫端該不該把這個端點列為可選")
     models: list[ModelInfo] = Field(..., description="文字生成的白名單")

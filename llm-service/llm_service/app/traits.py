@@ -23,6 +23,7 @@ from app.endpoints import (
     TYPE_CLAUDE_CODE,
     TYPE_GEMINI_NATIVE,
     TYPE_OPENAI,
+    TYPE_OPENAI_NATIVE,
     Endpoint,
 )
 from app.labels import NO_PREFIX_PROVIDERS
@@ -82,6 +83,7 @@ TRAITS: dict[str, TypeTraits] = {
         concurrency=2,
     ),
     TYPE_ANTHROPIC: TypeTraits(is_cli=False, supports_effort=True),
+    TYPE_OPENAI_NATIVE: TypeTraits(is_cli=False, supports_effort=True),
 }
 
 # 各 CLI 類型的單次逾時與預設 effort 來自哪個設定

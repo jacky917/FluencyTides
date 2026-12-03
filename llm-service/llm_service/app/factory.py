@@ -38,6 +38,7 @@ from app.endpoints import (
     TYPE_CLAUDE_CODE,
     TYPE_GEMINI_NATIVE,
     TYPE_OPENAI,
+    TYPE_OPENAI_NATIVE,
     get_endpoint,
     skip_reason,
 )
@@ -78,6 +79,7 @@ _REGISTRY: dict[str, _ProviderEntry] = {
     TYPE_CLAUDE_CODE: _ProviderEntry("claude_code_client", "ClaudeCodeLLMClient", TYPE_CLAUDE_CODE),
     TYPE_ANTIGRAVITY: _ProviderEntry("antigravity_client", "AntigravityLLMClient", TYPE_ANTIGRAVITY),
     TYPE_ANTHROPIC: _ProviderEntry("anthropic_client", "AnthropicLLMClient", TYPE_ANTHROPIC),
+    TYPE_OPENAI_NATIVE: _ProviderEntry("openai_native_client", "OpenAINativeLLMClient", TYPE_OPENAI_NATIVE),
 }
 
 

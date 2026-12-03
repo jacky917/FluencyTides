@@ -79,25 +79,29 @@ from app.labels import normalize_provider
 
 logger = logging.getLogger(__name__)
 
-# 端點類型。openai / gemini-native / anthropic 可在 .env 自訂多個；CLI 類各有一個內建端點
-# Endpoint types; openai / gemini-native / anthropic can be defined freely in .env.
+# 端點類型。openai / openai-native / gemini-native / anthropic 可在 .env 自訂多個；CLI 類各有一個內建端點。
+# openai 指的是「OpenAI 相容」（中轉站、Google 的相容端點）；OpenAI 官方 API 是 openai-native
+# Endpoint types. "openai" means OpenAI-compatible; OpenAI's own API is "openai-native".
 TYPE_OPENAI = "openai"
+TYPE_OPENAI_NATIVE = "openai-native"
 TYPE_GEMINI_NATIVE = "gemini-native"
 TYPE_CLAUDE_CODE = "claude-code"
 TYPE_ANTIGRAVITY = "antigravity"
 TYPE_ANTHROPIC = "anthropic"
 
 ALL_TYPES: frozenset[str] = frozenset(
-    {TYPE_OPENAI, TYPE_GEMINI_NATIVE, TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_ANTHROPIC}
+    {TYPE_OPENAI, TYPE_OPENAI_NATIVE, TYPE_GEMINI_NATIVE, TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_ANTHROPIC}
 )
-CUSTOM_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_GEMINI_NATIVE, TYPE_ANTHROPIC})
-# 能聽音檔的端點類型（有對應的語音評分器）
-AUDIO_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_GEMINI_NATIVE})
+CUSTOM_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_OPENAI_NATIVE, TYPE_GEMINI_NATIVE, TYPE_ANTHROPIC})
+# 能聽音檔的端點類型（有對應的送法）
+AUDIO_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_OPENAI_NATIVE, TYPE_GEMINI_NATIVE})
 
 # 自訂端點不可使用的 ID：內建 CLI 端點的 ID，以及容易和端點類型混淆的名字。google / openai / anthropic
 # 不在內——它們是自訂端點的合法 ID（anthropic 類的端點叫 anthropic 是最自然的寫法）
 # IDs a custom endpoint may not take: the built-in CLI endpoints and names easily confused with a type.
-RESERVED_IDS: frozenset[str] = frozenset({TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_GEMINI_NATIVE})
+RESERVED_IDS: frozenset[str] = frozenset(
+    {TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_GEMINI_NATIVE, TYPE_OPENAI_NATIVE}
+)
 
 # openai 類端點送音檔的方式：OpenAI 的 input_audio，或偽裝成 image_url（只收圖片的中轉站）
 # How an openai-type endpoint receives audio.
@@ -114,11 +118,14 @@ EFFORT_VALUES: dict[str, frozenset[str]] = {
     # Messages API 的 output_config.effort。哪個模型收哪幾個值由 API 把關（例如 xhigh 要較新的模型）
     # The values of output_config.effort; which model takes which is checked by the API itself.
     TYPE_ANTHROPIC: frozenset({"low", "medium", "high", "xhigh", "max"}),
+    # Chat Completions 的 reasoning_effort。哪個模型收哪幾個值由 API 把關
+    # The values of reasoning_effort; which model takes which is checked by the API itself.
+    TYPE_OPENAI_NATIVE: frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"}),
 }
 
 # 預設 effort 寫在端點自己的設定裡（LLM_ENDPOINTS__<ID>__EFFORT）的類型；CLI 類的預設在各自的全域設定
 # The types whose default effort is a field of the endpoint; the CLI types keep theirs in a global setting.
-PER_ENDPOINT_EFFORT_TYPES: frozenset[str] = frozenset({TYPE_ANTHROPIC})
+PER_ENDPOINT_EFFORT_TYPES: frozenset[str] = frozenset({TYPE_ANTHROPIC, TYPE_OPENAI_NATIVE})
 
 # 需要 max_tokens 的類型，以及沒設時用的值與可以設的上限
 # The types that need max_tokens, the value used when it is not set, and the most it can be set to.

@@ -53,6 +53,9 @@ def endpoint_env(tmp_path, use_settings):
             "anthropic": LLMEndpointSettings(
                 type="anthropic", api_key=SecretStr("anthropic-key"), models=("claude-opus-5-5@low|high",)
             ),
+            "oai": LLMEndpointSettings(
+                type="openai-native", api_key=SecretStr("oai-key"), models=("gpt-5@low|high",)
+            ),
             "broken": LLMEndpointSettings(type="opneai", base_url="https://x.example/v1/", api_key=SecretStr("k")),
         },
         LLM_CLAUDE_CODE_MODELS=("opus@low|high", "haiku"),
@@ -165,7 +168,9 @@ def test_missing_key_or_url_error_names_the_setting():
 @pytest.mark.parametrize(("endpoint_type", "entry"), _REGISTERED, ids=[key for key, _ in _REGISTERED])
 def test_registered_class_receives_the_endpoint(endpoint_env, endpoint_type, entry):
     """每個註冊類別的建構子都收得到端點、模型與 effort（日後新增的類別忘了收會在此失敗）。"""
-    endpoint_id = {"openai": "yinli", "gemini-native": "gem"}.get(endpoint_type, endpoint_type)
+    endpoint_id = {"openai": "yinli", "gemini-native": "gem", "openai-native": "oai"}.get(
+        endpoint_type, endpoint_type
+    )
     target = f"app.providers.{entry.module}.{entry.class_name}"
     with mock.patch(target) as fake_cls:
         client = create_llm_client(endpoint=endpoint_id, model="x", effort=None)
@@ -226,5 +231,5 @@ def test_omit_effort_accepted_by_providers_without_effort(endpoint_env):
 
 def test_effort_on_a_provider_without_effort_is_rejected(endpoint_env):
     """不支援 effort 的 provider 給了 effort：LLM_CONFIG。"""
-    with pytest.raises(LLMServiceError, match="effort 僅 claude-code, antigravity, anthropic 類端點支援"):
+    with pytest.raises(LLMServiceError, match="effort 僅 claude-code, antigravity.* 類端點支援（openai-compatible 不支援）"):
         create_llm_client(endpoint="yinli", model="m1", effort="high")

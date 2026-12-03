@@ -42,6 +42,7 @@ from app.endpoints import (
     AUDIO_TRANSPORT_INPUT_AUDIO,
     TYPE_GEMINI_NATIVE,
     TYPE_OPENAI,
+    TYPE_OPENAI_NATIVE,
     Endpoint,
 )
 from app.errors import FailureKind, LLMServiceError
@@ -620,10 +621,11 @@ def build_audio_sender(endpoint: Endpoint, model: str) -> BaseAudioSender:
             聽音檔的模型
 
     Returns:
-        the inline-data sender for a ``gemini-native`` endpoint; for an ``openai`` endpoint, the image-URL sender
-        when ``audio_transport`` is ``image_url``, otherwise the ``input_audio`` sender
-        ``gemini-native`` 端點是 inline data 的送法；``openai`` 端點在 ``audio_transport`` 是 ``image_url`` 時是
-        偽裝成圖片的送法，否則是 ``input_audio`` 的送法
+        the inline-data sender for a ``gemini-native`` endpoint; the ``input_audio`` sender for an
+        ``openai-native`` endpoint; for an ``openai`` endpoint, the image-URL sender when ``audio_transport`` is
+        ``image_url``, otherwise the ``input_audio`` sender
+        ``gemini-native`` 端點是 inline data 的送法；``openai-native`` 端點是 ``input_audio`` 的送法；``openai``
+        端點在 ``audio_transport`` 是 ``image_url`` 時是偽裝成圖片的送法，否則是 ``input_audio`` 的送法
 
     Raises:
         LLMServiceError: with kind ``CONFIG`` if the endpoint's type cannot take audio, or the sender cannot be
@@ -632,6 +634,10 @@ def build_audio_sender(endpoint: Endpoint, model: str) -> BaseAudioSender:
     """
     if endpoint.type == TYPE_GEMINI_NATIVE:
         return GeminiAudioSender(endpoint=endpoint, model=model)
+    if endpoint.type == TYPE_OPENAI_NATIVE:
+        # OpenAI 官方：送法固定是 input_audio；端點沒有網址，SDK 用官方的位址
+        # OpenAI itself: always input_audio; the endpoint has no URL, so the SDK uses the official address.
+        return OpenAIInputAudioSender(endpoint=endpoint, model=model)
     if endpoint.type == TYPE_OPENAI:
         if endpoint.audio_transport == AUDIO_TRANSPORT_IMAGE_URL:
             return OpenAIImageUrlAudioSender(endpoint=endpoint, model=model)

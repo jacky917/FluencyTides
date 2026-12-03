@@ -101,7 +101,9 @@ def test_effort_rejected_when_unsupported():
     with pytest.raises(LLMServiceError) as raised:
         _concrete(effort="high")
 
-    assert str(raised.value) == "effort 僅 claude-code, antigravity, anthropic 類端點支援（fake 不支援）。"
+    supported = ", ".join(factory.providers_supporting_effort())
+    assert supported.startswith("claude-code, antigravity")
+    assert str(raised.value) == f"effort 僅 {supported} 類端點支援（fake 不支援）。"
     assert raised.value.kind is FailureKind.CONFIG
 
 
@@ -185,6 +187,9 @@ def test_http_types_declare_the_deadline_of_one_generation():
     from app.providers.anthropic_client import AnthropicLLMClient
 
     assert TRAITS["anthropic"].request_deadline == AnthropicLLMClient.REQUEST_DEADLINE_SECONDS
+    from app.providers.openai_native_client import OpenAINativeLLMClient
+
+    assert TRAITS["openai-native"].request_deadline == OpenAINativeLLMClient.REQUEST_POLICY.deadline
 
 
 def test_mismatch_is_rejected_on_load():
@@ -216,9 +221,9 @@ def test_only_registered_cli_types_are_cli():
 def test_unregistered_type_is_a_config_error():
     """沒有註冊客戶端的類型：LLM_CONFIG，不會悄悄用另一種客戶端頂替。"""
     with pytest.raises(LLMServiceError) as raised:
-        factory.resolve_client_class("openai-native")
+        factory.resolve_client_class("no-such-type")
 
-    assert raised.value.kind is FailureKind.CONFIG and "openai-native" in raised.value.message
+    assert raised.value.kind is FailureKind.CONFIG and "no-such-type" in raised.value.message
 
 
 # ----------------------------------------------------------------------
