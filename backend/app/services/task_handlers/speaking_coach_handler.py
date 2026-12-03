@@ -40,6 +40,7 @@ from app.services.task_handlers.shared.tts_source import (
     TTSSource,
     TTSSourceSpec,
     field_plain_text,
+    guess_language,
     language_of_locale,
     reference_text,
     require_text,
@@ -186,10 +187,11 @@ def _tts_source(field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSo
     回傳對話卡「AI 語音」按鈕要念的文字。
 
     ``Prompt_Audios`` reads the prompt; ``References`` reads one reference answer. The language is the card's
-    ``Target_Language``; a blank or unsupported one is refused with its value in the message.
+    ``Target_Language``; when it is blank (older cards never filled it in) the language is guessed from the text, as
+    for expression cards. A language that is filled in but unsupported is refused with its value in the message.
 
-    ``Prompt_Audios`` 念題目；``References`` 念某一筆參考回答。語言是卡片的 ``Target_Language``；空白或不支援的
-    語言會被拒絕，訊息裡帶上讀到的值。
+    ``Prompt_Audios`` 念題目；``References`` 念某一筆參考回答。語言是卡片的 ``Target_Language``；空白時（較舊的卡沒有
+    填）和表達卡一樣從文字判斷。有填、但不支援的語言會被拒絕，訊息裡帶上讀到的值。
 
     Args:
         field_name: ``Prompt_Audios`` or ``References``
@@ -211,8 +213,8 @@ def _tts_source(field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSo
             若沒有那一筆回答
         TTSNoTextError: if the text is blank
             若文字是空白
-        TTSNotSupportedError: if ``Target_Language`` is blank or not Japanese, English or Chinese
-            若 ``Target_Language`` 是空白，或不是日文、英文、中文
+        TTSNotSupportedError: if ``Target_Language`` is filled in but is not Japanese, English or Chinese
+            若 ``Target_Language`` 有填，但不是日文、英文、中文
     """
     if field_name == "Prompt_Audios":
         text = require_text(field_plain_text(fields, "Prompt"), "題目")
@@ -221,10 +223,12 @@ def _tts_source(field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSo
     else:
         return None
     locale = field_plain_text(fields, "Target_Language")
+    if not locale:
+        # Most existing cards (created before the field existed) leave it blank.
+        # 大部分既有的卡（欄位出現之前建的）這裡是空的。
+        return TTSSource(text=text, language=guess_language(text))
     language = language_of_locale(locale)
     if language is None:
-        if not locale:
-            raise TTSNotSupportedError("這張卡片沒有填目標語言（Target_Language），請在 Anki 補上（例如 ja-JP）。")
         raise TTSNotSupportedError(f"這張卡片的目標語言是 {locale}，還不支援 AI 語音。")
     return TTSSource(text=text, language=language)
 

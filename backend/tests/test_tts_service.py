@@ -68,14 +68,16 @@ def test_coach_prompt_and_references_use_the_target_language():
     assert source("Speaking_Coach_Dark", "References", "none", **values).text == "よろしくお願いします"
 
 
-@pytest.mark.parametrize(
-    ("locale", "message"),
-    [("es-ES", "這張卡片的目標語言是 es-ES，還不支援 AI 語音。"), ("", "這張卡片沒有填目標語言（Target_Language）")],
-)
-def test_coach_in_a_language_without_ai_voice_says_which(locale, message):
+def test_coach_in_a_language_without_ai_voice_says_which():
     with pytest.raises(TTSNotSupportedError) as caught:
-        source("Speaking_Coach_Dark", "Prompt_Audios", Prompt="Hola", Target_Language=locale)
-    assert caught.value.message.startswith(message)
+        source("Speaking_Coach_Dark", "Prompt_Audios", Prompt="Hola", Target_Language="es-ES")
+    assert caught.value.message == "這張卡片的目標語言是 es-ES，還不支援 AI 語音。"
+
+
+@pytest.mark.parametrize(("text", "language"), [("自己紹介をしてください", "JA"), ("Introduce yourself", "EN")])
+def test_coach_without_a_target_language_guesses_it_from_the_text(text, language):
+    """既有的口說教練卡幾乎都沒填 Target_Language（正式機 63 張裡 62 張）：從文字判斷，日文卡照樣能用。"""
+    assert source("Speaking_Coach_Dark", "Prompt_Audios", Prompt=text, Target_Language="") == TTSSource(text, language)
 
 
 def test_a_reference_that_is_gone():

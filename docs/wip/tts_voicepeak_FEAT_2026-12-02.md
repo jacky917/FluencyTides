@@ -102,7 +102,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 
 - 文字一律先去 HTML、去前後空白；空白時拋 `TTSNoTextError`。`TTSSource` 建立時也拒絕空白文字。
 - 語言的判斷：
-  - 口說教練：`Target_Language` 的主語言（`ja-JP` → `JA`、`en-*` → `EN`、`zh-*` → `ZH`）；空白或其他語言直接拋 `TTSNotSupportedError`，訊息帶上讀到的值。
+  - 口說教練：`Target_Language` 的主語言（`ja-JP` → `JA`、`en-*` → `EN`、`zh-*` → `ZH`）。空白時和表達卡一樣從文字判斷（2026-12-03 查正式機：63 張裡 62 張沒填，題目與參考回答全是日文）；有填但不是這三種語言時拋 `TTSNotSupportedError`，訊息帶上讀到的值。
   - 三語卡：欄位後綴。
   - 表達卡：§5 D4。
 
