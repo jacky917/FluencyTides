@@ -1515,8 +1515,8 @@ networks:
 | L1 服務的文字生成 | ✅ 完成（2026-12-03） | `c952d52` | 745 個測試；後端沒有動。映像還沒有實際建過（見 §14.2） |
 | L2 後端加上走 HTTP 的客戶端 | ✅ 完成（2026-12-03） | `4ef5d43` | 後端 3680 個測試、服務 792 個。新模組還沒有接上任何呼叫點，後端的行為不變 |
 | L3 聽音檔的評分 | ✅ 完成（2026-12-03） | `dcae277` | 服務多了 `POST /v1/audio/structured`；後端多了 `RemoteListenEvaluator`，還沒有接上 |
-| L4 刪掉後端舊的那套 | ✅ 完成（2026-12-03） | `feat: 後端的模型呼叫全部改走 LLM 服務…（L4）` | 後端 3361 個測試、服務 905 個。後端不再 import 任何模型商的 SDK、不再執行命令列工具；映像不再裝 Claude Code CLI。**從這個 commit 起，後端沒有 LLM 服務就不能生成** |
-| N1 `anthropic` | 未開始 | | |
+| L4 刪掉後端舊的那套 | ✅ 完成（2026-12-03） | `be6f7d3` | 後端 3361 個測試、服務 905 個。後端不再 import 任何模型商的 SDK、不再執行命令列工具；映像不再裝 Claude Code CLI。**從這個 commit 起，後端沒有 LLM 服務就不能生成** |
+| N1 `anthropic` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `feat: LLM 服務新增 anthropic 類端點…（N1）` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
 | N2 `openai-native` | 未開始 | | |
 | N3 `codex` | 未開始 | | |
 | L5 給其他應用的部分 | 未開始 | | |
@@ -1562,6 +1562,12 @@ networks:
 | L4 | 後端的 `requirements.lock` 是從原本的鎖定檔移除 `google-genai`、`anthropic`、`jsonschema` 與只有它們用到的套件（共 14 個），不是用 `uv` 重新解析 | 開發機沒有裝 `uv`。留下來的套件版本完全沒變 |
 | L4 | 本機的腳本（`build_llm_index*.py`、`import_cards_with_llm.py`、`test_llm.py`）改用 `scripts/common/llm_client.py` 建客戶端：先抓一次端點清單再建 | 腳本會在第一個回答回來之前就記下模型標籤，而標籤的規則在端點清單裡 |
 | L4 | `scripts/local_anki/test_llm.py` 改成經由服務問模型的身分（結構化的回答），不再直接用 `LLM_API_KEY` 打 OpenAI 相容端點 | 後端的 `.env` 已經沒有金鑰 |
+| N1 | `anthropic` 類的端點多兩個自己的設定：`LLM_ENDPOINTS__<ID>__EFFORT`（請求沒給 effort 時用的值）與 `LLM_ENDPOINTS__<ID>__MAX_TOKENS`（預設 16000） | 這類端點可以有好幾個，預設 effort 不能像命令列類那樣放在一個全域設定；`max_tokens` 是 Messages API 的必填參數（計畫書 §2.1.1 說「要一個設定值」） |
+| N1 | 端點 ID 可以叫 `anthropic`（原本是保留字） | 最自然的寫法就是 `LLM_ENDPOINTS__ANTHROPIC__TYPE=anthropic`；標籤是 `(anthropic)claude-opus-5-5@high`，不像 `claude-code` 那樣去掉 `claude-` 前綴 |
+| N1 | 請求一律用串流送出，再從串流讀出完整的訊息 | `max_tokens` 大的時候 SDK 不接受非串流的請求；統一用串流就不用分兩條路 |
+| N1 | 被安全分類器拒絕（`stop_reason=refusal`）與輸出被截斷（`stop_reason=max_tokens`）**不重試**，直接回錯誤 | 另外兩種 API 客戶端會把拒答重試到 3 次；Anthropic 的拒答是分類器的判定，同一個請求再送一次結果相同，重試只是多花錢。截斷同理：用同樣的上限再問還是截斷，錯誤訊息指出要調高哪個設定 |
+| N1 | **沒有啟用**伺服器端的拒答後備（API 可以把被拒絕的請求自動改交給另一個模型） | 這個服務的每個結果都標明是哪個模型產生的，後端會把標籤寫到卡片上；後備會讓回答的模型和請求指定的不一樣。之後要用的話，可以做成端點的選項，並把實際回答的模型寫進標籤 |
+| N1 | schema 送出前經過 SDK 的 `transform_schema`：API 不收的限制（`minimum`、`maxLength`…）會被移到欄位的說明文字 | 計畫書只寫「展平 `$ref`、補 `additionalProperties: false`」。這些限制不移走的話 API 會直接回 400；移走之後要靠後端自己的 Pydantic 驗證把關（契約文件已寫明） |
 
 ### 14.2 還沒有驗證的事
 
@@ -1573,4 +1579,5 @@ networks:
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
 | 後端與服務實際接起來跑（真的服務、真的後端） | 後端的測試用的是照契約回應的假服務；兩邊各自的測試都過了，但沒有在桌機把兩個行程一起跑起來過（那需要真的金鑰，生成還會花額度） | 你在桌機照 README 的「本地啟動」把兩個都跑起來，或 §9.0 在正式機布建時。本機的 `llm-service/llm_service/.env` 已經由 `backend/.env` 產生好，載入端點的那一步驗證過 |
+| `anthropic` 類端點真的呼叫一次（N1） | 需要 Anthropic 的 API 金鑰，而且會花錢；測試只驗證了「送出去的請求長什麼樣、各種回應怎麼處理」，回應的格式是照文件寫的假資料 | 你在服務的 `.env` 定義一個 `anthropic` 端點之後，用 `POST /v1/check`（`probe=auth`）或實際生成一張卡。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |

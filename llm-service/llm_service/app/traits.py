@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from app.config import settings
 from app.endpoints import (
     EFFORT_VALUES,
+    PER_ENDPOINT_EFFORT_TYPES,
     TYPE_ANTHROPIC,
     TYPE_ANTIGRAVITY,
     TYPE_CLAUDE_CODE,
@@ -80,9 +81,7 @@ TRAITS: dict[str, TypeTraits] = {
         request_deadline=None,
         concurrency=2,
     ),
-    # 還沒有實作：不能定義這個類型的端點，這一列只讓查表不會出錯
-    # Not implemented yet; the row only keeps lookups from failing.
-    TYPE_ANTHROPIC: TypeTraits(is_cli=False, supports_effort=False),
+    TYPE_ANTHROPIC: TypeTraits(is_cli=False, supports_effort=True),
 }
 
 # 各 CLI 類型的單次逾時與預設 effort 來自哪個設定
@@ -123,9 +122,13 @@ def default_effort_setting(endpoint: Endpoint) -> str | None:
             端點
 
     Returns:
-        the setting name; ``None`` when the type takes no effort
-        設定名；這個類型不收 effort 時為 ``None``
+        the setting name (``LLM_ENDPOINTS__<ID>__EFFORT`` for the types that set it per endpoint); ``None`` when
+        the type takes no effort
+        設定名（預設值是每個端點各自設定的類型為 ``LLM_ENDPOINTS__<ID>__EFFORT``）；這個類型不收 effort 時為
+        ``None``
     """
+    if endpoint.type in PER_ENDPOINT_EFFORT_TYPES:
+        return f"{endpoint.api_key_setting.removesuffix('__API_KEY')}__EFFORT"
     return _DEFAULT_EFFORT_SETTING.get(endpoint.type)
 
 
@@ -139,11 +142,14 @@ def default_effort(endpoint: Endpoint) -> str | None:
             端點
 
     Returns:
-        the configured default, stripped and lowercased; ``None`` when the type takes no effort, or the
-        configured value is not one the type accepts (the client then refuses every request that relies on it)
-        設定的預設值（去空白、小寫）；這個類型不收 effort，或設定值不是這個類型接受的值時為 ``None``
-        （這時候靠預設值的請求都會被客戶端拒絕）
+        the configured default, stripped and lowercased; ``None`` when the type takes no effort, the endpoint
+        sets none, or the configured value is not one the type accepts (a request that relies on it is then
+        refused)
+        設定的預設值（去空白、小寫）；這個類型不收 effort、端點沒有設定，或設定值不是這個類型接受的值時為
+        ``None``（這時候靠預設值的請求會被拒絕）
     """
+    if endpoint.type in PER_ENDPOINT_EFFORT_TYPES:
+        return endpoint.default_effort
     setting = _DEFAULT_EFFORT_SETTING.get(endpoint.type)
     if setting is None:
         return None

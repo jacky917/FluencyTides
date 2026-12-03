@@ -33,6 +33,7 @@ import logging
 from dataclasses import dataclass
 
 from app.endpoints import (
+    TYPE_ANTHROPIC,
     TYPE_ANTIGRAVITY,
     TYPE_CLAUDE_CODE,
     TYPE_GEMINI_NATIVE,
@@ -76,6 +77,7 @@ _REGISTRY: dict[str, _ProviderEntry] = {
     TYPE_GEMINI_NATIVE: _ProviderEntry("gemini_native_client", "GeminiNativeLLMClient", TYPE_GEMINI_NATIVE),
     TYPE_CLAUDE_CODE: _ProviderEntry("claude_code_client", "ClaudeCodeLLMClient", TYPE_CLAUDE_CODE),
     TYPE_ANTIGRAVITY: _ProviderEntry("antigravity_client", "AntigravityLLMClient", TYPE_ANTIGRAVITY),
+    TYPE_ANTHROPIC: _ProviderEntry("anthropic_client", "AnthropicLLMClient", TYPE_ANTHROPIC),
 }
 
 

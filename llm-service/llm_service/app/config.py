@@ -61,6 +61,12 @@ class LLMEndpointSettings(BaseModel):
         audio_transport: how an openai-type endpoint receives audio: ``input_audio`` (default) or ``image_url``
             (disguised as an image, for relays that accept only images)
             openai 類送音檔的方式：``input_audio``（預設）或 ``image_url``（偽裝成圖片，給只收圖片的中轉站）
+        effort: the effort used when a request gives none, for the types whose default effort is set per endpoint
+            (``anthropic``)
+            請求沒給 effort 時用的值；給「預設 effort 是每個端點各自設定」的類型用（``anthropic``）
+        max_tokens: the most output tokens one request may produce (``anthropic`` only, where it is a required
+            request parameter)
+            一個請求最多可以產生多少輸出 token（只有 ``anthropic`` 類用到，那裡它是請求的必填參數）
     """
 
     model_config = ConfigDict(frozen=True, extra="allow")
@@ -72,6 +78,8 @@ class LLMEndpointSettings(BaseModel):
     safety_settings: Any = None
     audio_models: Any = ()
     audio_transport: str | None = None
+    effort: Any = None
+    max_tokens: Any = None
 
 
 class Settings(BaseSettings):

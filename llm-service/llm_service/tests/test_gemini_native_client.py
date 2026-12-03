@@ -575,7 +575,7 @@ def test_missing_api_key_raises(env):
 def test_effort_is_rejected(env):
     with pytest.raises(LLMServiceError) as exc_info:
         _gemini(effort="high")
-    assert "effort 僅 claude-code, antigravity 類端點支援" in str(exc_info.value)
+    assert "effort 僅 claude-code, antigravity, anthropic 類端點支援" in str(exc_info.value)
     assert "gemini-native 不支援" in str(exc_info.value)
 
 

@@ -79,9 +79,8 @@ from app.labels import normalize_provider
 
 logger = logging.getLogger(__name__)
 
-# 端點類型。openai / gemini-native 可在 .env 自訂多個；CLI 類各有一個內建端點；
-# anthropic 還沒有實作，目前不能定義
-# Endpoint types; only openai / gemini-native can be defined freely in .env.
+# 端點類型。openai / gemini-native / anthropic 可在 .env 自訂多個；CLI 類各有一個內建端點
+# Endpoint types; openai / gemini-native / anthropic can be defined freely in .env.
 TYPE_OPENAI = "openai"
 TYPE_GEMINI_NATIVE = "gemini-native"
 TYPE_CLAUDE_CODE = "claude-code"
@@ -91,14 +90,14 @@ TYPE_ANTHROPIC = "anthropic"
 ALL_TYPES: frozenset[str] = frozenset(
     {TYPE_OPENAI, TYPE_GEMINI_NATIVE, TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_ANTHROPIC}
 )
-CUSTOM_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_GEMINI_NATIVE})
+CUSTOM_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_GEMINI_NATIVE, TYPE_ANTHROPIC})
 # 能聽音檔的端點類型（有對應的語音評分器）
 AUDIO_TYPES: frozenset[str] = frozenset({TYPE_OPENAI, TYPE_GEMINI_NATIVE})
 
-# 自訂端點不可使用的 ID：內建 CLI 端點的 ID，以及容易和端點類型混淆的名字。google / openai 不在
-# 內——它們本來就是 OpenAI 相容類的合法 ID
+# 自訂端點不可使用的 ID：內建 CLI 端點的 ID，以及容易和端點類型混淆的名字。google / openai / anthropic
+# 不在內——它們是自訂端點的合法 ID（anthropic 類的端點叫 anthropic 是最自然的寫法）
 # IDs a custom endpoint may not take: the built-in CLI endpoints and names easily confused with a type.
-RESERVED_IDS: frozenset[str] = frozenset({TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_GEMINI_NATIVE, TYPE_ANTHROPIC})
+RESERVED_IDS: frozenset[str] = frozenset({TYPE_CLAUDE_CODE, TYPE_ANTIGRAVITY, TYPE_GEMINI_NATIVE})
 
 # openai 類端點送音檔的方式：OpenAI 的 input_audio，或偽裝成 image_url（只收圖片的中轉站）
 # How an openai-type endpoint receives audio.
@@ -112,7 +111,20 @@ AUDIO_TRANSPORTS: frozenset[str] = frozenset({AUDIO_TRANSPORT_INPUT_AUDIO, AUDIO
 EFFORT_VALUES: dict[str, frozenset[str]] = {
     TYPE_CLAUDE_CODE: frozenset({"low", "medium", "high", "xhigh", "max"}),
     TYPE_ANTIGRAVITY: frozenset({"low", "medium", "high", "xhigh", "max"}),
+    # Messages API 的 output_config.effort。哪個模型收哪幾個值由 API 把關（例如 xhigh 要較新的模型）
+    # The values of output_config.effort; which model takes which is checked by the API itself.
+    TYPE_ANTHROPIC: frozenset({"low", "medium", "high", "xhigh", "max"}),
 }
+
+# 預設 effort 寫在端點自己的設定裡（LLM_ENDPOINTS__<ID>__EFFORT）的類型；CLI 類的預設在各自的全域設定
+# The types whose default effort is a field of the endpoint; the CLI types keep theirs in a global setting.
+PER_ENDPOINT_EFFORT_TYPES: frozenset[str] = frozenset({TYPE_ANTHROPIC})
+
+# 需要 max_tokens 的類型，以及沒設時用的值與可以設的上限
+# The types that need max_tokens, the value used when it is not set, and the most it can be set to.
+MAX_TOKENS_TYPES: frozenset[str] = frozenset({TYPE_ANTHROPIC})
+DEFAULT_MAX_TOKENS = 16000
+MAX_TOKENS_LIMIT = 128000
 
 # 不送 safety_settings 的端點 ID：Google 的 OpenAI 相容端點與 OpenAI 官方嚴格遵守
 # OpenAI Schema，不認識該欄位會 400；只有第三方中轉站支援經 extra_body 傳遞。
@@ -129,7 +141,9 @@ _ID_PATTERN = re.compile(rf"(?!.*__)[a-z0-9_]{{1,{ENDPOINT_ID_MAX_LENGTH}}}")
 MODEL_NAME_MAX_LENGTH = 128
 EFFORT_MAX_LENGTH = 16
 
-_KNOWN_FIELDS = "TYPE / BASE_URL / API_KEY / MODELS / SAFETY_SETTINGS / AUDIO_MODELS / AUDIO_TRANSPORT"
+_KNOWN_FIELDS = (
+    "TYPE / BASE_URL / API_KEY / MODELS / SAFETY_SETTINGS / AUDIO_MODELS / AUDIO_TRANSPORT / EFFORT / MAX_TOKENS"
+)
 _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
 _FALSE_WORDS = frozenset({"false", "0", "no", "off"})
 
@@ -225,6 +239,12 @@ class Endpoint:
             網址的設定名（錯誤訊息用）
         audio_models: the models that can listen to audio, without effort
             能聽音檔的模型，不帶 effort
+        default_effort: the effort used when a request gives none, for :data:`PER_ENDPOINT_EFFORT_TYPES`;
+            ``None`` when not set, and for every other type
+            請求沒給 effort 時用的值（``PER_ENDPOINT_EFFORT_TYPES`` 的類型才有）；沒設定、或其他類型時為 ``None``
+        max_tokens: the most output tokens of one request, for :data:`MAX_TOKENS_TYPES`; ``None`` for other
+            types
+            一個請求最多的輸出 token 數（``MAX_TOKENS_TYPES`` 的類型才有）；其他類型為 ``None``
         audio_transport: how an openai type sends audio (:data:`AUDIO_TRANSPORTS`); ``None`` for other types
             openai 類送音檔的方式（``AUDIO_TRANSPORTS``）；其他類型為 None
     """
@@ -240,6 +260,8 @@ class Endpoint:
     base_url_setting: str = "LLM_BASE_URL"
     audio_models: tuple[ModelOption, ...] = ()
     audio_transport: str | None = None
+    default_effort: str | None = None
+    max_tokens: int | None = None
 
     def __post_init__(self) -> None:
         """Validate the consistency between fields.
@@ -249,10 +271,13 @@ class Endpoint:
         Raises:
             ValueError: if the type is unknown, safety_settings is set on a non-openai type, the allowlist has
                 duplicate models or efforts the type does not support, the audio allowlist has duplicates or
-                carries effort, a non-audio type has audio models, or ``audio_transport`` is set where it does
-                not apply or is invalid
+                carries effort, a non-audio type has audio models, ``audio_transport`` is set where it does
+                not apply or is invalid, ``default_effort`` is set on a type that has none or is not a value
+                the type accepts, or ``max_tokens`` is set on a type that has none or is out of range
                 若類型未知、非 openai 類設了 safety_settings、白名單有重複模型或此類型不支援的 effort、
-                音訊白名單有重複或帶 effort、不能聽音檔的類型有音訊模型，或 ``audio_transport`` 設在不適用處或無效
+                音訊白名單有重複或帶 effort、不能聽音檔的類型有音訊模型、``audio_transport`` 設在不適用處或無效、
+                ``default_effort`` 設在沒有這個設定的類型或不是該類型接受的值，或 ``max_tokens`` 設在沒有這個
+                設定的類型或超出範圍
         """
         if self.type not in ALL_TYPES:
             raise ValueError(f"未知的端點類型 {self.type!r}")
@@ -274,6 +299,14 @@ class Endpoint:
             raise ValueError(f"端點 {self.id!r} 的 audio_transport 只在有音訊模型的 openai 類端點設定")
         if self.audio_transport is not None and self.audio_transport not in AUDIO_TRANSPORTS:
             raise ValueError(f"端點 {self.id!r} 的 audio_transport 無效：{self.audio_transport!r}")
+        if self.default_effort is not None and (
+            self.type not in PER_ENDPOINT_EFFORT_TYPES or self.default_effort not in allowed
+        ):
+            raise ValueError(f"端點 {self.id!r}（{self.type}）的 default_effort 無效：{self.default_effort!r}")
+        if self.max_tokens is not None and (
+            self.type not in MAX_TOKENS_TYPES or not 1 <= self.max_tokens <= MAX_TOKENS_LIMIT
+        ):
+            raise ValueError(f"端點 {self.id!r}（{self.type}）的 max_tokens 無效：{self.max_tokens!r}")
 
     def find_model(self, name: str) -> ModelOption | None:
         """Return the model named ``name`` in the allowlist.
@@ -553,10 +586,10 @@ def _custom_endpoint(raw_id: str, raw: Any) -> Endpoint | str:
         return skip("MODELS 格式錯誤")
 
     safety_override, recognized = _parse_bool(config.safety_settings)
-    if endpoint_type == TYPE_GEMINI_NATIVE:
+    if endpoint_type != TYPE_OPENAI:
         for name, value in (("BASE_URL", base_url), ("SAFETY_SETTINGS", config.safety_settings)):
             if value not in (None, ""):
-                _report(f"{prefix}__{name} 對 gemini-native 類無效，已忽略。", logging.WARNING)
+                _report(f"{prefix}__{name} 對 {endpoint_type} 類無效，已忽略。", logging.WARNING)
         send_safety = False
     elif safety_override is not None:
         send_safety = safety_override
@@ -573,6 +606,9 @@ def _custom_endpoint(raw_id: str, raw: Any) -> Endpoint | str:
     if audio_entries is None:
         return skip("AUDIO_MODELS 格式錯誤")
     audio_models = parse_audio_whitelist(audio_entries, setting_name=f"{prefix}__AUDIO_MODELS")
+    if audio_models and endpoint_type not in AUDIO_TYPES:
+        _report(f"{prefix}__AUDIO_MODELS 對 {endpoint_type} 類無效（這類端點不能聽音檔），已忽略。", logging.WARNING)
+        audio_models = ()
     if not models and not audio_models:
         _report(f"{prefix}__MODELS 與 AUDIO_MODELS 都是空的，此端點不會出現在可選的端點清單。", logging.WARNING)
 
@@ -585,6 +621,28 @@ def _custom_endpoint(raw_id: str, raw: Any) -> Endpoint | str:
     elif raw_transport:
         _report(f"{prefix}__AUDIO_TRANSPORT 只對有 AUDIO_MODELS 的 openai 類端點有效，已忽略。", logging.WARNING)
 
+    default_effort: str | None = None
+    raw_effort = str(config.effort or "").strip().lower()
+    if raw_effort and endpoint_type not in PER_ENDPOINT_EFFORT_TYPES:
+        _report(f"{prefix}__EFFORT 對 {endpoint_type} 類無效，已忽略。", logging.WARNING)
+    elif raw_effort:
+        if raw_effort not in EFFORT_VALUES[endpoint_type]:
+            return skip(
+                f"EFFORT='{config.effort}' 無效（可用：{', '.join(sorted(EFFORT_VALUES[endpoint_type]))}）"
+            )
+        default_effort = raw_effort
+
+    max_tokens: int | None = None
+    raw_max_tokens = str(config.max_tokens if config.max_tokens is not None else "").strip()
+    if raw_max_tokens and endpoint_type not in MAX_TOKENS_TYPES:
+        _report(f"{prefix}__MAX_TOKENS 對 {endpoint_type} 類無效，已忽略。", logging.WARNING)
+    elif endpoint_type in MAX_TOKENS_TYPES:
+        max_tokens = DEFAULT_MAX_TOKENS
+        if raw_max_tokens:
+            if not raw_max_tokens.isdigit() or not 1 <= int(raw_max_tokens) <= MAX_TOKENS_LIMIT:
+                return skip(f"MAX_TOKENS='{config.max_tokens}' 無效（要是 1 到 {MAX_TOKENS_LIMIT} 的整數）")
+            max_tokens = int(raw_max_tokens)
+
     return Endpoint(
         id=endpoint_id,
         type=endpoint_type,
@@ -596,6 +654,8 @@ def _custom_endpoint(raw_id: str, raw: Any) -> Endpoint | str:
         base_url_setting=f"{prefix}__BASE_URL",
         audio_models=audio_models,
         audio_transport=audio_transport,
+        default_effort=default_effort,
+        max_tokens=max_tokens,
     )
 
 

@@ -353,7 +353,6 @@ def test_api_key_not_exposed():
         ("my-relay", _relay(), "不合規"),
         ("a__b", _relay(), "不合規"),
         ("x" * 33, _relay(), "不合規"),
-        ("anthropic", _relay(), "不合規"),
         ("relay", _relay(type="claude-code"), "TYPE"),
         ("relay", _relay(api_key=None), "API_KEY 未設定"),
         ("relay", _relay(api_key=SecretStr("  ")), "API_KEY 未設定"),

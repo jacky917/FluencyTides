@@ -50,6 +50,9 @@ def endpoint_env(tmp_path, use_settings):
             "gem": LLMEndpointSettings(
                 type="gemini-native", api_key=SecretStr("gem-key"), models=("gemini-3.5-flash",)
             ),
+            "anthropic": LLMEndpointSettings(
+                type="anthropic", api_key=SecretStr("anthropic-key"), models=("claude-opus-5-5@low|high",)
+            ),
             "broken": LLMEndpointSettings(type="opneai", base_url="https://x.example/v1/", api_key=SecretStr("k")),
         },
         LLM_CLAUDE_CODE_MODELS=("opus@low|high", "haiku"),
@@ -223,5 +226,5 @@ def test_omit_effort_accepted_by_providers_without_effort(endpoint_env):
 
 def test_effort_on_a_provider_without_effort_is_rejected(endpoint_env):
     """不支援 effort 的 provider 給了 effort：LLM_CONFIG。"""
-    with pytest.raises(LLMServiceError, match="effort 僅 claude-code, antigravity 類端點支援"):
+    with pytest.raises(LLMServiceError, match="effort 僅 claude-code, antigravity, anthropic 類端點支援"):
         create_llm_client(endpoint="yinli", model="m1", effort="high")

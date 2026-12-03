@@ -192,7 +192,7 @@ Authorization: Bearer <這個應用的 key>
 |---|---|
 | `config_version` | 這份清單內容的雜湊。內容沒變就不會變；呼叫端有快取時用它判斷要不要換 |
 | `endpoints[].id` | 端點 ID。請求裡的 `endpoint` 就填這個 |
-| `endpoints[].type` | 端點類型：`openai`（OpenAI 相容）、`gemini-native`、`claude-code`、`antigravity` |
+| `endpoints[].type` | 端點類型：`openai`（OpenAI 相容）、`gemini-native`、`anthropic`（Anthropic API）、`claude-code`、`antigravity`。之後可能再增加，呼叫端遇到不認得的類型時照一般的端點處理 |
 | `endpoints[].listed` | 呼叫端該不該把這個端點列為可選 |
 | `endpoints[].models` | 文字生成的白名單。`efforts` 是空的表示這個模型不使用 effort |
 | `endpoints[].audio_models` | 能聽音檔的模型。空的表示這個端點不能聽音檔 |
@@ -400,9 +400,11 @@ Authorization: Bearer <這個應用的 key>
 | 端點類型 | 服務做的檢查 |
 |---|---|
 | `claude-code`、`antigravity` | 命令列工具自己強制 schema，服務再用 JSON Schema 複核一次；不合格時把原因附回提示再試 |
-| `openai`、`gemini-native` | 請模型商依 schema 輸出，服務只確認回來的是合法的 JSON 物件，不再對照 schema 複核 |
+| `openai`、`gemini-native`、`anthropic` | 請模型商依 schema 輸出，服務只確認回來的是合法的 JSON 物件，不再對照 schema 複核 |
 
 所以**呼叫端仍然要自己驗證 `parsed_data`**（例如用 Pydantic 模型）。
+
+`anthropic` 類另外有一點要知道：Anthropic 的結構化輸出不收數值與字串長度的限制（`minimum`、`maximum`、`minLength`、`maxLength`…）。服務送出之前會把這些限制從 schema 移到欄位的說明文字裡，模型多半會照做，但不保證；這些限制要靠呼叫端自己的驗證把關。這類端點被安全分類器拒絕（`LLM_REFUSAL`）或輸出被 `max_tokens` 截斷時不會重試，直接回錯誤。
 
 失敗時的狀態碼與代碼：
 

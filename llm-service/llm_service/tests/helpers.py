@@ -7,7 +7,14 @@ single-set settings) build these endpoints instead.
 
 from pydantic import SecretStr
 
-from app.endpoints import TYPE_ANTIGRAVITY, TYPE_CLAUDE_CODE, TYPE_GEMINI_NATIVE, TYPE_OPENAI, Endpoint
+from app.endpoints import (
+    TYPE_ANTHROPIC,
+    TYPE_ANTIGRAVITY,
+    TYPE_CLAUDE_CODE,
+    TYPE_GEMINI_NATIVE,
+    TYPE_OPENAI,
+    Endpoint,
+)
 
 
 def openai_endpoint(
@@ -49,3 +56,21 @@ def claude_endpoint() -> Endpoint:
 def antigravity_endpoint() -> Endpoint:
     """內建的 antigravity 端點。The built-in antigravity endpoint."""
     return Endpoint(id=TYPE_ANTIGRAVITY, type=TYPE_ANTIGRAVITY)
+
+
+def anthropic_endpoint(
+    endpoint_id: str = "anthropic",
+    *,
+    api_key: str | None = "test-key",
+    default_effort: str | None = None,
+    max_tokens: int | None = 16000,
+) -> Endpoint:
+    """一個 Anthropic API 的端點。An Anthropic API endpoint."""
+    return Endpoint(
+        id=endpoint_id,
+        type=TYPE_ANTHROPIC,
+        api_key=SecretStr(api_key) if api_key else None,
+        api_key_setting=f"LLM_ENDPOINTS__{endpoint_id.upper()}__API_KEY",
+        default_effort=default_effort,
+        max_tokens=max_tokens,
+    )
