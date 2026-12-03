@@ -9,8 +9,12 @@ There are two slots, ``text`` and ``audio``. Each is looked up in three layers:
 3. the initial value in ``.env`` (``LLMSVC_DEFAULT__TEXT__*`` / ``LLMSVC_DEFAULT__AUDIO__*``)
 
 Layers 1 and 2 are kept in one small JSON file under ``LLMSVC_STATE_DIR``, so they survive a restart. It is the
-only state this service writes to disk. The file is replaced atomically (write a temporary file, then rename),
-and the service runs a single worker, so two processes never write it at once.
+only state this service reads back from disk. The file is replaced atomically (write a temporary file, then
+rename), and the service runs a single worker, so two processes never write it at once.
+
+When the file cannot be read, layer 3 is not used either: a request that relies on a default fails and says
+why, instead of quietly running on the ``.env`` model. The unreadable file is copied aside before the next write
+replaces it.
 
 A stored default is not checked when it is read: an endpoint or model may leave the allowlist later. Callers
 check it with :func:`app.selection.check_selection` when they use it, and a default that no longer passes is
@@ -22,8 +26,11 @@ reported, never silently replaced by another model.
 2. 整個服務共用的預設（有 ``ADMIN`` 的 key 帶 ``?scope=service`` 設定）
 3. ``.env`` 的初始值（``LLMSVC_DEFAULT__TEXT__*``／``LLMSVC_DEFAULT__AUDIO__*``）
 
-第 1、2 層存在 ``LLMSVC_STATE_DIR`` 底下的一個小 JSON 檔，重啟後還在。這是這個服務唯一寫到磁碟的狀態。檔案以原子
-的方式替換（先寫暫存檔再改名），而服務只跑一個 worker，不會有兩個行程同時寫。
+第 1、2 層存在 ``LLMSVC_STATE_DIR`` 底下的一個小 JSON 檔，重啟後還在。這是這個服務唯一會從磁碟讀回來的狀態。檔案以
+原子的方式替換（先寫暫存檔再改名），而服務只跑一個 worker，不會有兩個行程同時寫。
+
+狀態檔讀不出來時，第 3 層也不用：靠預設的請求會失敗並說明原因，不會悄悄改用 ``.env`` 的模型。下一次寫入取代它之前，
+讀不出來的檔案會先複製一份留著。
 
 存起來的預設在讀取時不檢查：端點或模型之後可能被移出白名單。使用的地方以
 ``app.selection.check_selection`` 檢查；不再合格的預設會被回報，不會悄悄換成別的模型。
@@ -32,6 +39,7 @@ reported, never silently replaced by another model.
 import json
 import logging
 import os
+import shutil
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -175,10 +183,12 @@ class DefaultsStore:
 
         開啟儲存區；狀態檔存在時讀進來。
 
-        A file that cannot be read as the expected structure is left in place and the store starts empty; the
-        next successful write replaces it.
+        A file that cannot be read as the expected structure is left in place, the store starts empty and
+        :attr:`load_error` says why; until the next successful write, :meth:`lookup` does not fall back to the
+        ``.env`` initial values. That write first copies the unreadable file aside.
 
-        狀態檔讀不成預期的結構時，檔案留在原地、儲存區從空的開始；下一次成功的寫入會取代它。
+        狀態檔讀不成預期的結構時，檔案留在原地、儲存區從空的開始，``load_error`` 說明原因；在下一次成功寫入之前，
+        ``lookup`` 不會退回 ``.env`` 的初始值。那次寫入會先把讀不出來的檔案複製一份留著。
 
         Args:
             path: the state file; its directory is created on the first write
@@ -189,6 +199,7 @@ class DefaultsStore:
         self._version = 0
         self._service: dict[str, DefaultChoice] = {}
         self._apps: dict[str, dict[str, DefaultChoice]] = {}
+        self._load_error: str | None = None
         self._read()
 
     @property
@@ -198,6 +209,19 @@ class DefaultsStore:
         狀態檔。
         """
         return self._path
+
+    @property
+    def load_error(self) -> str | None:
+        """Why the state file could not be read; ``None`` when it was read or did not exist.
+
+        狀態檔讀不出來的原因；讀得出來或檔案不存在時為 ``None``。
+
+        It stays set until a default is written successfully.
+
+        直到成功寫入一次預設之前都會保留。
+        """
+        with self._lock:
+            return self._load_error
 
     @property
     def version(self) -> int:
@@ -224,11 +248,11 @@ class DefaultsStore:
                 for app, slots in (data.get("apps") or {}).items()
             }
         except (OSError, ValueError, AttributeError, TypeError) as error:
+            self._load_error = f"{self._path}：{type(error).__name__}: {error}"
             logger.error(
-                "預設模型的狀態檔 %s 讀不出來（%s: %s），先當成沒有設定過；下一次設定預設模型時會覆寫它。",
-                self._path,
-                type(error).__name__,
-                error,
+                "預設模型的狀態檔讀不出來（%s）。在修好或重新設定預設模型之前，靠預設的請求會失敗，"
+                "不會改用 .env 的初始值；下一次設定預設模型時會先把它複製一份，再寫入新的內容。",
+                self._load_error,
             )
             self._version = 0
             self._service = {}
@@ -242,9 +266,12 @@ class DefaultsStore:
         """
         slots: dict[str, DefaultChoice] = {}
         for slot in SLOTS:
-            choice = _choice_from((raw or {}).get(slot))
+            entry = (raw or {}).get(slot)
+            choice = _choice_from(entry)
             if choice is not None:
                 slots[slot] = choice
+            elif entry is not None:
+                _report(f"預設模型的狀態檔裡有一格 {slot} 沒有端點或模型（{str(entry)[:80]}），已忽略這一格。")
         return slots
 
     def _write(self) -> None:
@@ -252,9 +279,15 @@ class DefaultsStore:
 
         以目前的內容取代狀態檔；呼叫端持有鎖。
 
+        When the file could not be read at start-up, it is first copied next to itself with an ``.unreadable-``
+        suffix, so replacing it never destroys the only copy.
+
+        啟動時讀不出狀態檔的話，先把它複製到旁邊（加上 ``.unreadable-`` 字尾），取代它時才不會毀掉唯一的一份。
+
         Raises:
-            OSError: if the directory cannot be created or the file cannot be written
-                若建不出目錄或寫不進檔案
+            OSError: if the directory cannot be created, the unreadable file cannot be copied, or the file cannot be
+                written
+                若建不出目錄、複製不了讀不出來的檔案，或寫不進檔案
         """
         data = {
             "version": self._version,
@@ -266,9 +299,15 @@ class DefaultsStore:
             },
         }
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        if self._load_error is not None and self._path.exists():
+            stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+            backup = self._path.with_name(f"{self._path.name}.unreadable-{stamp}")
+            shutil.copy2(self._path, backup)
+            logger.warning("讀不出來的預設模型狀態檔已複製成 %s，接著寫入新的內容。", backup)
         temporary = self._path.with_name(self._path.name + ".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temporary, self._path)
+        self._load_error = None
 
     def lookup(self, slot: str, app_name: str) -> tuple[DefaultChoice, str] | None:
         """Find the default an application gets for a slot, and which layer it comes from.
@@ -283,16 +322,22 @@ class DefaultsStore:
 
         Returns:
             ``(choice, source)`` with ``source`` one of ``app``, ``service``, ``env``; ``None`` when no layer has
-            a value
-            ``(選擇, 來源)``，來源是 ``app``、``service``、``env`` 之一；每一層都沒有值時為 ``None``
+            a value, and also when the state file could not be read (see :attr:`load_error`)
+            ``(選擇, 來源)``，來源是 ``app``、``service``、``env`` 之一；每一層都沒有值時為 ``None``，狀態檔讀不出來時
+            也是（見 ``load_error``）
         """
         with self._lock:
             own = self._apps.get(app_name, {}).get(slot)
             shared = self._service.get(slot)
+            unreadable = self._load_error is not None
         if own is not None:
             return own, SOURCE_APP
         if shared is not None:
             return shared, SOURCE_SERVICE
+        if unreadable:
+            # 讀不出來的檔案裡可能有管理員設的預設：改用 .env 的就等於悄悄換了模型
+            # The unreadable file may hold a default someone set; using the .env one would quietly switch models.
+            return None
         initial = env_default(slot)
         return (initial, SOURCE_ENV) if initial is not None else None
 

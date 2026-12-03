@@ -38,6 +38,7 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
         "audio_models": [],
         "audio_transport": None,
         "supports_effort": True,
+        "supports_text": False,
         "default_effort": "high",
         "label": {"prefix": "(antigravity)", "strip_model_prefix": ""},
         "max_duration_seconds": 2740,
@@ -52,6 +53,7 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
         "audio_models": [{"name": "gemini-3.5-flash", "efforts": []}],
         "audio_transport": None,
         "supports_effort": False,
+        "supports_text": True,
         "default_effort": None,
         "label": {"prefix": "(audio)", "strip_model_prefix": ""},
         "max_duration_seconds": 300,
@@ -66,6 +68,7 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
         "audio_models": [],
         "audio_transport": None,
         "supports_effort": True,
+        "supports_text": False,
         "default_effort": "high",
         "label": {"prefix": "(claude-code)", "strip_model_prefix": "claude-"},
         "max_duration_seconds": 1810,
@@ -80,6 +83,7 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
         "audio_models": [],
         "audio_transport": None,
         "supports_effort": False,
+        "supports_text": True,
         "default_effort": None,
         "label": {"prefix": "", "strip_model_prefix": ""},
         "max_duration_seconds": 300,
@@ -94,6 +98,7 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
         "audio_models": [{"name": "m-audio", "efforts": []}],
         "audio_transport": "input_audio",
         "supports_effort": False,
+        "supports_text": True,
         "default_effort": None,
         "label": {"prefix": "(yinli)", "strip_model_prefix": ""},
         "max_duration_seconds": 300,
@@ -103,6 +108,17 @@ DEFAULT_ENDPOINTS: list[dict[str, Any]] = [
 ]
 
 
+#: 收 effort 的端點類型（服務的 ``app.traits.TRAITS`` 裡 ``supports_effort`` 為真的那些）
+#: The endpoint types that take an effort, as the service's traits table says.
+EFFORT_TYPES = frozenset({"claude-code", "antigravity", "anthropic", "openai-native"})
+
+#: 命令列類的端點類型：不開放純文字生成
+#: The CLI endpoint types, which have no plain-text generation.
+CLI_TYPES = frozenset({"claude-code", "antigravity"})
+
+_UNSET: Any = object()
+
+
 def endpoint(
     endpoint_id: str,
     endpoint_type: str = "openai",
@@ -110,6 +126,7 @@ def endpoint(
     *,
     audio_models: tuple[str, ...] = (),
     audio_transport: str | None = None,
+    default_effort: str | None = _UNSET,
     listed: bool = True,
     ready: bool = True,
     problem: str | None = None,
@@ -117,15 +134,20 @@ def endpoint(
     """組出一個端點在 ``GET /v1/endpoints`` 裡的樣子。Build one endpoint as ``GET /v1/endpoints`` lists it.
 
     ``models`` 的每一項是 ``"模型"`` 或 ``"模型@effort1|effort2"``，和服務 ``.env`` 白名單的寫法相同。標籤規則、
-    預設 effort 與最長執行時間依端點類型給和真的服務相同的值。
-    Each item of ``models`` is ``"model"`` or ``"model@effort1|effort2"``, as in the service's ``.env``.
+    是否收 effort、是否開放純文字與最長執行時間依端點類型給和真的服務相同的值。``default_effort`` 沒給時，命令列類
+    用 ``high``，其他類型沒有預設（``anthropic``、``openai-native`` 的預設是每個端點自己設的）。
+    Each item of ``models`` is ``"model"`` or ``"model@effort1|effort2"``, as in the service's ``.env``. When
+    ``default_effort`` is not given, CLI types default to ``high`` and the others have none.
     """
 
     def option(entry: str) -> dict[str, Any]:
         name, _, efforts = entry.partition("@")
         return {"name": name, "efforts": [effort for effort in efforts.split("|") if effort]}
 
-    cli = endpoint_type in ("claude-code", "antigravity")
+    cli = endpoint_type in CLI_TYPES
+    supports_effort = endpoint_type in EFFORT_TYPES
+    if default_effort is _UNSET:
+        default_effort = "high" if cli else None
     return {
         "id": endpoint_id,
         "type": endpoint_type,
@@ -133,8 +155,9 @@ def endpoint(
         "models": [option(entry) for entry in models],
         "audio_models": [{"name": name, "efforts": []} for name in audio_models],
         "audio_transport": audio_transport,
-        "supports_effort": cli,
-        "default_effort": "high" if cli else None,
+        "supports_effort": supports_effort,
+        "supports_text": not cli,
+        "default_effort": default_effort if supports_effort else None,
         "label": {
             "prefix": "" if endpoint_id in ("google", "openai") else f"({endpoint_id})",
             "strip_model_prefix": "claude-" if endpoint_type == "claude-code" else "",
@@ -265,15 +288,52 @@ class FakeLLMService:
     def _endpoint(self, endpoint_id: str) -> dict[str, Any] | None:
         return next((endpoint for endpoint in self.endpoints if endpoint["id"] == endpoint_id), None)
 
-    def _effective_effort(self, endpoint: dict[str, Any], body: dict[str, Any]) -> str | None:
-        if body.get("omit_effort") or not endpoint["supports_effort"]:
-            return None
-        if body.get("effort"):
-            return body["effort"]
-        model = next((m for m in endpoint["models"] if m["name"] == body["model"]), None)
-        if model is not None and not model["efforts"]:
-            return None
-        return endpoint["default_effort"]
+    @staticmethod
+    def _config_error(message: str) -> httpx.Response:
+        return error_response(502, "LLM_CONFIG", message, "config", False)
+
+    def _select(self, body: dict[str, Any], *, audio: bool = False) -> tuple[dict[str, Any], str | None] | httpx.Response:
+        """照服務的規則檢查請求選的端點、模型與 effort（同 ``app.selection.check_selection``）。
+
+        Check the endpoint, model and effort of a request by the service's rule. Returns the endpoint and the
+        effort in effect, or the ``LLM_CONFIG`` response the service would give. The shared cases in
+        ``llm-service/llm_service/docs/design/selection_cases.json`` keep this in step with the service.
+        """
+        endpoint_id = str(body.get("endpoint") or "").strip().lower()
+        model = str(body.get("model") or "").strip()
+        endpoint = self._endpoint(endpoint_id)
+        if endpoint is None:
+            return self._config_error(f"LLM 端點 '{endpoint_id}' 不存在：未在 LLM 服務的 .env 定義。")
+        listed = endpoint["audio_models"] if audio else endpoint["models"]
+        option = next((m for m in listed if m["name"] == model), None)
+        if option is None:
+            return self._config_error(
+                f"模型 '{model}' 不在 LLM 端點 '{endpoint['id']}' 的{'音訊' if audio else ''}白名單內。"
+            )
+        if audio:
+            return endpoint, None
+        effort = body.get("effort")
+        if not endpoint["supports_effort"]:
+            if effort:
+                return self._config_error(f"LLM 端點 '{endpoint['id']}'（{endpoint['type']}）不支援 effort，請不要帶 effort。")
+            return endpoint, None
+        allowed = option["efforts"]
+        if body.get("omit_effort"):
+            if allowed:
+                return self._config_error(f"LLM 端點 '{endpoint['id']}' 的模型 '{model}' 必須帶 effort，不能用 omit_effort。")
+            return endpoint, None
+        if effort is not None:
+            value = str(effort).strip().lower()
+            if value not in allowed:
+                return self._config_error(f"LLM 端點 '{endpoint['id']}' 的模型 '{model}' 不接受 effort '{effort}'。")
+            return endpoint, value
+        if not allowed:
+            return endpoint, None
+        if endpoint["default_effort"] not in allowed:
+            return self._config_error(
+                f"請求沒有給 effort，而 LLM 端點 '{endpoint['id']}' 的預設值不在模型 '{model}' 的白名單內。"
+            )
+        return endpoint, endpoint["default_effort"]
 
     def label(self, endpoint_id: str, model: str, effort: str | None) -> str:
         """服務對這個組合會回報的模型標籤。The label the service reports for a combination."""
@@ -317,11 +377,10 @@ class FakeLLMService:
             })
         if path == "/v1/audio/structured":
             body = json.loads(self.multipart(request)["request"]["content"])
-            endpoint = self._endpoint(body.get("endpoint", ""))
-            if endpoint is None or not any(m["name"] == body["model"] for m in endpoint["audio_models"]):
-                return error_response(
-                    502, "LLM_CONFIG", f"模型 '{body.get('model')}' 不在音訊白名單內。", "config", False
-                )
+            selected = self._select(body, audio=True)
+            if isinstance(selected, httpx.Response):
+                return selected
+            endpoint, _ = selected
             return httpx.Response(200, json={
                 "request_id": body.get("request_id") or "generated",
                 "parsed_data": self.audio_parsed_data,
@@ -336,31 +395,15 @@ class FakeLLMService:
             })
         if path in ("/v1/structured", "/v1/check"):
             body = json.loads(request.content)
-            endpoint = self._endpoint(body.get("endpoint", ""))
-            if endpoint is None:
-                return error_response(
-                    502, "LLM_CONFIG", f"LLM 端點 '{body.get('endpoint')}' 不存在：未在 LLM 服務的 .env 定義。", "config", False
-                )
-            effort = self._effective_effort(endpoint, body)
+            # 兩條路都照服務的規則檢查白名單與 effort；試建檢查另外看端點能不能用（ready）
+            # Both paths check the allowlist and effort as the service does; the trial check also checks readiness.
+            selected = self._select(body, audio=path == "/v1/check" and bool(body.get("audio")))
+            if isinstance(selected, httpx.Response):
+                return selected
+            endpoint, effort = selected
+            body["model"] = body["model"].strip()
             label = self.label(endpoint["id"], body["model"], effort)
             if path == "/v1/check":
-                # 試建檢查：白名單（文字或音訊）與靜態檢查（ready）。生成那一條不檢查白名單，測試要自己排錯誤
-                # The trial check verifies the allowlist and readiness; generation does not, tests queue errors.
-                audio = bool(body.get("audio"))
-                listed = endpoint["audio_models"] if audio else endpoint["models"]
-                option = next((m for m in listed if m["name"] == body["model"]), None)
-                if option is None:
-                    return error_response(
-                        502, "LLM_CONFIG",
-                        f"模型 '{body['model']}' 不在 LLM 端點 '{endpoint['id']}' 的{'音訊' if audio else ''}白名單內。",
-                        "config", False,
-                    )
-                if not audio and bool(option["efforts"]) and effort not in option["efforts"]:
-                    return error_response(
-                        502, "LLM_CONFIG",
-                        f"LLM 端點 '{endpoint['id']}' 的模型 '{body['model']}' 不接受 effort '{effort}'。",
-                        "config", False,
-                    )
                 if not endpoint["ready"]:
                     return error_response(502, "LLM_CONFIG", endpoint["problem"] or "端點還不能用。", "config", False)
                 return httpx.Response(200, json={

@@ -33,9 +33,9 @@ ERROR_MESSAGE_LIMIT = 500
 #: What to check for each status that means a settings problem.
 #: 每個代表設定問題的狀態碼該檢查什麼。
 _CONFIG_HINTS: dict[int, str] = {
-    401: "請檢查 LLM_API_KEY 是否有效",
-    403: "請檢查 LLM_API_KEY 的權限，或專案是否已啟用 Generative Language API",
-    404: "模型不存在，請檢查 LLM_MODEL_NAME",
+    401: "請檢查這個端點的 LLM_ENDPOINTS__<ID>__API_KEY 是否有效",
+    403: "請檢查這個端點的 LLM_ENDPOINTS__<ID>__API_KEY 的權限，或專案是否已啟用 Generative Language API",
+    404: "模型不存在，請檢查請求或預設模型指定的模型名，以及這個端點的 MODELS 白名單",
 }
 
 #: The hint for a 400 that is not about the key.
@@ -134,7 +134,7 @@ def _from_api_error(error: errors.APIError) -> Failure:
     if isinstance(error, errors.ServerError) or (isinstance(code, int) and code >= 500):
         return Failure(FailureKind.UPSTREAM, summary, code, may_have_run=True)
     if _has_key_error(error):
-        return Failure(FailureKind.CONFIG, f"{summary}（LLM_API_KEY 無效或已過期）", code)
+        return Failure(FailureKind.CONFIG, f"{summary}（這個端點的 LLM_ENDPOINTS__<ID>__API_KEY 無效或已過期）", code)
     if code in _CONFIG_HINTS:
         return Failure(FailureKind.CONFIG, f"{summary}（{_CONFIG_HINTS[code]}）", code)
     hint = f"（{_REJECTED_HINT}）" if code == 400 else ""

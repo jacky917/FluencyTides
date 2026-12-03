@@ -213,6 +213,22 @@ def test_async_failure_is_kept_with_the_status_the_sync_call_would_get(client, b
     assert "Quota" in done["error"]["message"]
 
 
+def test_async_failure_reaches_the_log(client, built, caplog):
+    """結果只在記憶體留一段時間：非同步請求失敗的原因也要進 log。"""
+    import logging
+
+    built["error"] = LLMQuotaError.of(FailureKind.QUOTA, "LLM API 額度或速率限制（Quota）: HTTP 429")
+
+    with caplog.at_level(logging.WARNING, logger="app.jobs"):
+        client.post("/v1/structured", headers=bearer(), json=_structured(mode="async", request_id="a-log"))
+        _wait_until_done(client, "a-log")
+
+    assert any(
+        "非同步請求失敗 request_id=a-log" in record.getMessage() and "HTTP 429" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_same_request_id_is_not_run_twice(client, built):
     """同一個 request_id 再送一次：不重新生成，回的是已經存在的那一次的狀態。"""
     first = client.post("/v1/structured", headers=bearer(), json=_structured(mode="async", request_id="a-dup"))

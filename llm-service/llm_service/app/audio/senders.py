@@ -36,7 +36,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeVar
 
-from app.audio.ffmpeg import FfmpegError, convert_to_mp3, find_ffmpeg
+from app.audio.ffmpeg import CONVERT_TIMEOUT_SECONDS, FfmpegError, convert_to_mp3, find_ffmpeg
 from app.endpoints import (
     AUDIO_TRANSPORT_IMAGE_URL,
     AUDIO_TRANSPORT_INPUT_AUDIO,
@@ -568,9 +568,9 @@ class OpenAIImageUrlAudioSender(_OpenAICompatibleAudioSender):
         回傳要送的位元組，以及要宣稱的 MIME 類型。
 
         Raises:
-            LLMServiceError: with kind ``CONFIG`` if FFmpeg cannot be started; with kind ``REJECTED`` if this
-                audio cannot be converted
-                若 FFmpeg 啟動不了，類型為 ``CONFIG``；若這段音檔轉不了，類型為 ``REJECTED``
+            LLMServiceError: with kind ``CONFIG`` if FFmpeg cannot be started; ``TIMEOUT`` if the conversion runs
+                too long; ``REJECTED`` if this audio cannot be converted
+                若 FFmpeg 啟動不了，類型為 ``CONFIG``；轉檔太久為 ``TIMEOUT``；這段音檔轉不了為 ``REJECTED``
         """
         if audio.kind == KIND_WAV:
             return audio.data, "audio/wav"
@@ -580,9 +580,17 @@ class OpenAIImageUrlAudioSender(_OpenAICompatibleAudioSender):
             return await convert_to_mp3(audio.data), "audio/mp3"
         except (FfmpegError, FileNotFoundError) as error:
             logger.error("%s 轉檔失敗: %s", self.LABEL, error)
-            # FFmpeg 沒裝或啟動不了是伺服器的設定問題，重錄沒有用；其他情況是這段音檔轉不成中轉站收的格式
-            # FFmpeg missing or failing to start is a server setting; otherwise this audio cannot be converted.
-            if isinstance(error, FileNotFoundError) or isinstance(error.__cause__, OSError):
+            # FFmpeg 沒裝或啟動不了是伺服器的設定問題，重錄沒有用；轉太久是逾時；其他情況是這段音檔轉不成中轉站收的格式。
+            # TimeoutError 是 OSError 的子類別，要先分出來，否則逾時會被當成「啟動不了」
+            # FFmpeg missing or failing to start is a server setting; running too long is a timeout (TimeoutError is
+            # a subclass of OSError, so it is told apart first); otherwise this audio cannot be converted.
+            cause = error.__cause__
+            if isinstance(cause, TimeoutError):
+                raise LLMServiceError.of(
+                    FailureKind.TIMEOUT,
+                    f"音訊轉檔超過 {CONVERT_TIMEOUT_SECONDS:g} 秒，已中止；音檔可能太長，請錄短一點再試。",
+                ) from error
+            if isinstance(error, FileNotFoundError) or isinstance(cause, OSError):
                 raise LLMServiceError.of(
                     FailureKind.CONFIG, "伺服器無法啟動 FFmpeg，沒辦法把音訊轉成中轉站收的格式。"
                 ) from error

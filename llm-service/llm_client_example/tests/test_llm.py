@@ -161,7 +161,29 @@ def test_a_request_that_may_have_run_is_never_sent_again(llm, service, failure, 
     with pytest.raises(LLMServiceRequestError) as raised:
         run(llm.structured("S", "U", SCHEMA, endpoint="relay", model="m1"))
 
-    assert raised.value.error_code == code and service.paths() == ["/v1/structured"]
+    error = raised.value
+    assert error.error_code == code and service.paths() == ["/v1/structured"]
+    assert error.retryable is None  # 不知道服務做到哪裡：不要告訴呼叫端「可以再試」
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [{"endpoint": "relay"}, {"model": "m1"}, {"effort": "low"}, {"endpoint": "relay", "effort": "low"}],
+)
+def test_half_a_choice_is_refused_before_anything_is_sent(llm, service, choice):
+    """只給一半的模型選擇：直接拋 ValueError，不會悄悄改用預設模型。"""
+    with pytest.raises(ValueError):
+        run(llm.structured("S", "U", SCHEMA, **choice))
+
+    assert service.requests == []
+
+
+@pytest.mark.parametrize("choice", [{"endpoint": "relay"}, {"model": "m-audio"}])
+def test_half_a_choice_is_refused_for_audio_too(llm, service, choice):
+    with pytest.raises(ValueError):
+        run(llm.audio_structured("S", SCHEMA, b"OggS", **choice))
+
+    assert service.requests == []
 
 
 def test_an_answer_that_is_not_the_contract_format(llm, service):
@@ -195,6 +217,15 @@ def test_defaults_can_be_set_read_and_cleared(llm, service):
     run(llm.clear_default("text"))
 
     assert shown["text"]["model_label"] == "(claude-code)opus@high" and run(llm.defaults())["text"] is None
+
+
+def test_the_audio_default_can_be_set_and_cleared_too(llm, service):
+    run(llm.set_audio_default("relay", "m-audio"))
+    shown = run(llm.defaults())
+    run(llm.clear_default("audio"))
+
+    assert shown["audio"]["model_label"] == "(relay)m-audio" and run(llm.defaults())["audio"] is None
+    assert service.bodies("/v1/defaults/audio") == [{"endpoint": "relay", "model": "m-audio"}]
 
 
 def test_background_request_is_polled_until_it_ends(llm, service):

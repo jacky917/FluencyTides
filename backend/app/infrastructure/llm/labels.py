@@ -29,13 +29,22 @@ caused 190 DB records to be mislabelled.
 ``scripts/common/llm_label.py``），2026-08-28 曾因兩份 ``.env`` 不一致誤標
 190 筆 DB 紀錄。
 
-This module is a leaf of the ``llm`` package (it depends only on the standard library). Both ``base.py`` and
-``factory.py`` take :func:`normalize_provider` from here, so the provider value used for routing and the one
-used for labels are guaranteed to come from the same rule.
+Since the model calls moved to the LLM service, the service assembles the label it reports, with the same
+rule (its own ``app/labels.py``). The backend uses this module to predict that label before sending
+(``RemoteLLMClient.model_label``, ``Endpoint.label``) and to label results when the endpoint list is not
+available.
 
-本模組是 ``llm`` 套件的葉節點（只依賴標準庫），``base.py`` 與 ``factory.py``
-都從這裡取 ``normalize_provider``，路由用的 provider 值與標籤用的 provider
-值因此保證出自同一條規則。
+模型呼叫搬到 LLM 服務之後，回報的標籤由服務用同一條規則組出來（服務自己的 ``app/labels.py``）。後端用這個模組在
+送出之前預測那個標籤（``RemoteLLMClient.model_label``、``Endpoint.label``），以及在拿不到端點清單時標記結果。
+
+This module is a leaf of the ``llm`` package (it depends only on the standard library). Every place that
+normalises an endpoint ID (``endpoints``, ``factory``, ``remote_client``, the remote audio evaluator, the
+runtime settings service) takes :func:`normalize_provider` from here, so the ID used for routing and the one
+used for labels come from the same rule.
+
+本模組是 ``llm`` 套件的葉節點（只依賴標準庫）。每個正規化端點 ID 的地方（``endpoints``、``factory``、
+``remote_client``、遠端的語音評分器、執行期設定服務）都從這裡取 ``normalize_provider``，路由用的 ID 與標籤用的
+ID 因此出自同一條規則。
 """
 
 # 不冠 provider 前綴的服務商：歷史資料以裸模型名記錄，保持相容

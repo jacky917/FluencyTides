@@ -231,12 +231,15 @@ class Endpoint:
 
         依服務自己的規則，回傳一個請求實際會生效的 effort。
 
-        A given effort is used as it is. With none given, a model the allowlist lists with efforts (or a model
-        that is not in the allowlist at all) gets the endpoint's default effort, and a model listed without
-        efforts gets none.
+        An endpoint that takes no effort, or a request that omits it, gets none. Otherwise a given effort is used
+        (stripped and lowercased). With none given, a model the allowlist lists with efforts (or a model that is
+        not in the allowlist at all) gets the endpoint's default effort, and a model listed without efforts gets
+        none. For a model outside the allowlist the service refuses the request; the value here is only the
+        label the backend would expect.
 
-        有給 effort 就用它。沒給時，白名單寫了 effort 的模型（或根本不在白名單的模型）用端點的預設 effort；沒寫
-        effort 的模型不傳。
+        不收 effort 的端點，或請求明確不傳時，沒有 effort。其他情況有給 effort 就用它（去空白、小寫）。沒給時，白名單
+        寫了 effort 的模型（或根本不在白名單的模型）用端點的預設 effort；沒寫 effort 的模型不傳。不在白名單的模型，
+        服務會拒絕請求；這裡算出的只是後端預期的標籤。
 
         Args:
             model: the model name

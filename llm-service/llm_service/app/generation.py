@@ -135,9 +135,9 @@ def resolve(
     Raises:
         ApiError: with status 403 if the request names an endpoint this key may not use
             若請求指定了這把 key 不能用的端點，狀態碼 403
-        LLMServiceError: with kind ``CONFIG`` if the combination is not in the allowlist, no default is set, or
-            the default no longer works
-            若這個組合不在白名單內、沒有設定預設，或預設現在用不了，類型為 ``CONFIG``
+        LLMServiceError: with kind ``CONFIG`` if the combination is not in the allowlist, no default is set, the
+            defaults' state file could not be read, or the default no longer works
+            若這個組合不在白名單內、沒有設定預設、預設模型的狀態檔讀不出來，或預設現在用不了，類型為 ``CONFIG``
     """
     if endpoint is not None and model is not None:
         selection = check_selection(
@@ -147,7 +147,14 @@ def resolve(
 
     slot = defaults.SLOT_AUDIO if audio else defaults.SLOT_TEXT
     slot_name = _SLOT_NAMES[slot]
-    found = defaults.get_store().lookup(slot, app_key.name)
+    store = defaults.get_store()
+    found = store.lookup(slot, app_key.name)
+    if found is None and store.load_error is not None:
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
+            f"LLM 服務的預設模型狀態檔讀不出來（{store.load_error}），沒辦法決定{slot_name}的預設模型。"
+            f"請修好狀態檔後重啟服務、重新設定預設（PUT /v1/defaults/{slot}），或在請求裡帶 endpoint 與 model。",
+        )
     if found is None:
         raise LLMServiceError.of(
             FailureKind.CONFIG,
@@ -278,18 +285,30 @@ async def _run(
                 result = await produce()
     except ServiceBaseError as error:
         runtime.record_failure(endpoint, error.error_code)
+        kind = getattr(error, "kind", None)
         logger.warning(
-            "生成失敗 request_id=%s app=%s 模型=%s 代碼=%s 耗時=%dms %s",
+            "生成失敗 request_id=%s app=%s 模型=%s 代碼=%s kind=%s 耗時=%dms %s：%s",
             request_id,
             app_key.name,
             selection.model_label,
             error.error_code,
+            kind.value if kind is not None else "-",
             int((time.monotonic() - started) * 1000),
             labels,
+            error.message,
         )
         raise
-    except Exception:
+    except Exception as error:
+        # traceback 由上一層記（同步請求是例外處理器，非同步是背景工作）；這裡補上是哪個請求
+        # The traceback is logged one level up; this line says which request it was.
         runtime.record_failure(endpoint, LLMServiceError.error_code)
+        logger.error(
+            "生成發生未預期的錯誤 request_id=%s app=%s 模型=%s：%s",
+            request_id,
+            app_key.name,
+            selection.model_label,
+            type(error).__name__,
+        )
         raise
     duration_ms = int((time.monotonic() - started) * 1000)
     runtime.record_success(endpoint)

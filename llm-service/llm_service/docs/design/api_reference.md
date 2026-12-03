@@ -60,6 +60,8 @@ Authorization: Bearer <這個應用的 key>
 
 生成用的請求可以帶 `request_id`（建議用 UUID）。服務的 log、命令列呼叫的審計紀錄與回應都帶著它；沒帶時服務自己產生一個。
 
+`request_id` 只能用英數字與 `. _ : -`，最多 128 個字元；不合的話回 `422`（`LLM_REJECTED`），請求不會開始。它會原樣寫進 log 與審計紀錄，所以不收換行或其他控制字元。
+
 - 成功的回應：body 的 `request_id`，以及 `X-Request-ID` 標頭。
 - 錯誤的回應：`X-Request-ID` 標頭（錯誤的 body 格式是固定的，不放請求 ID）。
 
@@ -278,7 +280,8 @@ Authorization: Bearer <這個應用的 key>
     "updated_by": "fluencytides",
     "problem": null
   },
-  "audio": null
+  "audio": null,
+  "problem": null
 }
 ```
 
@@ -289,7 +292,8 @@ Authorization: Bearer <這個應用的 key>
 | `effort` | **實際會用的值**。設定時沒給 effort 的話，這裡顯示端點目前的預設 effort |
 | `model_label` | 這個預設的模型標籤；預設現在用不了時為 `null` |
 | `updated_at`、`updated_by` | 誰在什麼時候設的；`.env` 的初始值為 `null` |
-| `problem` | 這個預設現在用不了的原因；正常為 `null` |
+| `problem`（格裡的） | 這個預設現在用不了的原因；正常為 `null` |
+| `problem`（最外層的） | 服務的預設模型狀態檔讀不出來時的原因；正常為 `null`。這時每一格都是空的，而且**不會退回 `.env` 的初始值**：那份檔案裡可能有管理員設的預設，改用 `.env` 等於悄悄換模型。靠預設的請求回 `LLM_CONFIG`，直到狀態檔修好（重啟服務），或有人重新設定預設（寫入前，讀不出來的檔案會先複製一份 `defaults.json.unreadable-<時間>`） |
 
 **預設壞掉時，服務不會悄悄換成別的模型。** 例如預設的模型後來被移出白名單：`problem` 會寫原因，靠預設的請求回 `LLM_CONFIG`，直到有人把預設改掉。
 
@@ -303,7 +307,7 @@ Authorization: Bearer <這個應用的 key>
 |---|---|---|
 | `endpoint` | 是 | 端點 ID |
 | `model` | 是 | 模型名。`(model, effort)` 必須在這個端點的白名單內 |
-| `effort` | 否 | 沒給時由服務決定：白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳 |
+| `effort` | 否 | 沒給時由服務決定：白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳。會去掉前後空白、轉成小寫；空字串回 `422` |
 | `omit_effort` | 否 | `true` 表示明確不傳 effort。不能和 `effort` 同時給（422） |
 
 - 寫入前會做靜態檢查（端點存在、這把 key 可以用、模型與 effort 在白名單內），不花額度。沒通過回 `LLM_CONFIG`（502）或 403，**原本的值不動**。
@@ -347,7 +351,7 @@ Authorization: Bearer <這個應用的 key>
 |---|---|---|
 | `endpoint` | 否 | 端點 ID。**和 `model` 一起給，或兩個都不給**：都不給就用預設模型（§4.4）；只給一個是 422 |
 | `model` | 否 | 模型名。`(model, effort)` 必須在這個端點的白名單內，否則 `LLM_CONFIG` |
-| `effort` | 否 | 思考深度。有給 `model` 時才能給。沒給時由服務決定（見下） |
+| `effort` | 否 | 思考深度。有給 `model` 時才能給。會去掉前後空白、轉成小寫再比對；空字串或超過 32 個字元回 `422`。沒給時由服務決定（見下） |
 | `omit_effort` | 否 | `true` 表示明確不傳 effort。有給 `model` 時才能給，而且不能和 `effort` 同時給 |
 | `system_prompt` | 是 | 系統提示，原樣交給模型 |
 | `user_prompt` | 是 | 使用者輸入，原樣交給模型 |

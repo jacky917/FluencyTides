@@ -16,12 +16,12 @@ Design decisions:
 - The text LLM used for scoring comes from the ``llm`` capability (of the
   same route key, for example ``recording_eval.speaking_trilingual``) and Whisper from
   ``stt``; both are built and passed in by ``audio_evaluator/factory.py``.
-  On the ``.env`` layer the ``llm`` default is the ``audio`` endpoint
-  synthesized from ``AUDIO_*`` plus ``STT_LLM_MODEL_NAME``, the same
-  behavior as before capability routing.
+  On the ``.env`` layer the ``llm`` default is the LLM service's ``audio``
+  endpoint plus ``STT_LLM_MODEL_NAME`` (which must be in that endpoint's
+  text allowlist).
 - An empty transcript is intercepted in this layer and returns score 0,
   without wasting an LLM call.
-- Structured output, retries and JSON cleanup are left to the LLM client
+- Structured output, retries and JSON cleanup are left to the LLM service
   (the same as card creation).
 - The transcript field is always overwritten with the STT result (the LLM
   would only echo its input).
@@ -29,10 +29,10 @@ Design decisions:
 設計決策：
 - 評分用的文字 LLM 來自能力路由的 ``llm``（同一個用途鍵，例如 ``recording_eval.speaking_trilingual``），
   Whisper 來自 ``stt``；兩者都由 ``audio_evaluator/factory.py`` 建好傳入。
-  ``.env`` 那一層的 ``llm`` 預設為 ``AUDIO_*`` 合成的 ``audio`` 端點加上
-  ``STT_LLM_MODEL_NAME``，與能力路由之前的行為相同。
+  ``.env`` 那一層的 ``llm`` 預設為 LLM 服務的 ``audio`` 端點加上
+  ``STT_LLM_MODEL_NAME``（要在那個端點的文字白名單內）。
 - 空逐字稿在本層直接攔截回 0 分，不浪費 LLM 呼叫。
-- 結構化輸出、重試與 JSON 清理交給 LLM 客戶端（與建卡相同）。
+- 結構化輸出、重試與 JSON 清理交給 LLM 服務（與建卡相同）。
 - transcript 欄位一律以 STT 結果覆寫（LLM 只會複讀輸入）。
 """
 
@@ -50,8 +50,8 @@ from app.schemas.llm.speaking import AudioEvaluationResult
 
 logger = logging.getLogger(__name__)
 
-# LLM 評分用的 JSON Schema（與 openai_client 相同的三欄位約束）
-# JSON Schema for LLM scoring (same three-field constraint as openai_client).
+# LLM 評分用的 JSON Schema（與直接聽音檔評分的 listen 策略相同的三欄位約束）
+# JSON Schema for LLM scoring (the same three fields as the listen strategy's).
 _EVALUATION_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {

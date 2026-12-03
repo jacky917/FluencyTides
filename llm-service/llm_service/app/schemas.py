@@ -9,11 +9,24 @@ Field descriptions are part of the published contract, so they are written for t
 寫給呼叫這個服務的人看的。
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.errors import FailureKind, ServiceBaseError
+
+#: An effort as a request gives it: surrounding whitespace is removed and it is lowercased, and an empty value is
+#: refused rather than read as "no effort" (``omit_effort`` says that).
+#: 請求裡的 effort：去掉前後空白並轉小寫；空字串會被拒絕，不會被當成「不傳 effort」（那要用 ``omit_effort``）。
+Effort = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=32)]
+
+#: A request ID a caller generates: it appears in a URL path (``/v1/requests/{request_id}``) and in the
+#: ``X-Request-ID`` header, so only letters, digits and ``. _ : -`` are allowed. A UUID fits.
+#: 呼叫端產生的請求 ID：它會出現在網址路徑（``/v1/requests/{request_id}``）與 ``X-Request-ID`` 標頭，所以只能用
+#: 英數字與 ``. _ : -``。UUID 符合。
+RequestId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+
+_REQUEST_ID_RULE = "只能用英數字與 . _ : -，最多 128 個字元"
 
 # ============================================================================
 # 錯誤
@@ -227,6 +240,13 @@ class DefaultsResponse(BaseModel):
     version: int = Field(..., description="每次有人用 API 改預設就加一；呼叫端有快取時用它判斷要不要重抓")
     text: DefaultSlot | None = Field(default=None, description="文字生成的預設；每一層都沒設時為 null")
     audio: DefaultSlot | None = Field(default=None, description="帶音檔的生成的預設；每一層都沒設時為 null")
+    problem: str | None = Field(
+        default=None,
+        description=(
+            "預設模型的狀態檔讀不出來時的原因；正常為 null。有值時 text 與 audio 只會是這把 key 或服務在這之後重新設的值，"
+            "不會退回 .env 的初始值，靠預設的請求會失敗"
+        ),
+    )
 
 
 class SetTextDefaultRequest(BaseModel):
@@ -239,7 +259,9 @@ class SetTextDefaultRequest(BaseModel):
 
     endpoint: str = Field(..., min_length=1, description="端點 ID")
     model: str = Field(..., min_length=1, description="模型名；(model, effort) 必須在這個端點的白名單內")
-    effort: str | None = Field(default=None, description="effort；沒給時由服務決定，和請求沒給 effort 時相同")
+    effort: Effort | None = Field(
+        default=None, description="effort；沒給時由服務決定，和請求沒給 effort 時相同。不能是空字串"
+    )
     omit_effort: bool = Field(default=False, description="true 表示明確不傳 effort；不能和 effort 同時給")
 
     @model_validator(mode="after")
@@ -331,11 +353,11 @@ class ModelChoice(BaseModel):
         min_length=1,
         description="模型名。(model, effort) 必須在這個端點的白名單內",
     )
-    effort: str | None = Field(
+    effort: Effort | None = Field(
         default=None,
         description=(
             "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，"
-            "沒寫的就不傳）"
+            "沒寫的就不傳）。不能是空字串：要明確不傳請用 omit_effort"
         ),
     )
     omit_effort: bool = Field(
@@ -376,10 +398,9 @@ class StructuredRequest(ModelChoice):
         ...,
         description="回答必須符合的 JSON Schema。可以直接給 Pydantic 的 model_json_schema()，$defs／$ref 由服務展平",
     )
-    request_id: str | None = Field(
+    request_id: RequestId | None = Field(
         default=None,
-        max_length=128,
-        description="呼叫端產生的請求 ID（建議 UUID）；服務的 log、審計與回應都帶著它。沒給時服務自己產生",
+        description="呼叫端產生的請求 ID（建議 UUID）；服務的 log、審計與回應都帶著它。沒給時服務自己產生。" + _REQUEST_ID_RULE,
     )
     metadata: dict[str, str] = Field(
         default_factory=dict,
@@ -440,10 +461,9 @@ class TextRequest(ModelChoice):
             "（推理模型、Anthropic 現行的模型），給了會回 LLM_REJECTED"
         ),
     )
-    request_id: str | None = Field(
+    request_id: RequestId | None = Field(
         default=None,
-        max_length=128,
-        description="呼叫端產生的請求 ID（建議 UUID）；服務的 log 與回應都帶著它。沒給時服務自己產生",
+        description="呼叫端產生的請求 ID（建議 UUID）；服務的 log 與回應都帶著它。沒給時服務自己產生。" + _REQUEST_ID_RULE,
     )
     metadata: dict[str, str] = Field(
         default_factory=dict,
@@ -542,7 +562,9 @@ class AudioStructuredRequest(BaseModel):
     )
     response_schema: dict[str, Any] = Field(..., description="回答必須符合的 JSON Schema")
     temperature: float = Field(default=0.3, ge=0.0, le=2.0, description="取樣的 temperature，預設 0.3")
-    request_id: str | None = Field(default=None, max_length=128, description="呼叫端產生的請求 ID；沒給時服務自己產生")
+    request_id: RequestId | None = Field(
+        default=None, description="呼叫端產生的請求 ID；沒給時服務自己產生。" + _REQUEST_ID_RULE
+    )
     metadata: dict[str, str] = Field(default_factory=dict, description="呼叫端給的標記（字串對字串），只進 log")
 
     @model_validator(mode="after")

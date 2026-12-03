@@ -43,10 +43,13 @@ class LLMEndpointSettings(BaseModel):
     載入時檢查，跳過該端點並記 ERROR。
 
     Attributes:
-        type: the endpoint type, ``openai`` (OpenAI-compatible) or ``gemini-native``
-            端點類型：``openai``（OpenAI 相容）或 ``gemini-native``
-        base_url: the OpenAI-compatible endpoint URL; not used by ``gemini-native``
-            OpenAI 相容端點網址；``gemini-native`` 不使用
+        type: the endpoint type: ``openai`` (OpenAI-compatible), ``gemini-native``, ``anthropic`` (the Messages
+            API) or ``openai-native`` (OpenAI's own API)
+            端點類型：``openai``（OpenAI 相容）、``gemini-native``、``anthropic``（Messages API）或
+            ``openai-native``（OpenAI 官方 API）
+        base_url: the OpenAI-compatible endpoint URL; only the ``openai`` type uses it (the others call their
+            provider's own address)
+            OpenAI 相容端點網址；只有 ``openai`` 類使用（其他類型呼叫各自服務商的固定網址）
         api_key: the API key
             API 金鑰
         models: the allowlist, written in ``.env`` as a JSON array; each item is ``model`` or
@@ -62,8 +65,9 @@ class LLMEndpointSettings(BaseModel):
             (disguised as an image, for relays that accept only images)
             openai 類送音檔的方式：``input_audio``（預設）或 ``image_url``（偽裝成圖片，給只收圖片的中轉站）
         effort: the effort used when a request gives none, for the types whose default effort is set per endpoint
-            (``anthropic``)
-            請求沒給 effort 時用的值；給「預設 effort 是每個端點各自設定」的類型用（``anthropic``）
+            (``anthropic``, ``openai-native``); when unset, a request for a model listed with efforts must give one
+            請求沒給 effort 時用的值；給「預設 effort 是每個端點各自設定」的類型用（``anthropic``、
+            ``openai-native``）；沒設時，白名單寫了 effort 的模型，請求必須明確帶 effort
         max_tokens: the most output tokens one request may produce (``anthropic`` only, where it is a required
             request parameter)
             一個請求最多可以產生多少輸出 token（只有 ``anthropic`` 類用到，那裡它是請求的必填參數）
@@ -159,7 +163,7 @@ class Settings(BaseSettings):
         default_factory=dict,
         description=(
             "自訂端點：LLM_ENDPOINTS__<ID>__TYPE / BASE_URL / API_KEY / MODELS / SAFETY_SETTINGS / "
-            "AUDIO_MODELS / AUDIO_TRANSPORT"
+            "AUDIO_MODELS / AUDIO_TRANSPORT / EFFORT / MAX_TOKENS"
         ),
     )
     LLM_CLAUDE_CODE_MODELS: Any = Field(

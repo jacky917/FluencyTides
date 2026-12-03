@@ -95,7 +95,7 @@ def test_state_file_holds_no_secret_and_is_readable_json(tmp_path):
 
 @pytest.mark.parametrize("content", ["not json", "[1, 2]", '{"version": "x"}', '{"apps": [1]}'])
 def test_unreadable_state_file_starts_empty(tmp_path, caplog, content):
-    """狀態檔讀不出來：記 ERROR、從空的開始，檔案留在原地；下一次寫入會取代它。"""
+    """狀態檔讀不出來：記 ERROR、從空的開始、說明原因，檔案留在原地。"""
     path = tmp_path / "defaults.json"
     path.write_text(content, encoding="utf-8")
 
@@ -103,10 +103,54 @@ def test_unreadable_state_file_starts_empty(tmp_path, caplog, content):
         store = DefaultsStore(path)
 
     assert store.version == 0 and store.lookup("text", "app") is None
-    assert "讀不出來" in caplog.text
+    assert "讀不出來" in caplog.text and store.load_error and str(path) in store.load_error
     assert path.read_text(encoding="utf-8") == content
+
+
+def test_unreadable_state_file_does_not_fall_back_to_env(tmp_path, use_settings):
+    """狀態檔讀不出來時不退回 .env 的初始值：那個檔案裡可能有管理員設的預設，改用 .env 的等於悄悄換模型。"""
+    use_settings(LLMSVC_DEFAULT={"text": {"endpoint": "claude-code", "model": "haiku"}})
+    path = tmp_path / "defaults.json"
+    path.write_text("not json", encoding="utf-8")
+
+    store = DefaultsStore(path)
+
+    assert store.lookup("text", "app") is None
+    store.set("text", _choice("sonnet"), app_name=None)
+    assert store.lookup("text", "app") == (_choice("sonnet"), "service")
+
+
+def test_writing_after_an_unreadable_file_keeps_a_copy_of_it(tmp_path):
+    """讀不出來之後第一次寫入：先把原檔複製一份，再寫新的；之後恢復正常（load_error 清掉、.env 層回來）。"""
+    path = tmp_path / "defaults.json"
+    path.write_text("not json", encoding="utf-8")
+    store = DefaultsStore(path)
+
     store.set("text", _choice(), app_name="app")
+
+    [backup] = tmp_path.glob("defaults.json.unreadable-*")
+    assert backup.read_text(encoding="utf-8") == "not json"
+    assert store.load_error is None
     assert DefaultsStore(path).lookup("text", "app") == (_choice(), "app")
+    store.set("text", _choice("sonnet"), app_name="app")
+    assert len(list(tmp_path.glob("defaults.json.unreadable-*"))) == 1
+
+
+def test_a_backup_that_cannot_be_made_stops_the_write(tmp_path, monkeypatch):
+    """複製不了讀不出來的檔案時不寫入：寧可設定失敗，也不毀掉唯一的一份。"""
+    path = tmp_path / "defaults.json"
+    path.write_text("not json", encoding="utf-8")
+    store = DefaultsStore(path)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(defaults.shutil, "copy2", refuse)
+
+    with pytest.raises(OSError):
+        store.set("text", _choice(), app_name="app")
+    assert path.read_text(encoding="utf-8") == "not json" and store.load_error is not None
+    assert store.lookup("text", "app") is None
 
 
 def test_failed_write_keeps_the_previous_default(tmp_path, monkeypatch):

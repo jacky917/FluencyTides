@@ -2,8 +2,8 @@
 
 只依賴 httpx 的 LLM 服務客戶端。把這個檔案複製到你的應用裡用。
 
-It covers every endpoint of the contract (``llm_service/docs/design/api_reference.md``) and the three things a
-caller most easily gets wrong:
+It covers every endpoint of the contract (``llm_service/docs/design/api_reference.md``; the background mode is
+shown for structured generation) and the three things a caller most easily gets wrong:
 
 - **Read timeouts.** A generation keeps the connection open until the result is back, which can take minutes.
   The read timeout of each generation is the endpoint's ``max_duration_seconds`` plus slack for queueing.
@@ -11,8 +11,11 @@ caller most easily gets wrong:
   after sending is not: the service may still be generating, and sending again would run the request twice.
 - **Errors.** Every error of the service has the same body. It is raised as :class:`LLMServiceRequestError`
   with the code, the kind and whether it is worth retrying later; the message is the service's own.
+- **Half a choice.** An endpoint without a model (or the reverse) is refused here with ``ValueError``, as the
+  service would refuse it, instead of quietly falling back to the default model.
 
-它涵蓋契約（``llm_service/docs/design/api_reference.md``）的每一個端點，以及呼叫端最容易做錯的三件事：
+它涵蓋契約（``llm_service/docs/design/api_reference.md``）的每一個端點（背景模式以結構化生成示範），以及呼叫端
+最容易做錯的三件事：
 
 - **讀取逾時。** 生成會讓連線開著等到結果回來，可能要好幾分鐘。每次生成的讀取逾時是端點的
   ``max_duration_seconds`` 再加上排隊的餘裕。
@@ -20,6 +23,8 @@ caller most easily gets wrong:
   請求跑兩次。
 - **錯誤。** 服務的每一種錯誤都是同一種 body。這裡把它拋成 :class:`LLMServiceRequestError`，帶著代碼、類型與
   「之後值不值得再試」；訊息是服務自己寫的。
+- **只給一半的選擇。** 只給端點沒給模型（或反過來）時，這裡直接拋 ``ValueError``，和服務一樣拒絕，不會悄悄改用
+  預設模型。
 """
 
 from __future__ import annotations
@@ -101,10 +106,11 @@ class LLMServiceRequestError(Exception):
 
         是不是「模型有回答、但回答不能用」（拒答、空的或不合格的輸出）。
 
-        Sending the same input again will usually fail the same way; a batch job should record the item as
-        skipped and go on.
+        A batch job should record the item as skipped and go on rather than stop. ``LLM_REFUSAL`` will usually
+        fail the same way again; ``LLM_RETRY_EXHAUSTED`` (``retryable`` is ``True``) may pass on a later run.
 
-        同樣的輸入再送一次多半還是失敗；批次的工作應該把這一筆記成跳過，繼續做下一筆。
+        批次的工作應該把這一筆記成跳過、繼續做下一筆，不要整批停下來。``LLM_REFUSAL`` 再送多半還是一樣；
+        ``LLM_RETRY_EXHAUSTED``（``retryable`` 為 ``True``）之後重跑有機會成功。
         """
         return self.error_code in ("LLM_REFUSAL", "LLM_RETRY_EXHAUSTED")
 
@@ -239,18 +245,21 @@ class LLMService:
             except httpx.TimeoutException as error:
                 # 送出之後才逾時：服務可能還在跑，不重送
                 # A timeout after sending: the service may still be running, so this is not sent again.
+                # retryable 是 None：照著它立刻重送的話，同一個請求可能跑兩次、花兩次額度
+                # retryable is None: sending again at once may run the request twice and spend twice.
                 raise LLMServiceRequestError(
                     "CLIENT_TIMEOUT",
-                    f"等 LLM 服務的回答等到逾時（{read_timeout:g} 秒）；服務可能還在執行這個請求。",
+                    f"等 LLM 服務的回答等到逾時（{read_timeout:g} 秒）；服務可能還在執行這個請求，請不要立刻重送。"
+                    "沒辦法讓連線開這麼久的話，改用背景模式（structured_in_background）。",
                     kind="timeout",
-                    retryable=True,
+                    retryable=None,
                 ) from error
             except httpx.HTTPError as error:
                 raise LLMServiceRequestError(
                     "CLIENT_BAD_RESPONSE",
-                    f"和 LLM 服務的連線中斷（{type(error).__name__}）；服務可能已經執行了這個請求。",
+                    f"和 LLM 服務的連線中斷（{type(error).__name__}）；服務可能已經執行了這個請求，請不要立刻重送。",
                     kind="upstream",
-                    retryable=True,
+                    retryable=None,
                 ) from error
             return self._read(response)
         raise AssertionError("unreachable")
@@ -369,6 +378,23 @@ class LLMService:
         params = {"scope": "service"} if service_wide else None
         return await self._request("PUT", "/v1/defaults/text", json_body=body, params=params)
 
+    async def set_audio_default(self, endpoint: str, model: str, *, service_wide: bool = False) -> dict[str, Any]:
+        """Set the default model of generation with an audio file, for this key or for the whole service.
+
+        設定帶音檔的生成的預設模型：這把 key 自己的，或整個服務共用的。
+
+        Args:
+            endpoint: the endpoint ID
+                端點 ID
+            model: the model name; it must be in the endpoint's audio allowlist
+                模型名；必須在端點的音訊白名單內
+            service_wide: set the default shared by every application (this key needs admin rights)
+                設定所有應用共用的預設（這把 key 要有管理權限）
+        """
+        params = {"scope": "service"} if service_wide else None
+        body = {"endpoint": endpoint, "model": model}
+        return await self._request("PUT", "/v1/defaults/audio", json_body=body, params=params)
+
     async def clear_default(self, slot: str, *, service_wide: bool = False) -> dict[str, Any]:
         """Remove a default that was set through the API (``slot`` is ``text`` or ``audio``).
 
@@ -394,7 +420,16 @@ class LLMService:
         """Build the part of a body that names the model; nothing at all means "use the default model".
 
         組出 body 裡指定模型的那一段；什麼都不給表示「用預設模型」。
+
+        Raises:
+            ValueError: if only one of ``endpoint`` and ``model`` is given, or an effort is given without a model
+                (the service refuses both)
+                若 ``endpoint`` 與 ``model`` 只給了一個，或沒有模型卻給了 effort（服務兩種都會拒絕）
         """
+        if bool(endpoint) != bool(model):
+            raise ValueError("endpoint 與 model 要一起給，或兩個都不給（都不給就用預設模型）")
+        if effort and not model:
+            raise ValueError("沒有指定 model 時不能給 effort：effort 跟著預設模型走")
         body: dict[str, Any] = {}
         if endpoint and model:
             body.update(endpoint=endpoint, model=model)
@@ -441,6 +476,8 @@ class LLMService:
         Raises:
             LLMServiceRequestError: on any failure; see ``error_code``, ``kind`` and ``retryable``
                 任何失敗；見 ``error_code``、``kind`` 與 ``retryable``
+            ValueError: if only one of ``endpoint`` and ``model`` is given, or ``effort`` without a model
+                若 ``endpoint`` 與 ``model`` 只給了一個，或沒有模型卻給了 ``effort``
         """
         body = {
             **self._choice(endpoint, model, effort),
@@ -483,6 +520,8 @@ class LLMService:
         Raises:
             LLMServiceRequestError: on any failure; ``LLM_CONFIG`` when the endpoint has no plain-text generation
                 任何失敗；端點不支援純文字時是 ``LLM_CONFIG``
+            ValueError: if only one of ``endpoint`` and ``model`` is given, or ``effort`` without a model
+                若 ``endpoint`` 與 ``model`` 只給了一個，或沒有模型卻給了 ``effort``
         """
         body: dict[str, Any] = {
             **self._choice(endpoint, model, effort),
@@ -517,14 +556,15 @@ class LLMService:
         Raises:
             LLMServiceRequestError: on any failure
                 任何失敗
+            ValueError: if only one of ``endpoint`` and ``model`` is given
+                若 ``endpoint`` 與 ``model`` 只給了一個
         """
         request: dict[str, Any] = {
+            **self._choice(endpoint, model, None),
             "system_prompt": system_prompt,
             "response_schema": response_schema,
             "request_id": str(uuid.uuid4()),
         }
-        if endpoint and model:
-            request.update(endpoint=endpoint, model=model)
         if user_prompt:
             request["user_prompt"] = user_prompt
         answer = await self._request(
@@ -576,6 +616,8 @@ class LLMService:
             LLMServiceRequestError: if the request is refused at once (a wrong choice, no room for more
                 background requests)
                 若請求當下就被拒絕（選擇有誤、背景的請求太多）
+            ValueError: if only one of ``endpoint`` and ``model`` is given, or ``effort`` without a model
+                若 ``endpoint`` 與 ``model`` 只給了一個，或沒有模型卻給了 ``effort``
         """
         request_id = request_id or str(uuid.uuid4())
         body = {

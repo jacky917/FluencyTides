@@ -144,6 +144,34 @@ def test_request_id_is_generated_when_absent(client, built):
     assert len(request_id) == 36 and response.headers["X-Request-ID"] == request_id
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"endpoint": "relay", "model": "gemini-3.5-flash", "effort": ""},
+        {"endpoint": "claude-code", "model": "haiku", "effort": "  "},
+        {"endpoint": "relay", "model": "gemini-3.5-flash", "request_id": "a/b"},
+        {"endpoint": "relay", "model": "gemini-3.5-flash", "request_id": "請求"},
+        {"endpoint": "relay", "model": "gemini-3.5-flash", "request_id": ""},
+    ],
+    ids=["empty-effort", "blank-effort", "slash-in-id", "non-ascii-id", "empty-id"],
+)
+def test_malformed_effort_or_request_id_is_rejected_up_front(client, built, fields):
+    """空的 effort 不能當成「不傳」（那是 omit_effort）；請求 ID 會進網址與標頭，只收安全的字元。"""
+    response = client.post("/v1/structured", headers=bearer(), json=_body(**fields))
+
+    assert response.status_code == 422 and response.json()["error_code"] == "LLM_REJECTED"
+    assert built["clients"] == []
+
+
+def test_effort_is_normalised_before_it_is_checked(client, built):
+    """effort 前後的空白與大小寫不影響結果。"""
+    response = client.post(
+        "/v1/structured", headers=bearer(), json=_body(endpoint="claude-code", model="opus", effort=" High ")
+    )
+
+    assert response.status_code == 200 and response.json()["effort"] == "high"
+
+
 def test_client_sees_the_request_context(client, built):
     """客戶端讀得到請求的脈絡（給審計用）：請求 ID、應用、metadata、要不要審計。"""
     client.post(
@@ -326,6 +354,24 @@ def test_status_shows_the_last_success_and_failure(client, built):
     assert relay["last_success_at"] and relay["last_failure_at"]
     assert relay["last_failure_code"] == "LLM_QUOTA"
     assert (relay["in_flight"], relay["queued"], relay["concurrency"]) == (0, 0, 8)
+
+
+def test_a_failed_generation_is_logged_with_its_reason(client, built, caplog):
+    """生成失敗的 log 一行就看得出是哪個請求、哪一種失敗、模型商說了什麼。"""
+    import logging
+
+    built["error"] = LLMQuotaError("額度用完 (Quota)")
+
+    with caplog.at_level(logging.WARNING):
+        client.post(
+            "/v1/structured",
+            headers=bearer(),
+            json=_body(endpoint="relay", model="gemini-3.5-flash", request_id="r-log"),
+        )
+
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("生成失敗")]
+    assert "request_id=r-log" in line and "LLM_QUOTA" in line and "kind=quota" in line and "額度用完" in line
+    assert any("request_id=r-log POST /v1/structured" in record.getMessage() for record in caplog.records)
 
 
 def test_no_generation_starts_while_shutting_down(client, built):

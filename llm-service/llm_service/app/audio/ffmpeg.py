@@ -96,9 +96,9 @@ async def convert_to_mp3(audio_data: bytes, *, ffmpeg_bin: str = "ffmpeg") -> by
         FileNotFoundError: if the FFmpeg executable cannot be found
             若找不到 FFmpeg 執行檔
         FfmpegError: if FFmpeg cannot be started (``__cause__`` is the ``OSError``), exits with an error, or runs
-            past :data:`CONVERT_TIMEOUT_SECONDS`
+            past :data:`CONVERT_TIMEOUT_SECONDS` (``__cause__`` is the ``TimeoutError``, itself an ``OSError``)
             若 FFmpeg 無法啟動（``__cause__`` 是那個 ``OSError``）、以錯誤結束，或超過
-            :data:`CONVERT_TIMEOUT_SECONDS`
+            :data:`CONVERT_TIMEOUT_SECONDS`（``__cause__`` 是 ``TimeoutError``，它也是 ``OSError``）
     """
     if find_ffmpeg(ffmpeg_bin) is None:
         raise FileNotFoundError(f"找不到 FFmpeg 執行檔: {ffmpeg_bin}")

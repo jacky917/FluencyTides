@@ -67,13 +67,15 @@
           "effort": {
             "anyOf": [
               {
+                "maxLength": 32,
+                "minLength": 1,
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）",
+            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）。不能是空字串：要明確不傳請用 omit_effort",
             "title": "Effort"
           },
           "endpoint": {
@@ -274,6 +276,18 @@
               }
             ],
             "description": "帶音檔的生成的預設；每一層都沒設時為 null"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "預設模型的狀態檔讀不出來時的原因；正常為 null。有值時 text 與 audio 只會是這把 key 或服務在這之後重新設的值，不會退回 .env 的初始值，靠預設的請求會失敗",
+            "title": "Problem"
           },
           "text": {
             "anyOf": [
@@ -815,13 +829,15 @@
           "effort": {
             "anyOf": [
               {
+                "maxLength": 32,
+                "minLength": 1,
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "effort；沒給時由服務決定，和請求沒給 effort 時相同",
+            "description": "effort；沒給時由服務決定，和請求沒給 effort 時相同。不能是空字串",
             "title": "Effort"
           },
           "endpoint": {
@@ -932,13 +948,15 @@
           "effort": {
             "anyOf": [
               {
+                "maxLength": 32,
+                "minLength": 1,
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）",
+            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）。不能是空字串：要明確不傳請用 omit_effort",
             "title": "Effort"
           },
           "endpoint": {
@@ -994,14 +1012,14 @@
           "request_id": {
             "anyOf": [
               {
-                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "呼叫端產生的請求 ID（建議 UUID）；服務的 log、審計與回應都帶著它。沒給時服務自己產生",
+            "description": "呼叫端產生的請求 ID（建議 UUID）；服務的 log、審計與回應都帶著它。沒給時服務自己產生。只能用英數字與 . _ : -，最多 128 個字元",
             "title": "Request Id"
           },
           "response_schema": {
@@ -1117,13 +1135,15 @@
           "effort": {
             "anyOf": [
               {
+                "maxLength": 32,
+                "minLength": 1,
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）",
+            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）。不能是空字串：要明確不傳請用 omit_effort",
             "title": "Effort"
           },
           "endpoint": {
@@ -1179,14 +1199,14 @@
           "request_id": {
             "anyOf": [
               {
-                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "呼叫端產生的請求 ID（建議 UUID）；服務的 log 與回應都帶著它。沒給時服務自己產生",
+            "description": "呼叫端產生的請求 ID（建議 UUID）；服務的 log 與回應都帶著它。沒給時服務自己產生。只能用英數字與 . _ : -，最多 128 個字元",
             "title": "Request Id"
           },
           "system_prompt": {

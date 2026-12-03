@@ -69,18 +69,19 @@ def test_generation_sends_one_request_with_the_contract_body(service):
 
 
 @pytest.mark.parametrize(
-    ("effort", "expected_fields"),
+    ("model", "effort", "expected_fields"),
     [
-        ("high", {"effort": "high"}),
-        (OMIT_EFFORT, {"omit_effort": True}),
-        (None, {}),
-        ("  ", {}),
+        ("opus", "high", {"effort": "high"}),
+        # 明確不傳只對白名單沒寫 effort 的模型成立；opus 帶 omit_effort 會被服務拒絕
+        ("haiku", OMIT_EFFORT, {"omit_effort": True}),
+        ("opus", None, {}),
+        ("opus", "  ", {}),
     ],
     ids=["explicit", "omit", "left-to-the-service", "blank"],
 )
-def test_effort_has_three_states_on_the_wire(service, effort, expected_fields):
+def test_effort_has_three_states_on_the_wire(service, model, effort, expected_fields):
     """effort 的三種狀態：明確的值、明確不傳、交給服務決定（兩個欄位都不帶）。"""
-    _generate(RemoteLLMClient(endpoint_id="claude-code", model="opus", effort=effort))
+    _generate(RemoteLLMClient(endpoint_id="claude-code", model=model, effort=effort))
 
     (body,) = service.bodies("/v1/structured")
     assert {key: body[key] for key in ("effort", "omit_effort") if key in body} == expected_fields
@@ -130,7 +131,7 @@ def test_metadata_can_be_added_after_construction(service):
         ("claude-code", "opus", None, "(claude-code)opus@high", "high"),
         ("claude-code", "claude-opus-5", "low", "(claude-code)opus-5@low", "low"),
         ("claude-code", "haiku", None, "(claude-code)haiku", None),
-        ("claude-code", "opus", OMIT_EFFORT, "(claude-code)opus", None),
+        ("claude-code", "haiku", OMIT_EFFORT, "(claude-code)haiku", None),
         ("google", "gemini-3.5-flash", None, "gemini-3.5-flash", None),
         ("yinli", "m1", None, "(yinli)m1", None),
         ("antigravity", "gemini-x", None, "(antigravity)gemini-x@high", "high"),

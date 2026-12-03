@@ -107,6 +107,15 @@ async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("%s 關閉", SERVICE_NAME)
 
 
+def _where(request: Request) -> str:
+    """Describe a request for the log: its ID when it has one, its method and its path.
+
+    替 log 描述一個請求：有 ID 時帶上 ID，以及方法與路徑。
+    """
+    request_id = getattr(request.state, "request_id", None)
+    return f"{f'request_id={request_id} ' if request_id else ''}{request.method} {request.url.path}"
+
+
 def _error_json(request: Request, status_code: int, error: ServiceBaseError) -> JSONResponse:
     """Build the JSON response for an error, with the request ID header when the request has one.
 
@@ -144,7 +153,9 @@ def create_app() -> FastAPI:
 
         回應被 API 層擋下的請求，用它選的狀態碼。
         """
-        logger.warning("請求被拒絕（%d %s）：%s", exc.status_code, exc.error.error_code, exc.error.message)
+        logger.warning(
+            "請求被拒絕 %s（%d %s）：%s", _where(request), exc.status_code, exc.error.error_code, exc.error.message
+        )
         return _error_json(request, exc.status_code, exc.error)
 
     @application.exception_handler(ServiceBaseError)
@@ -153,7 +164,7 @@ def create_app() -> FastAPI:
 
         回應生成失敗或設定問題，用錯誤本身的狀態碼。
         """
-        logger.warning("請求失敗（%s）：%s", exc.error_code, exc.message)
+        logger.warning("請求失敗 %s（%s）：%s", _where(request), exc.error_code, exc.message)
         return _error_json(request, exc.status_code, exc)
 
     @application.exception_handler(RequestValidationError)
@@ -184,7 +195,7 @@ def create_app() -> FastAPI:
 
         以 500 回應沒有人預期的錯誤；traceback 只留在 log。
         """
-        logger.exception("未預期的錯誤")
+        logger.exception("未預期的錯誤 %s", _where(request))
         message = f"LLM 服務內部錯誤（{type(exc).__name__}），詳見服務的 log。"
         return _error_json(request, 500, LLMServiceError(message))
 

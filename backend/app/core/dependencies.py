@@ -10,19 +10,21 @@ Clean Architecture.
 實現 Clean Architecture 的依賴反轉 (Dependency Inversion Principle)。
 
 Design principles:
-    - All infrastructure clients (AnkiClient, LLMClient, MinioClient) are
+    - The infrastructure clients (AnkiClient, MinioClient) are
       initialized as singletons in the FastAPI lifespan and stored in
       app.state. The LLM client is not provided here: each use case gets
-      its own client through its route key.
+      its own client (a ``RemoteLLMClient`` that calls the LLM service)
+      through its route key.
     - Service-layer instances are created per request via Depends(), with
       the corresponding infrastructure client injected.
     - Controllers (api/, bot/) never touch infrastructure directly; they
       obtain service instances only through this module.
 
 設計原則：
-    - 所有 Infrastructure Client（AnkiClient、LLMClient、MinioClient）
+    - Infrastructure Client（AnkiClient、MinioClient）
       在 FastAPI lifespan 事件中初始化為 Singleton，存入 app.state。
-      LLM 客戶端不由本模組提供：各用途以用途鍵取得自己的客戶端。
+      LLM 客戶端不由本模組提供：各用途以用途鍵取得自己的客戶端
+      （呼叫 LLM 服務的 ``RemoteLLMClient``）。
     - Service 層實例透過 Depends() 按請求建立，注入對應的 Infrastructure Client。
     - Controller 層（api/、bot/）永遠不直接觸碰 Infrastructure，
       僅透過此模組取得 Service 實例。

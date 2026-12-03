@@ -549,6 +549,16 @@ def _convert_failure(error: BaseException) -> LLMServiceError:
     return raised.value
 
 
+def test_ffmpeg_that_runs_too_long_is_a_timeout_not_a_setting():
+    """轉檔逾時：TimeoutError 也是 OSError，但這不是「FFmpeg 啟動不了」，不能叫人去改設定。"""
+    failure = FfmpegError("FFmpeg 執行超過 60 秒，已中止")
+    failure.__cause__ = TimeoutError()
+
+    error = _convert_failure(failure)
+
+    assert error.error_code == "LLM_TIMEOUT" and "無法啟動" not in error.message and "60" in error.message
+
+
 def test_ffmpeg_that_cannot_start_is_a_server_setting():
     """FFmpeg 啟動不了：是伺服器的設定問題，叫使用者重錄沒有用。"""
     failure = FfmpegError("無法啟動 FFmpeg 子程序")

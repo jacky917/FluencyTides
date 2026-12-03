@@ -57,21 +57,22 @@ def test_overrides_apply_to_the_returned_instance_only(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("effort", "expected_fields"),
+    ("model", "effort", "expected_fields"),
     [
-        ("low", {"effort": "low"}),
-        (None, {}),  # 交給服務用端點的預設：兩個欄位都不帶
-        (OMIT_EFFORT, {"omit_effort": True}),
+        ("opus", "low", {"effort": "low"}),
+        ("opus", None, {}),  # 交給服務用端點的預設：兩個欄位都不帶
+        # 明確不傳只對白名單沒寫 effort 的模型成立；opus 帶 omit_effort 會被服務拒絕
+        ("haiku", OMIT_EFFORT, {"omit_effort": True}),
     ],
     ids=["explicit", "service-default", "omit"],
 )
-def test_effort_argument_reaches_the_service_in_three_states(effort, expected_fields):
+def test_effort_argument_reaches_the_service_in_three_states(model, effort, expected_fields):
     with FakeLLMService().installed() as service:
-        _generate(create_llm_client(endpoint="claude-code", model="opus", effort=effort))
+        _generate(create_llm_client(endpoint="claude-code", model=model, effort=effort))
         body = service.bodies("/v1/structured")[0]
 
     assert {key: body[key] for key in ("effort", "omit_effort") if key in body} == expected_fields
-    assert (body["endpoint"], body["model"]) == ("claude-code", "opus")
+    assert (body["endpoint"], body["model"]) == ("claude-code", model)
 
 
 def test_model_override_keeps_the_env_endpoint(monkeypatch):

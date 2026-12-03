@@ -1519,7 +1519,8 @@ networks:
 | N1 `anthropic` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `9363edf` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
 | N2 `openai-native` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `b1cb341` | 服務 1017 個測試。strict schema 的規則依 OpenAI 官方文件（2026-12-03 查閱） |
 | N3 `codex` | **沒有做，等你決定**（見 §14.3） | | 開發機沒有 Codex CLI，官方文件也沒有寫清楚模型與 effort 的旗標、失敗時的輸出；不實際執行就寫，等於用猜的 |
-| L5 給其他應用的部分 | ✅ 完成（2026-12-03）；命令列類的純文字還沒開放 | `feat: LLM 服務的純文字生成、非同步模式與呼叫端範例（L5）` | 服務 1052 個測試、範例 18 個。FluencyTides 後端沒有動 |
+| L5 給其他應用的部分 | ✅ 完成（2026-12-03）；命令列類的純文字還沒開放 | `eb93273` | 服務 1052 個測試、範例 18 個。FluencyTides 後端沒有動 |
+| 總結審查的修正 | ✅ 完成（2026-12-03） | `fix: 總結審查的 Critical 與 Important（LLM 服務拆分）` | 審查（五個面向）的 Critical 2 項、Important 18 項全部修掉；行為的變化見 §14.1 的「審查」列。後端 3418 個測試、服務 1088 個、範例 25 個 |
 
 ### 14.1 和計畫不同的地方
 
@@ -1580,6 +1581,16 @@ networks:
 | L5 | 端點、模型、權限的問題在送出非同步請求的當下就回錯誤，不會先回 202 | 這類問題不用等生成就知道，讓呼叫端立刻看到比較好 |
 | L5 | 非同步的結果保留一小時、最多同時 200 個，兩個都是設定（`LLMSVC_ASYNC_RESULT_TTL_SECONDS`、`LLMSVC_ASYNC_MAX_JOBS`） | 計畫書只寫「保留一段時間」 |
 | L5 | 範例專案的測試加進 CI 的 `llm-service-lint-test` | 範例是給別人複製的，壞掉要看得到 |
+| 審查 | 預設模型的狀態檔讀不出來時，**不退回 `.env` 的初始值**：靠預設的請求回 `LLM_CONFIG`（訊息寫明狀態檔的路徑與原因），`GET /v1/defaults` 多一個最外層的 `problem`。之後第一次寫入前，先把讀不出來的檔案複製成 `defaults.json.unreadable-<時間>`；複製不了就不寫 | 原本是當成空的、改用 `.env` 的初始值，第一次有人設定預設就把唯一的一份覆蓋掉。狀態檔裡可能有管理員設的預設，悄悄換成 `.env` 的模型等於換了生成卡片的模型 |
+| 審查 | 後端讀端點清單：回答不是 `{endpoints: [...]}` 時當成「抓不到」（照舊用上一次的清單），讀不懂的單一端點略過並寫進 `skipped`；同時有好幾個請求要更新清單時只抓一次（強制更新也一樣） | 原本格式不對會在後端啟動時拋出未處理的例外；並發的強制更新會各自打一次服務 |
+| 審查 | `effort` 去前後空白、轉小寫，空字串與超過 32 個字元回 `422`；`request_id` 只能用英數字與 `. _ : -`、最多 128 個字元 | `request_id` 會原樣寫進 log 與審計紀錄，不能收換行；空字串的 effort 以前會被當成「沒給」，和呼叫端的意思不一樣 |
+| 審查 | FFmpeg 轉檔超時回 `LLM_TIMEOUT`（可重試），不是 `LLM_CONFIG` | Python 3.13 的 `TimeoutError` 也是 `OSError`，原本被當成「找不到 FFmpeg」 |
+| 審查 | `anthropic`、`openai-native` 沒設 `EFFORT` 時端點仍然 `ready`；白名單寫了 effort 的模型，請求要自己帶 effort（沒帶回 `LLM_CONFIG`） | 原本整個端點被標成不能用，連明確帶了 effort 的請求都不能送 |
+| 審查 | strict 模式加上的 `null`，在選填的巢狀模型（`anyOf`）裡也會拿掉 | 原本只處理最上層與直接的巢狀物件，`Optional[子模型]` 裡多出來的 `null` 會讓後端的驗證失敗 |
+| 審查 | 生成失敗、非同步請求失敗、API 錯誤的 log 都帶 `request_id`、應用名、路徑與錯誤訊息 | 原本非同步請求的失敗原因只留在結果裡，結果過期（一小時）之後就查不到 |
+| 審查 | 後端的 `/api/health` 多一個 `llm_service_error`（問不到服務的原因），`llm_service` 多一種值 `misconfigured`（後端對服務的設定有誤，例如網址少了 `http://`）；同一個原因只記一次 WARNING | 原本所有設定錯誤都回 `not_configured`，看起來像「沒設定」；逾時完全不記 log |
+| 審查 | 範例客戶端：送出之後才逾時或斷線時 `retryable` 是 `null`（不知道服務做到哪裡，不能叫呼叫端立刻重送）；只給端點或只給模型時拋 `ValueError`；多了 `set_audio_default` | 原本 `retryable=true` 會讓照著它重送的呼叫端多花一次額度；只給一半的選擇會被悄悄換成預設模型 |
+| 審查 | 新增 `docs/design/selection_cases.json`（端點＋請求 → 生效的 effort 與標籤，或 `LLM_CONFIG`）：服務的測試對自己的規則跑，後端的測試對假服務與後端預測的標籤跑。後端另外加了一個測試，用 `openapi.json` 檢查假服務的每種回答（必填欄位、沒有契約以外的欄位）與後端會讀的欄位 | 後端的假服務原本和真的服務已經不一致（不收 effort 的端點帶 effort、`anthropic`／`openai-native` 被當成不收 effort）。對齊之後，有三個後端測試原本對 `opus` 送 `omit_effort`（真的服務會拒絕），改成用白名單沒寫 effort 的 `haiku` |
 
 ### 14.2 還沒有驗證的事
 
@@ -1590,7 +1601,7 @@ networks:
 | `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`，沒有實際連過正式機 | 同上 |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
-| 後端與服務實際接起來跑（真的服務、真的後端） | 後端的測試用的是照契約回應的假服務；兩邊各自的測試都過了，但沒有在桌機把兩個行程一起跑起來過（那需要真的金鑰，生成還會花額度） | 你在桌機照 README 的「本地啟動」把兩個都跑起來，或 §9.0 在正式機布建時。本機的 `llm-service/llm_service/.env` 已經由 `backend/.env` 產生好，載入端點的那一步驗證過 |
+| 後端與服務實際接起來跑（真的服務、真的後端） | 後端的測試用的是照契約回應的假服務；兩邊各自的測試都過了，但沒有在桌機把兩個行程一起跑起來過（那需要真的金鑰，生成還會花額度）。回答的格式、錯誤的格式、effort 與標籤的規則，已經由兩邊共用的 `openapi.json`、`error_cases.json`、`selection_cases.json` 自動檢查；剩下沒驗證的是實際的連線與部署設定 | 你在桌機照 README 的「本地啟動」把兩個都跑起來，或 §9.0 在正式機布建時。本機的 `llm-service/llm_service/.env` 已經由 `backend/.env` 產生好，載入端點的那一步驗證過 |
 | `anthropic` 類端點真的呼叫一次（N1） | 需要 Anthropic 的 API 金鑰，而且會花錢；測試只驗證了「送出去的請求長什麼樣、各種回應怎麼處理」，回應的格式是照文件寫的假資料 | 你在服務的 `.env` 定義一個 `anthropic` 端點之後，用 `POST /v1/check`（`probe=auth`）或實際生成一張卡。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |

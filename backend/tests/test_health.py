@@ -5,6 +5,7 @@ job can confirm the new version is live, and the commit the LLM service reports.
 """
 
 import asyncio
+from unittest import mock
 
 import httpx
 from fastapi.testclient import TestClient
@@ -21,7 +22,12 @@ def test_health_reports_git_sha_from_env(monkeypatch):
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "git_sha": "0123abcd", "llm_service": "not_configured"}
+    assert response.json() == {
+        "status": "ok",
+        "git_sha": "0123abcd",
+        "llm_service": "not_configured",
+        "llm_service_error": "LLM_SERVICE_URL 沒有設定",
+    }
 
 
 def test_health_git_sha_unknown_when_unset_or_empty(monkeypatch):
@@ -49,18 +55,23 @@ def test_health_reports_the_llm_service_commit_and_asks_once_per_window():
         first = client.get("/api/health").json()
         second = client.get("/api/health").json()
 
-    assert first["llm_service"] == second["llm_service"] == "feedbeef"
+    assert first["llm_service"] == second["llm_service"] == "feedbeef" and first["llm_service_error"] is None
     assert service.paths() == ["/health"]
 
 
-def test_health_stays_ok_when_the_llm_service_is_down():
-    """LLM 服務連不上：後端自己仍然是 ok，llm_service 回報 unreachable，而且失敗的結果也會留著不重問。"""
-    with FakeLLMService().installed() as service:
+def test_health_stays_ok_when_the_llm_service_is_down(caplog):
+    """LLM 服務連不上：後端自己仍然是 ok，llm_service 回報 unreachable 並附上原因；失敗的結果留著不重問，只記一次 log。"""
+    import logging
+
+    with FakeLLMService().installed() as service, caplog.at_level(logging.WARNING, logger=health.__name__):
         service.queue("/health", *[httpx.ConnectError("refused")] * 3)
-        with_service_down = client.get("/api/health")
+        with mock.patch("asyncio.sleep", new=mock.AsyncMock()):
+            with_service_down = client.get("/api/health")
         again = client.get("/api/health").json()
 
     assert with_service_down.status_code == 200
+    assert "連不上" in with_service_down.json()["llm_service_error"]
+    assert caplog.text.count("健康檢查問不到 LLM 服務") == 1
     assert with_service_down.json()["status"] == "ok"
     assert with_service_down.json()["llm_service"] == again["llm_service"] == "unreachable"
     assert service.paths() == ["/health"] * 3
@@ -78,4 +89,17 @@ def test_health_does_not_wait_for_a_slow_llm_service(monkeypatch):
         monkeypatch.setattr(health.service_api, "fetch_health", never_answers)
         body = client.get("/api/health").json()
 
-    assert body == {"status": "ok", "git_sha": body["git_sha"], "llm_service": "unreachable"}
+    assert body["status"] == "ok" and body["llm_service"] == "unreachable"
+    assert "沒有回答" in body["llm_service_error"]
+
+
+def test_a_wrong_service_address_is_not_reported_as_missing(monkeypatch):
+    """網址設了但寫錯（少了 http://）：不是「沒設定」，而是後端的設定有誤，原因寫在回應裡。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "LLM_SERVICE_URL", "llm-service:8100")
+    monkeypatch.setattr(settings, "LLM_SERVICE_API_KEY", "k")
+
+    body = client.get("/api/health").json()
+
+    assert body["llm_service"] == "misconfigured" and body["llm_service_error"]

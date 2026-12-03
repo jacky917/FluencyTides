@@ -170,7 +170,8 @@ async def process_chapter(chapter_name: str, game_id: str, llm_client: BaseLLMCl
             
             # 4. 解析 JSON 並寫入 MySQL
             response_data = BatchExtractionResponse.model_validate(result.parsed_data)
-            model_name = llm_client.model_label
+            # 用服務回報的標籤：它是實際用的模型；客戶端的 model_label 只是送出前的預期值
+            model_name = result.model_name
             
             insert_data = []
             for item in response_data.results:
@@ -210,7 +211,7 @@ async def process_chapter(chapter_name: str, game_id: str, llm_client: BaseLLMCl
             # LLM or parse failure: log this chunk's line ids and move on.
             print(f" ❌ 失敗: {str(e)}")
             logger.exception("LLM 解析失敗，跳過這一批（台詞 %s）", target_ids)
-            # LLMClient 已有內建重試，這裡不再重試
+            # LLM 服務那一邊已經重試過（網路層與內容層），這裡不再重試
             continue
             
     print(f"  🏁 章節 {chapter_name} 完成。處理 {total_processed} 句，新增 {total_terms_inserted} 個詞彙索引。")
@@ -228,7 +229,7 @@ async def build_llm_index(limit: int = 0, game_id: str = DEFAULT_GAME_ID):
     """
     print("🚀 啟動 LLM 語意解析索引建置腳本...")
     
-    # 確保使用的模型與 API KEY 存在
+    # 依本機 .env 的 LLM_PROVIDER 與 LLM_MODEL_NAME 建立客戶端（先抓端點清單；抓不到只記警告）
     try:
         llm_client = await create_script_llm_client()
     except Exception as e:

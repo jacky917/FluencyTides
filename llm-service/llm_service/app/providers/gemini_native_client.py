@@ -2,7 +2,7 @@
 
 Gemini 原生 SDK（google-genai）文字結構化輸出客戶端（計畫 D7）。
 
-``LLM_PROVIDER=google`` goes through Google's OpenAI-compatible endpoint, which does not recognize
+An ``openai``-type endpoint pointed at Google goes through Google's OpenAI-compatible endpoint, which does not recognize
 ``safety_settings`` (sending it gives a straight 400), so the safety thresholds are always Google's defaults;
 yet galgame lines are exactly the content most likely to trigger refusals. The native SDK's
 ``GenerateContentConfig`` accepts ``safety_settings`` directly, and this client sets all four categories to
@@ -38,7 +38,7 @@ Dependencies:
     - google-genai: the native Gemini SDK (this module is loaded only when the factory selects it)
     - aiohttp / httpx: the SDK's two transport layers; their errors are recognized in ``genai_errors``
 
-``LLM_PROVIDER=google`` 走的是 Google 的 OpenAI 相容端點，該端點不認識
+指向 Google 的 ``openai`` 類端點走的是 Google 的 OpenAI 相容端點，該端點不認識
 ``safety_settings``（傳了直接 400），安全閾值永遠是 Google 預設——而 galgame
 台詞正是最容易觸發拒答的內容。原生 SDK 的 ``GenerateContentConfig`` 直接收
 ``safety_settings``，本客戶端四類一律 ``BLOCK_NONE``。

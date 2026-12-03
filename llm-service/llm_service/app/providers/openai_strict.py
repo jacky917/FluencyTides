@@ -228,6 +228,17 @@ def allows_null(node: Any) -> bool:
     return isinstance(members, list) and len(members) == 1 and allows_null(members[0])
 
 
+def _merge_single_all_of(schema: dict[str, Any]) -> dict[str, Any]:
+    """Fold a one-member ``allOf`` into the node, the node's own keys winning.
+
+    把單一成員的 ``allOf`` 併進節點；節點自己的鍵優先。
+    """
+    members = schema.get("allOf")
+    if isinstance(members, list) and len(members) == 1 and isinstance(members[0], dict):
+        return {**members[0], **{key: value for key, value in schema.items() if key != "allOf"}}
+    return schema
+
+
 def drop_added_nulls(data: Any, schema: Any) -> Any:
     """Remove from an answer the ``null`` values that exist only because strict mode made optional fields nullable.
 
@@ -235,12 +246,14 @@ def drop_added_nulls(data: Any, schema: Any) -> Any:
 
     A key is removed when its value is ``None``, the caller's schema does not list it as required, and the
     caller's schema does not itself allow ``null`` for it. Nested objects and arrays are walked along
-    ``properties`` and ``items``; values under ``anyOf`` are left as they are, because which member they follow
-    cannot be told.
+    ``properties`` and ``items``. Under ``anyOf`` / ``oneOf`` the walk continues only when exactly one member
+    matches the value's shape (one object member for an object, one array member for an array), which covers the
+    common ``Model | None``; otherwise the value is left as it is, because which member it follows cannot be told.
 
     一個鍵在這三個條件都成立時被拿掉：值是 ``None``、呼叫端的 schema 沒有把它列為必填、而且呼叫端的 schema 本身不
-    允許它是 ``null``。巢狀的物件與陣列沿著 ``properties`` 與 ``items`` 往下走；``anyOf`` 底下的值原樣保留，因為
-    分不出它對應的是哪一個成員。
+    允許它是 ``null``。巢狀的物件與陣列沿著 ``properties`` 與 ``items`` 往下走。遇到 ``anyOf``／``oneOf`` 時，只有
+    剛好一個成員符合值的形狀（物件對物件成員、陣列對陣列成員）才繼續往下走，這涵蓋了最常見的 ``Model | None``；
+    其他情況原樣保留，因為分不出它對應的是哪一個成員。
 
     Args:
         data: the parsed answer; it is modified in place
@@ -254,9 +267,20 @@ def drop_added_nulls(data: Any, schema: Any) -> Any:
     """
     if not isinstance(schema, dict):
         return data
-    members = schema.get("allOf")
-    if isinstance(members, list) and len(members) == 1 and isinstance(members[0], dict):
-        schema = {**members[0], **{key: value for key, value in schema.items() if key != "allOf"}}
+    schema = _merge_single_all_of(schema)
+    if not isinstance(data, (dict, list)):
+        return data
+    variants = schema.get("anyOf", schema.get("oneOf"))
+    if isinstance(variants, list) and "properties" not in schema and "items" not in schema:
+        shaped = [
+            member
+            for member in map(_merge_single_all_of, (v for v in variants if isinstance(v, dict)))
+            if (isinstance(data, dict) and (member.get("type") == "object" or "properties" in member))
+            or (isinstance(data, list) and (member.get("type") == "array" or "items" in member))
+        ]
+        if len(shaped) == 1:
+            return drop_added_nulls(data, shaped[0])
+        return data
     if isinstance(data, dict):
         properties = schema.get("properties")
         if isinstance(properties, dict):

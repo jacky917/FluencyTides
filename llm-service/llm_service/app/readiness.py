@@ -14,7 +14,7 @@ import logging
 
 from app.audio.senders import build_audio_sender
 from app.config import settings
-from app.endpoints import EFFORT_VALUES, Endpoint
+from app.endpoints import EFFORT_VALUES, PER_ENDPOINT_EFFORT_TYPES, Endpoint
 from app.errors import ServiceBaseError
 from app.factory import create_llm_client
 from app.providers.base import OMIT_EFFORT, BaseLLMClient
@@ -82,7 +82,10 @@ def _trial_build(endpoint: Endpoint) -> str | None:
 
     能聽音檔的端點另外替第一個音訊模型建一次送法（金鑰，以及需要轉檔的送法有沒有 FFmpeg）。
     """
-    if traits_of(endpoint).supports_effort and default_effort(endpoint) is None:
+    # 命令列類的預設 effort 一定要有（LLM_*_EFFORT）；每個端點各自設的（EFFORT）是選填，值不合法時端點根本不會建出來
+    # The CLI types must have a default effort; the per-endpoint one is optional and validated when it is defined.
+    needs_default = traits_of(endpoint).supports_effort and endpoint.type not in PER_ENDPOINT_EFFORT_TYPES
+    if needs_default and default_effort(endpoint) is None:
         allowed = ", ".join(sorted(EFFORT_VALUES.get(endpoint.type, frozenset())))
         return f"{default_effort_setting(endpoint)} 的值不是這個端點接受的 effort（可用：{allowed}）。"
     try:

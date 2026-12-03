@@ -318,10 +318,12 @@ def _defaults_view(app_key: AppKey) -> DefaultsResponse:
 
     替呼叫的應用建立 ``GET /v1/defaults`` 的回答。
     """
+    store = defaults.get_store()
     return DefaultsResponse(
-        version=defaults.get_store().version,
+        version=store.version,
         text=_slot_view(app_key, defaults.SLOT_TEXT),
         audio=_slot_view(app_key, defaults.SLOT_AUDIO),
+        problem=store.load_error,
     )
 
 

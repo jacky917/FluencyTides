@@ -75,6 +75,8 @@ class FakeLLMService:
             純文字回答的 ``text``
         text_default: the default model of text generation, or ``None``
             文字生成的預設模型，或 ``None``
+        audio_default: the default model of generation with an audio file, or ``None``
+            帶音檔的生成的預設模型，或 ``None``
         requests: every request received, in order
             收到的每個請求，依序
         polls_before_done: how many status polls answer ``running`` before a background request is ``done``
@@ -86,6 +88,7 @@ class FakeLLMService:
         self.parsed_data: dict[str, Any] = {"word": "ok"}
         self.text = "你好"
         self.text_default: dict[str, Any] | None = None
+        self.audio_default: dict[str, Any] | None = None
         self.requests: list[httpx.Request] = []
         self.polls_before_done = 1
         self._queued: dict[str, list[Any]] = {}
@@ -223,8 +226,13 @@ class FakeLLMService:
             body = json.loads(request.content)
             self.text_default = {"endpoint": body["endpoint"], "model": body["model"], "effort": body.get("effort")}
             return httpx.Response(200, json=self._defaults())
+        if path == "/v1/defaults/audio" and request.method == "PUT":
+            body = json.loads(request.content)
+            self.audio_default = {"endpoint": body["endpoint"], "model": body["model"], "effort": None}
+            return httpx.Response(200, json=self._defaults())
         if path.startswith("/v1/defaults/") and request.method == "DELETE":
             self.text_default = None if path.endswith("/text") else self.text_default
+            self.audio_default = None if path.endswith("/audio") else self.audio_default
             return httpx.Response(200, json=self._defaults())
         if path == "/v1/check":
             body = json.loads(request.content)
@@ -262,13 +270,19 @@ class FakeLLMService:
             })
         return error_response(404, "LLM_REJECTED", "LLM 服務：404 Not Found。", kind="rejected", retryable=False)
 
+    def _slot(self, chosen: dict[str, Any] | None) -> dict[str, Any] | None:
+        if chosen is None:
+            return None
+        return {
+            **chosen, "omit_effort": False, "source": "app", "updated_at": "2026-12-03T10:00:00+09:00",
+            "updated_by": "example", "problem": None,
+            "model_label": self._label(chosen["endpoint"], chosen["model"], chosen.get("effort")),
+        }
+
     def _defaults(self) -> dict[str, Any]:
-        text = None
-        if self.text_default is not None:
-            chosen = self.text_default
-            text = {
-                **chosen, "omit_effort": False, "source": "app", "updated_at": "2026-12-03T10:00:00+09:00",
-                "updated_by": "example", "problem": None,
-                "model_label": self._label(chosen["endpoint"], chosen["model"], chosen.get("effort")),
-            }
-        return {"version": 1, "text": text, "audio": None}
+        return {
+            "version": 1,
+            "text": self._slot(self.text_default),
+            "audio": self._slot(self.audio_default),
+            "problem": None,
+        }

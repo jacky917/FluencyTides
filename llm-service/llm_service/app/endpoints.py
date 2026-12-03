@@ -10,7 +10,8 @@ the model and the effort in each request (or rely on the default model, see :mod
 Endpoints have two sources:
 
 - **custom endpoints**: ``LLM_ENDPOINTS__<ID>__TYPE / BASE_URL / API_KEY / MODELS / SAFETY_SETTINGS /
-  AUDIO_MODELS / AUDIO_TRANSPORT``, any number of them
+  AUDIO_MODELS / AUDIO_TRANSPORT / EFFORT / MAX_TOKENS``, any number of them, of the types ``openai``,
+  ``gemini-native``, ``anthropic`` and ``openai-native``
 - **built-in CLI endpoints**: ``claude-code`` / ``antigravity``, with allowlists ``LLM_CLAUDE_CODE_MODELS`` /
   ``LLM_ANTIGRAVITY_MODELS``
 
@@ -44,7 +45,8 @@ taken directly from here.
 端點的兩個來源：
 
 - **自訂端點**：``LLM_ENDPOINTS__<ID>__TYPE / BASE_URL / API_KEY / MODELS / SAFETY_SETTINGS / AUDIO_MODELS /
-  AUDIO_TRANSPORT``，任意多個
+  AUDIO_TRANSPORT / EFFORT / MAX_TOKENS``，任意多個，類型為 ``openai``、``gemini-native``、``anthropic`` 或
+  ``openai-native``
 - **內建 CLI 端點**：``claude-code`` / ``antigravity``，白名單為 ``LLM_CLAUDE_CODE_MODELS`` /
   ``LLM_ANTIGRAVITY_MODELS``
 

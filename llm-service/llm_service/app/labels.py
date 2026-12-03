@@ -1,41 +1,37 @@
-"""Single assembly point for LLM model labels (plan D6) and the single provider-normalization rule.
+"""Single assembly point for model labels, and the single rule that normalises endpoint IDs and types.
 
-LLM 模型標籤的唯一組裝點（計畫 D6），以及 provider 值的唯一正規化函式。
+模型標籤的唯一組裝點，以及端點 ID 與類型的唯一正規化規則。
 
-The label is written to Anki tags and to ``card_gen_log.llm_model`` (formerly ``generated_sentences_log``)
-in the format ``(provider)model@effort``:
+Every answer of this service reports the label of the model it really used, in the format
+``(endpoint)model@effort``; calling applications store it as they like (FluencyTides writes it to Anki tags and
+to its generation records):
 
-- when ``provider`` is ``google``, ``openai``, or empty, no prefix is added (keeping the bare model name of
-  historical data)
-- every other provider is prefixed with ``(provider)``
-- when ``effort`` is not empty, ``@effort`` is appended (stripped and lowercased, matching the value the CLI
-  clients accept after validation)
+- when the endpoint ID is ``google``, ``openai``, or empty, no prefix is added (keeping the bare model name the
+  callers' historical data uses)
+- every other endpoint is prefixed with ``(endpoint ID)``
+- when ``effort`` is not empty, ``@effort`` is appended (stripped and lowercased, matching the value the
+  allowlist check accepts)
 - ``strip_prefix`` can remove a redundant model-name prefix (for example ``claude-opus-5`` → ``opus-5``,
-  because the provider part already says claude-code)
+  because the prefix already says claude-code)
 
-標籤寫入 Anki tag 與 ``card_gen_log.llm_model``（原 ``generated_sentences_log``），格式 ``(provider)model@effort``：
+這個服務的每個回答都回報實際用到的模型標籤，格式 ``(端點)模型@effort``；呼叫端自己決定怎麼存（FluencyTides 寫進
+Anki tag 與生成紀錄）：
 
-- ``provider`` 為 ``google`` / ``openai`` / 空 時不加前綴（沿用歷史資料的裸模型名）
-- 其餘 provider 冠 ``(provider)``
-- ``effort`` 非空時追加 ``@effort``（去空白、小寫——與 CLI 客戶端驗證後的值一致）
-- ``strip_prefix`` 可去掉模型名的冗餘前綴（如 ``claude-opus-5`` → ``opus-5``，因
-  provider 段已寫明 claude-code）
+- 端點 ID 為 ``google`` / ``openai`` / 空 時不加前綴（沿用呼叫端歷史資料的裸模型名）
+- 其餘端點冠 ``(端點 ID)``
+- ``effort`` 非空時追加 ``@effort``（去空白、小寫——與白名單檢查接受的值一致）
+- ``strip_prefix`` 可去掉模型名的冗餘前綴（如 ``claude-opus-5`` → ``opus-5``，因為前綴已寫明 claude-code）
 
-Before it was extracted, this rule was scattered across three places (``client.py`` /
-``claude_code_client.py`` / ``scripts/common/llm_label.py``); on 2026-08-28 two inconsistent ``.env`` files
-caused 190 DB records to be mislabelled.
+The rule lives in one place because, before it did, two copies that disagreed mislabelled real records.
 
-抽出前這條規則散落三處（``client.py`` / ``claude_code_client.py`` /
-``scripts/common/llm_label.py``），2026-08-28 曾因兩份 ``.env`` 不一致誤標
-190 筆 DB 紀錄。
+這條規則只放在一個地方，因為以前有兩份不一致的寫法，誤標過真實的紀錄。
 
-This module is a leaf of the ``llm`` package (it depends only on the standard library). Both ``base.py`` and
-``factory.py`` take :func:`normalize_provider` from here, so the provider value used for routing and the one
-used for labels are guaranteed to come from the same rule.
+This module depends only on the standard library. :mod:`app.endpoints` and :mod:`app.factory` both take
+:func:`normalize_provider` from here, so the endpoint type used to pick a client and the one read from
+``.env`` come from the same rule.
 
-本模組是 ``llm`` 套件的葉節點（只依賴標準庫），``base.py`` 與 ``factory.py``
-都從這裡取 ``normalize_provider``，路由用的 provider 值與標籤用的 provider
-值因此保證出自同一條規則。
+本模組只依賴標準庫。``app.endpoints`` 與 ``app.factory`` 都從這裡取 ``normalize_provider``，挑客戶端用的端點
+類型與從 ``.env`` 讀到的類型因此出自同一條規則。
 """
 
 # 不冠 provider 前綴的服務商：歷史資料以裸模型名記錄，保持相容
@@ -71,8 +67,8 @@ def build_model_label(
     組出 ``(provider)model@effort`` 格式的標籤。
 
     Args:
-        provider: the ``LLM_PROVIDER`` value; case- and surrounding-whitespace-insensitive
-            ``LLM_PROVIDER`` 值；大小寫與前後空白不敏感
+        provider: the endpoint ID; case- and surrounding-whitespace-insensitive
+            端點 ID；大小寫與前後空白不敏感
         model: the model name
             模型名
         effort: the effort level; ``None`` or empty means the provider has no such notion. Case- and

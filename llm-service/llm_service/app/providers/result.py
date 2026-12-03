@@ -1,31 +1,21 @@
-"""Pydantic V2 schemas for LLM interaction.
+"""The result one generation hands back inside this service.
 
-LLM 交互相關 Pydantic V2 Schema 定義模組。
+一次生成在這個服務內部交回的結果。
 
-Defines the internal representation models of LLM structured output, used
-for data transfer between the service layer and the infrastructure layer.
+Every client returns :class:`LLMGenerateResult`; :mod:`app.generation` turns it into the answer of the API
+(``StructuredResponse`` / ``TextResponse`` in :mod:`app.schemas`). It is not part of the contract itself.
 
-本模組定義了 LLM 結構化輸出的內部表示模型，用於
-Service 層與 Infrastructure 層之間的資料傳遞。
-
-These models are not exposed directly to the frontend API; they act as
-internal contracts that make sure LLM results pass structured validation
-before entering later processing.
-
-這些模型不直接暴露給前端 API，而是作為內部合約確保
-LLM 回傳結果經過結構化驗證後才進入後續流程。
+每個客戶端都回 ``LLMGenerateResult``；``app.generation`` 再把它轉成 API 的回答（``app.schemas`` 的
+``StructuredResponse`` / ``TextResponse``）。它本身不是契約的一部分。
 
 Design decisions:
-    - ``LLMGenerateResult`` wraps both the raw returned text and the parsed
-      result, for logging and debugging (as required by
-      llm-structured-output skill §9).
-    - ``attempt_count`` records the actual number of request attempts
-      (counting from 1), for monitoring LLM stability.
+    - It keeps the raw text next to the parsed result, so a bad answer can be logged and debugged.
+    - ``attempt_count`` records how many times the content layer asked the model (counting from 1), for
+      watching how stable a model is.
 
 設計決策：
-    - ``LLMGenerateResult`` 封裝了原始回傳文字與解析結果，
-      便於日誌記錄與除錯（符合 llm-structured-output skill §9 的要求）。
-    - ``attempt_count`` 記錄實際請求次數（從 1 起算），便於監控 LLM 穩定度。
+    - 原始文字和解析結果放在一起，回答有問題時可以記 log、除錯。
+    - ``attempt_count`` 記錄內容層一共問了模型幾次（從 1 起算），用來觀察模型穩不穩定。
 """
 
 from pydantic import BaseModel, Field
@@ -54,7 +44,7 @@ class LLMGenerateResult(BaseModel):
     )
     model_name: str = Field(
         ...,
-        description="實際使用的 LLM 模型名稱",
+        description="實際使用的模型標籤（``(端點)模型@effort``，見 app.labels），不是裸模型名",
     )
     attempt_count: int = Field(
         ...,

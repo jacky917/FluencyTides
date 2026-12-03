@@ -168,7 +168,37 @@ def test_status_reports_each_usable_endpoint(client):
 
 def test_defaults_are_empty_until_something_sets_them(client):
     """沒有任何一層設定過：兩格都是 null，版本 0。"""
-    assert client.get("/v1/defaults", headers=bearer()).json() == {"version": 0, "text": None, "audio": None}
+    assert client.get("/v1/defaults", headers=bearer()).json() == {
+        "version": 0,
+        "text": None,
+        "audio": None,
+        "problem": None,
+    }
+
+
+def test_unreadable_state_file_is_reported_and_not_replaced_by_env(client, use_settings):
+    """狀態檔讀不出來：GET /v1/defaults 的 problem 說明原因；靠預設的請求回 LLM_CONFIG，不改用 .env 的模型。"""
+    from pathlib import Path
+
+    from app import defaults
+    from app.config import settings
+
+    use_settings(LLMSVC_DEFAULT={"text": {"endpoint": "claude-code", "model": "haiku"}})
+    path = Path(settings.LLMSVC_STATE_DIR) / defaults.STATE_FILE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json", encoding="utf-8")
+    defaults._store = None
+
+    shown = client.get("/v1/defaults", headers=bearer()).json()
+    generated = client.post(
+        "/v1/structured",
+        headers=bearer(),
+        json={"system_prompt": "S", "user_prompt": "hi", "response_schema": {"type": "object", "properties": {}}},
+    )
+
+    assert shown["text"] is None and str(path) in shown["problem"]
+    assert generated.status_code == 502 and generated.json()["error_code"] == "LLM_CONFIG"
+    assert "狀態檔讀不出來" in generated.json()["message"]
 
 
 def test_set_text_default_and_read_it_back(client):

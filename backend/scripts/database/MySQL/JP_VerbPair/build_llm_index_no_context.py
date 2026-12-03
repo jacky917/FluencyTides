@@ -300,7 +300,8 @@ async def process_chapter(chapter_name: str, game_id: str, llm_client: BaseLLMCl
             
             # 4. 解析 JSON 並寫入 MySQL
             response_data = BatchExtractionResponse.model_validate(result.parsed_data)
-            model_name = llm_client.model_label
+            # 用服務回報的標籤：它是實際用的模型；客戶端的 model_label 只是送出前的預期值
+            model_name = result.model_name
             
             insert_data = []
             for item in response_data.results:

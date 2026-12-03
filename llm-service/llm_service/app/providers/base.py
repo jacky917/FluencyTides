@@ -4,7 +4,8 @@ LLM 客戶端抽象基底。
 
 The shared contract and shared logic of every text LLM provider:
 
-- ``generate_structured_data`` is the only public generation method (``@abstractmethod``)
+- two public generation methods: ``generate_structured_data`` (``@abstractmethod``, every client) and
+  ``generate_text`` (only the clients whose ``SUPPORTS_TEXT`` is true)
 - the endpoint and the model are always given by the caller; effort support is checked here
 - the public ``model_label`` property is the label reported with every result
 - transport-level retries are not here: HTTP-based providers go through the shared call layer
@@ -12,7 +13,8 @@ The shared contract and shared logic of every text LLM provider:
 
 所有文字 LLM provider 的共同契約與共用邏輯：
 
-- ``generate_structured_data`` 為唯一公開生成方法（``@abstractmethod``）
+- 兩個公開生成方法：``generate_structured_data``（``@abstractmethod``，每個客戶端都有）與 ``generate_text``
+  （只有 ``SUPPORTS_TEXT`` 為真的客戶端）
 - 端點與模型一律由呼叫端指定；effort 是否受支援在這裡檢查
 - ``model_label`` 公開屬性是每個結果都會回報的標籤
 - 網路層的重試不在這裡：HTTP 類 provider 走共用呼叫層（``app.outbound.call``）
@@ -73,10 +75,11 @@ class BaseLLMClient(abc.ABC):
     Attributes:
         PROVIDER_NAME: the factory registry key, also the ``(provider)`` part of the label
             工廠註冊鍵，也是標籤的 ``(provider)`` 段
-        SUPPORTS_EFFORT: whether an ``effort`` override is accepted; when ``False``, giving a value raises. The
-            factory registry holds a separate static declaration, checked for consistency at load time.
-            是否接受 ``effort`` 覆寫；False 時給值即拋錯。
-            工廠註冊表另有一份靜態宣告，載入時核對必須一致。
+        SUPPORTS_EFFORT: whether an ``effort`` override is accepted; when ``False``, giving a value raises.
+            ``app.traits.TRAITS`` holds a separate static declaration, which the factory checks against the
+            class when it loads it.
+            是否接受 ``effort`` 覆寫；False 時給值即拋錯。``app.traits.TRAITS`` 另有一份靜態宣告，工廠載入類別時
+            核對必須一致。
         MODEL_LABEL_STRIP_PREFIX: the model-name prefix removed in labels
             標籤中要去掉的模型名前綴
         SUPPORTS_TEXT: whether :meth:`generate_text` is implemented; ``app.traits`` holds the same fact for
@@ -309,12 +312,12 @@ class BaseLLMClient(abc.ABC):
 
         It is a classmethod so subclasses can call it **before** their other checks (the effort is refused before
         the key is even looked at); the base ``__init__`` calling it again is idempotent. The supported list
-        comes from the providers with ``supports_effort=True`` in the factory's static registry, without
-        importing any provider module. ``None`` and ``OMIT_EFFORT`` are not overrides; an empty string is still
+        (for the error message) comes from the types with ``supports_effort=True`` in ``app.traits.TRAITS``,
+        without importing any provider module. ``None`` and ``OMIT_EFFORT`` are not overrides; an empty string is still
         an invalid override.
 
         做成 classmethod 是為了讓子類能在自己的其他檢查**之前**先呼叫（還沒看金鑰就先拒絕 effort），基底
-        ``__init__`` 再呼叫一次是冪等的。支援清單取自工廠靜態註冊表中 ``supports_effort=True`` 的 provider，
+        ``__init__`` 再呼叫一次是冪等的。支援清單（給錯誤訊息用）取自 ``app.traits.TRAITS`` 中 ``supports_effort=True`` 的類型，
         不 import 任何 provider 模組。None 與 ``OMIT_EFFORT`` 不算覆寫；空字串仍視為非法覆寫。
 
         Args:

@@ -468,9 +468,9 @@ def test_request_timeout_is_enforced_per_attempt(env, no_sleep):
     ("code", "status", "hint"),
     [
         (400, "INVALID_ARGUMENT", "schema"),
-        (401, "UNAUTHENTICATED", "LLM_API_KEY"),
-        (403, "PERMISSION_DENIED", "LLM_API_KEY"),
-        (404, "NOT_FOUND", "LLM_MODEL_NAME"),
+        (401, "UNAUTHENTICATED", "__API_KEY"),
+        (403, "PERMISSION_DENIED", "__API_KEY"),
+        (404, "NOT_FOUND", "模型名"),
     ],
 )
 def test_client_errors_are_not_retried_and_carry_config_hint(env, no_sleep, code, status, hint):
@@ -496,7 +496,7 @@ def test_invalid_api_key_reported_as_400_points_to_key(env, no_sleep, reason):
     with pytest.raises(LLMServiceError) as exc_info:
         _run(client)
     message = str(exc_info.value)
-    assert "LLM_API_KEY 無效或已過期" in message
+    assert "__API_KEY 無效或已過期" in message
     assert "schema" not in message
     assert exc_info.value.error_code == "LLM_CONFIG"
 

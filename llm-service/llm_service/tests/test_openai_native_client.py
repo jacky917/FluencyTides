@@ -189,6 +189,51 @@ def test_a_required_null_is_never_dropped():
     assert drop_added_nulls({"x": None}, schema) == {"x": None}
 
 
+class _Interaction(BaseModel):
+    updates: str = ""
+    place: str = ""
+
+
+class _Fill(BaseModel):
+    name: str
+    interaction: _Interaction | None = None
+    history: list[_Interaction] | None = None
+
+
+def test_nulls_inside_an_optional_nested_model_are_dropped_too():
+    """``Model | None`` 的欄位：strict 把它裡面的選填欄位也改成可為 null，回答裡的那些 null 也要拿掉。"""
+    schema = resolve_json_schema(_Fill.model_json_schema())
+    data = {
+        "name": "a",
+        "interaction": {"updates": None, "place": "office"},
+        "history": [{"updates": None, "place": None}],
+    }
+
+    drop_added_nulls(data, schema)
+
+    assert data == {"name": "a", "interaction": {"place": "office"}, "history": [{}]}
+    assert _Fill.model_validate(data).interaction.updates == ""
+    assert drop_added_nulls({"name": "a", "interaction": None}, schema) == {"name": "a", "interaction": None}
+
+
+def test_an_any_of_with_several_object_members_is_left_alone():
+    """分不出是哪一個物件成員時不猜：原樣保留。"""
+    schema = {
+        "type": "object",
+        "properties": {
+            "x": {
+                "anyOf": [
+                    {"type": "object", "properties": {"a": {"type": "string"}}},
+                    {"type": "object", "properties": {"b": {"type": "string"}}},
+                ]
+            }
+        },
+        "required": ["x"],
+    }
+
+    assert drop_added_nulls({"x": {"a": None}}, schema) == {"x": {"a": None}}
+
+
 # ----------------------------------------------------------------------
 # 假的 Chat Completions（A fake Chat Completions API）
 # ----------------------------------------------------------------------
@@ -475,3 +520,17 @@ def test_audio_goes_through_the_input_audio_sender_at_the_official_address():
 
     assert type(sender) is OpenAIInputAudioSender
     assert str(sender._client.base_url).startswith("https://api.openai.com/") and sender._client.max_retries == 0
+
+
+@pytest.mark.parametrize("endpoint_type", ["openai-native", "anthropic"])
+def test_an_endpoint_without_a_default_effort_is_still_ready(use_settings, endpoint_type):
+    """每個端點各自設的 EFFORT 是選填：沒設時端點照樣可以用（白名單裡帶 effort 的模型由請求指定）。"""
+    from app.readiness import endpoint_problem
+
+    use_settings(
+        LLM_ENDPOINTS={
+            "x": LLMEndpointSettings(type=endpoint_type, api_key=SecretStr("k"), models=("m", "o@high"))
+        }
+    )
+
+    assert endpoint_problem(get_endpoint("x")) is None

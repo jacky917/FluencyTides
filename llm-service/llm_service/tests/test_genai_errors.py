@@ -48,7 +48,7 @@ def test_a_bad_key_reported_as_400_is_a_settings_problem(reason):
         details=[{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}],
     )
     failure = classify_genai(error)
-    assert failure.kind is FailureKind.CONFIG and "LLM_API_KEY 無效或已過期" in failure.detail
+    assert failure.kind is FailureKind.CONFIG and "__API_KEY 無效或已過期" in failure.detail
 
 
 @pytest.mark.parametrize(

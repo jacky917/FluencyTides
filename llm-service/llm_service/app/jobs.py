@@ -215,6 +215,17 @@ class JobStore:
             job.error = LLMServiceError(f"LLM 服務內部錯誤（{type(error).__name__}），詳見服務的 log。")
             job.status, job.http_status = "failed", 500
         finally:
+            if job.status == "failed" and job.error is not None:
+                # 結果只在記憶體留一段時間：失敗的原因也要進 log，過期之後才查得到
+                # Results are kept only for a while, so the reason a job failed also goes to the log.
+                logger.warning(
+                    "非同步請求失敗 request_id=%s app=%s（%s %s）：%s",
+                    job.request_id,
+                    job.app,
+                    job.http_status,
+                    job.error.error_code,
+                    job.error.message,
+                )
             job.finished_at = now_iso()
             job._finished_monotonic = time.monotonic()
             job._done.set()

@@ -132,12 +132,14 @@ class RemoteLLMClient(BaseLLMClient):
 
         生效的 effort（後端在詢問服務之前能判斷的範圍內）。
 
-        A given effort is returned as it is. With none given, it is the endpoint's default from the service's
-        endpoint list, or ``None`` when the model takes no effort, effort is explicitly omitted, or the list is
-        unavailable.
+        It follows :meth:`CatalogEndpoint.effective_effort` of the service's endpoint list: ``None`` for an endpoint that
+        takes no effort (even when one is given) or when effort is explicitly omitted; a given effort, normalised;
+        with none given, the endpoint's default for a model whose allowlist entry has efforts. When the list is
+        unavailable the given effort is returned as it is (``None`` if none was given).
 
-        有給 effort 就是它。沒給時，是服務的端點清單裡這個端點的預設值；模型不使用 effort、明確不傳，或清單不可用
-        時為 ``None``。
+        依服務端點清單的 ``CatalogEndpoint.effective_effort``：不收 effort 的端點（就算有給）或明確不傳時為 ``None``；有給
+        effort 就是它（正規化後）；沒給時，白名單寫了 effort 的模型用端點的預設值。清單不可用時原樣回傳有給的 effort
+        （沒給就是 ``None``）。
         """
         if self._omit_effort:
             return None
@@ -156,9 +158,15 @@ class RemoteLLMClient(BaseLLMClient):
 
     @property
     def model_label(self) -> str:
-        """The label written to Anki tags and generation records, computed before any request.
+        """The label this client expects the service to report, computed before any request.
 
-        寫入 Anki tag 與生成紀錄的標籤，在任何請求之前就算得出來。
+        這個客戶端預期服務會回報的標籤，在任何請求之前就算得出來。
+
+        What is written to Anki tags and generation records after a request is the label the service reports
+        (``LLMGenerateResult.model_name``); this one is for logs and for places that need a label before asking.
+
+        請求之後寫進 Anki tag 與生成紀錄的，是服務回報的標籤（``LLMGenerateResult.model_name``）；這一個是給 log
+        與「詢問之前就需要標籤」的地方用的。
 
         It follows the label rule the service publishes for the endpoint (its prefix, the model-name prefix to
         strip, the default effort). When the endpoint list is unavailable it falls back to the plain rule

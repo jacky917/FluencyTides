@@ -82,8 +82,35 @@ def test_parse_tolerates_new_fields_and_odd_entries():
     assert parsed.skipped == {"broken": "API_KEY 未設定"}
 
 
-def test_empty_answer_is_an_empty_catalog():
-    assert parse_catalog({}) == Catalog()
+@pytest.mark.parametrize("body", [{}, {"detail": "x"}, {"endpoints": 5}, {"endpoints": {"a": 1}}, [1, 2]])
+def test_an_answer_that_is_not_an_endpoint_list_is_refused(body):
+    """沒有 endpoints 串列的回答不是「空的目錄」：當成空的，每一筆存起來的路由都會被判成指向不存在的端點。"""
+    with pytest.raises(ValueError, match="endpoints"):
+        parse_catalog(body)
+
+
+def test_an_empty_list_is_an_empty_catalog():
+    """這把 key 真的沒有任何端點（endpoints 是空串列）是合法的回答。"""
+    assert parse_catalog({"endpoints": []}) == Catalog()
+
+
+def test_an_entry_the_backend_cannot_read_is_skipped_with_a_reason(caplog):
+    """有 ID 但欄位型別不對的端點：略過、記一次 WARNING，並列進 skipped 說明原因。"""
+    body = {
+        "endpoints": [
+            {"id": "good", "type": "openai", "models": [{"name": "m"}]},
+            {"id": "bad", "type": "openai", "models": [{"name": "m", "efforts": 5}]},
+            {"id": "worse", "type": "openai", "label": {"prefix": "x"}, "models": [{"name": "m", "efforts": [1]}],
+             "default_effort": object()},
+        ]
+    }
+
+    with caplog.at_level(logging.WARNING, logger=catalog.__name__):
+        parsed = parse_catalog(body)
+
+    assert "good" in parsed.endpoints and parsed.endpoints["bad"].models == ()
+    assert "有一個模型讀不懂" in caplog.text
+    assert set(parsed.endpoints) | set(parsed.skipped) >= {"good", "bad", "worse"}
 
 
 # ----------------------------------------------------------------------
@@ -208,6 +235,55 @@ def test_failed_first_fetch_leaves_the_catalog_unavailable(service, caplog):
     with mock.patch.object(catalog.time, "monotonic", return_value=later):
         assert asyncio.run(catalog.refresh()) is not None
     assert catalog.last_error() is None
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={}), httpx.Response(200, json={"endpoints": 5})])
+def test_an_answer_that_is_not_a_list_counts_as_a_failed_fetch(service, caplog, answer):
+    """回答不是端點清單：不拋例外、不換掉上一份，原因留給診斷看，短時間內不重試。"""
+    asyncio.run(catalog.refresh())
+    previous = catalog.current()
+    service.queue("/v1/endpoints", answer)
+
+    with caplog.at_level(logging.WARNING, logger=catalog.__name__):
+        kept = asyncio.run(catalog.refresh(force=True))
+        asyncio.run(catalog.refresh())
+
+    assert kept is previous and "不是契約的格式" in catalog.last_error()
+    assert "繼續用上一份" in caplog.text and len(service.requests) == 2
+
+
+def test_a_malformed_first_answer_does_not_stop_startup(service):
+    """啟動時第一次就拿到怪的回答：回 None（目錄不可用），不拋例外，後端照常起來。"""
+    service.queue("/v1/endpoints", httpx.Response(200, json={"endpoints": [{"id": "x", "type": "openai", "models": 7}]}))
+    service.queue("/v1/endpoints", httpx.Response(200, json={"detail": "not a list"}))
+
+    assert asyncio.run(catalog.refresh(force=True)) is not None
+    assert asyncio.run(catalog.refresh(force=True)) is not None and catalog.last_error()
+
+
+@pytest.fixture
+def slow_fetch():
+    """讓每次抓取都要等一下，同時進來的呼叫才真的會在鎖前面排隊。Make each fetch take a moment."""
+    real = catalog.service_api.fetch_endpoints
+
+    async def slow():
+        await asyncio.sleep(0.01)
+        return await real()
+
+    with mock.patch.object(catalog.service_api, "fetch_endpoints", new=slow):
+        yield
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_concurrent_refreshes_fetch_once(service, slow_fetch, force):
+    """同時進來好幾個請求（包括 force）：只抓一次，其他的等它結束、用它的結果。"""
+
+    async def many() -> list:
+        return await asyncio.gather(*(catalog.refresh(force=force) for _ in range(10)))
+
+    results = asyncio.run(many())
+
+    assert len(service.requests) == 1 and all(result is results[0] for result in results)
 
 
 def test_install_and_reset_are_for_tests():
