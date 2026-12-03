@@ -11,10 +11,12 @@ format of :class:`~app.schemas.ErrorResponse`; see ``docs/design/api_reference.m
 
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, Response, UploadFile
-from pydantic import ValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ValidationError
 
 from app import defaults, diagnostics, generation
 from app.audio.senders import AudioInput, audio_kind
@@ -28,6 +30,7 @@ from app.errors.api import ApiError
 from app.readiness import trial_client
 from app.runtime import RuntimeState
 from app.schemas import (
+    AcceptedResponse,
     AudioStructuredRequest,
     CheckRequest,
     CheckResponse,
@@ -37,11 +40,14 @@ from app.schemas import (
     EndpointStatus,
     ErrorResponse,
     HealthResponse,
+    RequestStatusResponse,
     SetAudioDefaultRequest,
     SetTextDefaultRequest,
     StatusResponse,
     StructuredRequest,
     StructuredResponse,
+    TextRequest,
+    TextResponse,
 )
 from app.selection import check_selection
 from app.traits import traits_of
@@ -551,7 +557,11 @@ async def delete_default(
 @router.post(
     "/v1/structured",
     response_model=StructuredResponse,
-    responses={**_ERROR_RESPONSES, 503: {"model": ErrorResponse, "description": "服務正在關機"}},
+    responses={
+        **_ERROR_RESPONSES,
+        202: {"model": AcceptedResponse, "description": "mode=async：已經開始在背景執行"},
+        503: {"model": ErrorResponse, "description": "服務正在關機"},
+    },
     summary="結構化 JSON 生成",
     description=(
         "用指定的端點、模型與 effort（或預設模型）生成一份符合 response_schema 的 JSON。"
@@ -562,7 +572,7 @@ async def delete_default(
 )
 async def structured(
     body: StructuredRequest, request: Request, response: Response, app_key: CurrentKey, runtime: CurrentRuntime
-) -> StructuredResponse:
+) -> StructuredResponse | JSONResponse:
     """Generate structured JSON.
 
     生成結構化 JSON。
@@ -580,8 +590,10 @@ async def structured(
             服務目前的狀態
 
     Returns:
-        the parsed JSON, the raw text, and which model really produced it
-        解析後的 JSON、原始文字，以及實際是哪個模型生成的
+        the parsed JSON, the raw text, and which model really produced it; with ``"mode": "async"``, a 202
+        answer that says where to ask for the result
+        解析後的 JSON、原始文字，以及實際是哪個模型生成的；帶 ``"mode": "async"`` 時是一個 202 的回答，說明
+        去哪裡查結果
 
     Raises:
         ApiError: with status 403 if the request names an endpoint this key may not use, or 503 while the
@@ -593,31 +605,217 @@ async def structured(
     request_id = generation.new_request_id(body.request_id)
     request.state.request_id = request_id
     response.headers[REQUEST_ID_HEADER] = request_id
+    # 端點、模型與權限在這裡就檢查：非同步的請求有這類問題時也是立刻回錯誤，不用等到查結果才知道
+    # The choice is checked here, so an async request with such a problem fails at once as well.
     resolved = generation.resolve(
         app_key, endpoint=body.endpoint, model=body.model, effort=body.effort, omit_effort=body.omit_effort
     )
-    outcome = await generation.generate_structured(
-        runtime,
-        app_key,
-        resolved,
-        system_prompt=body.system_prompt,
-        user_prompt=body.user_prompt,
-        response_schema=body.response_schema,
-        request_id=request_id,
-        metadata=body.metadata,
+
+    async def run() -> StructuredResponse:
+        outcome = await generation.generate_structured(
+            runtime,
+            app_key,
+            resolved,
+            system_prompt=body.system_prompt,
+            user_prompt=body.user_prompt,
+            response_schema=body.response_schema,
+            request_id=request_id,
+            metadata=body.metadata,
+        )
+        selection = resolved.selection
+        return StructuredResponse(
+            request_id=request_id,
+            parsed_data=outcome.result.parsed_data,
+            raw_content=outcome.result.raw_content,
+            model_label=outcome.result.model_name,
+            endpoint=selection.endpoint.id,
+            model=selection.model,
+            effort=selection.effort,
+            resolved_from=resolved.resolved_from,  # type: ignore[arg-type]
+            attempt_count=outcome.result.attempt_count,
+            duration_ms=outcome.duration_ms,
+        )
+
+    if body.mode == "async":
+        return _accept(runtime, app_key, request_id, "structured", run)
+    return await run()
+
+
+def _accept(
+    runtime: RuntimeState,
+    app_key: AppKey,
+    request_id: str,
+    kind: str,
+    run: Callable[[], Awaitable[BaseModel]],
+) -> JSONResponse:
+    """Start a generation in the background and answer 202 with where to ask for the result.
+
+    在背景開始一次生成，回 202 並說明去哪裡查結果。
+
+    Raises:
+        ApiError: with status 503 if the service is shutting down or already holds too many background requests
+            若服務正在關機，或背景執行的請求已經太多，狀態碼 503
+    """
+    if runtime.closing:
+        raise ApiError(503, LLMServiceError.of(FailureKind.UPSTREAM, "LLM 服務正在關機，請稍後再試。"))
+
+    async def produce() -> dict[str, object]:
+        return (await run()).model_dump(mode="json")
+
+    job, created = runtime.jobs.submit(app_key.name, request_id, kind, produce)
+    if not created:
+        logger.info("非同步請求 request_id=%s 已經存在（%s），沒有重新執行。", request_id, job.status)
+    accepted = AcceptedResponse(request_id=request_id, status=job.status, status_url=f"/v1/requests/{request_id}")
+    return JSONResponse(
+        status_code=202, content=accepted.model_dump(mode="json"), headers={REQUEST_ID_HEADER: request_id}
     )
-    selection = resolved.selection
-    return StructuredResponse(
-        request_id=request_id,
-        parsed_data=outcome.result.parsed_data,
-        raw_content=outcome.result.raw_content,
-        model_label=outcome.result.model_name,
-        endpoint=selection.endpoint.id,
-        model=selection.model,
-        effort=selection.effort,
-        resolved_from=resolved.resolved_from,  # type: ignore[arg-type]
-        attempt_count=outcome.result.attempt_count,
-        duration_ms=outcome.duration_ms,
+
+
+@router.post(
+    "/v1/text",
+    response_model=TextResponse,
+    responses={
+        **_ERROR_RESPONSES,
+        202: {"model": AcceptedResponse, "description": "mode=async：已經開始在背景執行"},
+        503: {"model": ErrorResponse, "description": "服務正在關機"},
+    },
+    summary="純文字生成",
+    description=(
+        "用指定的端點、模型與 effort（或預設模型）生成一段純文字，不要求格式。"
+        "只有 GET /v1/endpoints 的 supports_text 為 true 的端點可以用。"
+        "回應與錯誤回應都帶 X-Request-ID 標頭。"
+    ),
+    tags=["生成"],
+)
+async def text(
+    body: TextRequest, request: Request, response: Response, app_key: CurrentKey, runtime: CurrentRuntime
+) -> TextResponse | JSONResponse:
+    """Generate plain text.
+
+    生成純文字。
+
+    Args:
+        body: the choice of model and the prompts
+            模型的選擇與提示詞
+        request: the request being served (the request ID is noted on it for the error handlers)
+            正在處理的請求（請求 ID 記在上面，給錯誤處理用）
+        response: the response being built (the request ID header is set on it)
+            正在建立的回應（請求 ID 的標頭設在上面）
+        app_key: the calling application's key
+            呼叫的應用的 key
+        runtime: the service's live state
+            服務目前的狀態
+
+    Returns:
+        the text and which model really produced it; with ``"mode": "async"``, a 202 answer that says where to
+        ask for the result
+        文字，以及實際是哪個模型生成的；帶 ``"mode": "async"`` 時是一個 202 的回答，說明去哪裡查結果
+
+    Raises:
+        ApiError: with status 403 if the request names an endpoint this key may not use, or 503 while the
+            service is shutting down
+            若請求指定了這把 key 不能用的端點（403），或服務正在關機（503）
+        LLMServiceError: with kind ``CONFIG`` if the endpoint's type cannot generate plain text; otherwise on any
+            failed generation or configuration problem
+            若這個端點的類型不能生成純文字，類型為 ``CONFIG``；其他是生成失敗或設定問題
+    """
+    request_id = generation.new_request_id(body.request_id)
+    request.state.request_id = request_id
+    response.headers[REQUEST_ID_HEADER] = request_id
+    resolved = generation.resolve(
+        app_key, endpoint=body.endpoint, model=body.model, effort=body.effort, omit_effort=body.omit_effort
+    )
+    generation.require_text_support(resolved)
+
+    async def run() -> TextResponse:
+        outcome = await generation.generate_text(
+            runtime,
+            app_key,
+            resolved,
+            system_prompt=body.system_prompt,
+            user_prompt=body.user_prompt,
+            temperature=body.temperature,
+            request_id=request_id,
+            metadata=body.metadata,
+        )
+        selection = resolved.selection
+        return TextResponse(
+            request_id=request_id,
+            text=outcome.result.raw_content,
+            model_label=outcome.result.model_name,
+            endpoint=selection.endpoint.id,
+            model=selection.model,
+            effort=selection.effort,
+            resolved_from=resolved.resolved_from,  # type: ignore[arg-type]
+            attempt_count=outcome.result.attempt_count,
+            duration_ms=outcome.duration_ms,
+        )
+
+    if body.mode == "async":
+        return _accept(runtime, app_key, request_id, "text", run)
+    return await run()
+
+
+@router.get(
+    "/v1/requests/{request_id}",
+    response_model=RequestStatusResponse,
+    responses={**_ERROR_RESPONSES, 404: {"model": ErrorResponse, "description": "沒有這個請求（沒送過、過期了，或服務重啟過）"}},
+    summary="查非同步請求的結果",
+    description=(
+        "查一個以 mode=async 送出的請求。status 是 running 時可以帶 wait（秒，最多 60）讓服務等到它結束或時間到才回答，"
+        "不用自己密集輪詢。結果做完之後保留一段時間（預設一小時），服務重啟會遺失。只查得到自己這把 key 送出的請求。"
+    ),
+    tags=["生成"],
+)
+async def request_status(
+    request_id: str,
+    app_key: CurrentKey,
+    runtime: CurrentRuntime,
+    wait: Annotated[
+        float, Query(ge=0, le=60, description="還在跑的話，最多等幾秒才回答（0 表示立刻回答）")
+    ] = 0,
+) -> RequestStatusResponse:
+    """Report how an async request stands, waiting for it to end when asked to.
+
+    回報一個非同步請求的狀態；有要求時會等它結束。
+
+    Args:
+        request_id: the request ID the request was submitted with (or the one the service generated)
+            送出請求時用的請求 ID（或服務產生的那一個）
+        app_key: the calling application's key; only its own requests are visible
+            呼叫的應用的 key；只看得到它自己的請求
+        runtime: the service's live state
+            服務目前的狀態
+        wait: the longest to wait for a running request, in seconds
+            請求還在跑的話最久等幾秒
+
+    Returns:
+        the status, with the result or the error once the request has ended
+        狀態；請求結束之後帶著結果或錯誤
+
+    Raises:
+        ApiError: with status 404 if this application has no such request
+            若這個應用沒有這個請求，狀態碼 404
+    """
+    job = runtime.jobs.get(app_key.name, request_id)
+    if job is None:
+        raise ApiError(
+            404,
+            LLMServiceError.of(
+                FailureKind.REJECTED,
+                f"LLM 服務：沒有請求 '{request_id}'（沒有用 mode=async 送過、結果已經過期，或服務重啟過）。",
+            ),
+        )
+    await runtime.jobs.wait(job, wait)
+    return RequestStatusResponse(
+        request_id=job.request_id,
+        kind=job.kind,  # type: ignore[arg-type]
+        status=job.status,
+        created_at=job.created_at,
+        finished_at=job.finished_at,
+        http_status=job.http_status,
+        result=job.result,
+        error=ErrorResponse.from_error(job.error) if job.error is not None else None,
     )
 
 

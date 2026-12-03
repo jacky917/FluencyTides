@@ -79,6 +79,7 @@ from app.providers.openai_errors import classify_openai
 from app.providers.openai_strict import NotStrictable, drop_added_nulls, to_strict_schema
 from app.providers.result import LLMGenerateResult
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
+from app.providers.text_generation import TextReply, generate_text_with_retries
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ class OpenAINativeLLMClient(BaseLLMClient):
 
     PROVIDER_NAME: ClassVar[str] = TYPE_OPENAI_NATIVE
     SUPPORTS_EFFORT: ClassVar[bool] = True
+    SUPPORTS_TEXT: ClassVar[bool] = True
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset({TYPE_OPENAI_NATIVE})
     VALID_EFFORTS: ClassVar[frozenset[str]] = EFFORT_VALUES[TYPE_OPENAI_NATIVE]
 
@@ -312,6 +314,72 @@ class OpenAINativeLLMClient(BaseLLMClient):
 
         # 理論上不會執行到這裡，但為了型別安全加上保底
         raise LLMRetryExhaustedError("LLM 結構化輸出在所有重試後仍然失敗。")
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float | None = None,
+    ) -> LLMGenerateResult:
+        """Call Chat Completions without a response format and obtain plain text.
+
+        不帶回應格式呼叫 Chat Completions，取得一段純文字。
+
+        Args:
+            system_prompt: the system prompt; left out of the request when empty
+                系統提示；是空的時不放進請求
+            user_prompt: the user input
+                使用者輸入
+            temperature: the sampling temperature; ``None`` sends none. Reasoning models refuse a value other
+                than their default (``LLM_REJECTED``).
+                取樣的 temperature；``None`` 表示不送。推理模型不接受預設值以外的值（``LLM_REJECTED``）。
+
+        Returns:
+            the result: ``raw_content`` is the text, ``parsed_data`` is empty
+            結果：``raw_content`` 是文字，``parsed_data`` 是空的
+
+        Raises:
+            LLMRefusalError: if the model refused or the content filter stopped it (raised at once)
+                若模型拒答，或被內容過濾擋下（立刻拋出）
+            LLMRetryExhaustedError: if the answer was cut off, or is still empty after every attempt
+                若回答被截斷，或每次嘗試之後仍是空的
+            LLMServiceError: on a failed request, as :meth:`generate_structured_data`
+                請求失敗時，同 :meth:`generate_structured_data`
+        """
+        logger.info("LLM 純文字生成請求 -> model: %s, user_prompt 長度: %d 字元", self.model_label, len(user_prompt))
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_prompt})
+        arguments: dict[str, Any] = {"model": self._model_name, "messages": messages}
+        if self._effort:
+            arguments["reasoning_effort"] = self._effort
+        if temperature is not None:
+            arguments["temperature"] = temperature
+        started = generation_started()
+
+        async def ask() -> TextReply:
+            response = await self._request(arguments, started)
+            choice = response.choices[0] if response.choices else None
+            message = choice.message if choice else None
+            reason = (choice.finish_reason if choice else None) or "unknown"
+            refusal = getattr(message, "refusal", None) if message else None
+            return TextReply(
+                (message.content if message else None) or "",
+                reason,
+                refused=bool(refusal) or reason == "content_filter",
+                truncated=reason == "length",
+            )
+
+        return await generate_text_with_retries(
+            ask,
+            model_label=self.model_label,
+            attempts=self.MAX_RETRIES,
+            delay=self.RETRY_DELAY_SECONDS,
+            refusal_is_final=True,
+            truncation_hint="推理與回答共用這個上限，可以降低 effort。",
+        )
 
     # ------------------------------------------------------------------
     # 內部 helper（Internal helpers）

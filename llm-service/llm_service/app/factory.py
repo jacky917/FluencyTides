@@ -113,6 +113,11 @@ def _verify_entry(key: str, entry: _ProviderEntry, traits: TypeTraits, client_cl
             f"supports_effort 宣告為 {traits.supports_effort} 但類別 SUPPORTS_EFFORT="
             f"{getattr(client_cls, 'SUPPORTS_EFFORT', None)}"
         )
+    if bool(getattr(client_cls, "SUPPORTS_TEXT", False)) != traits.supports_text:
+        problems.append(
+            f"supports_text 宣告為 {traits.supports_text} 但類別 SUPPORTS_TEXT="
+            f"{getattr(client_cls, 'SUPPORTS_TEXT', None)}"
+        )
     if getattr(client_cls, "MODEL_LABEL_STRIP_PREFIX", "") != traits.strip_model_prefix:
         problems.append(
             f"strip_model_prefix 宣告為 {traits.strip_model_prefix!r} 但類別 MODEL_LABEL_STRIP_PREFIX="

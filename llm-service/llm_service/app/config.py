@@ -139,6 +139,16 @@ class Settings(BaseSettings):
         default=20 * 1024 * 1024,
         description="帶音檔的請求裡，音檔最大可以多大（位元組）；超過回 413。預設 20 MB",
     )
+    LLMSVC_ASYNC_RESULT_TTL_SECONDS: int = Field(
+        default=3600,
+        ge=60,
+        description="非同步請求（mode=async）做完之後，結果在記憶體保留幾秒；過了就查不到。預設一小時",
+    )
+    LLMSVC_ASYNC_MAX_JOBS: int = Field(
+        default=200,
+        ge=1,
+        description="最多同時保留幾個非同步請求（執行中與還沒過期的結果合計）；滿了之後新的非同步請求回 503",
+    )
 
     # ====================================================================
     # 端點與白名單（鍵名沿用 FluencyTides 後端）

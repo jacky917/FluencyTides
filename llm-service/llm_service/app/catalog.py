@@ -54,6 +54,7 @@ def describe_endpoint(endpoint: Endpoint, runtime: RuntimeState | None = None) -
         audio_models=_models(endpoint.audio_models),
         audio_transport=endpoint.audio_transport,
         supports_effort=traits.supports_effort,
+        supports_text=traits.supports_text,
         default_effort=default_effort(endpoint),
         label=LabelRule(prefix=label_prefix(endpoint), strip_model_prefix=traits.strip_model_prefix),
         max_duration_seconds=max_duration_seconds(endpoint),

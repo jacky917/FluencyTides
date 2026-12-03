@@ -95,6 +95,7 @@ from app.providers.base import OMIT_EFFORT, BaseLLMClient, EffortArg
 from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
 from app.providers.result import LLMGenerateResult
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
+from app.providers.text_generation import TextReply, generate_text_with_retries
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ class AnthropicLLMClient(BaseLLMClient):
 
     PROVIDER_NAME: ClassVar[str] = TYPE_ANTHROPIC
     SUPPORTS_EFFORT: ClassVar[bool] = True
+    SUPPORTS_TEXT: ClassVar[bool] = True
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset({TYPE_ANTHROPIC})
     VALID_EFFORTS: ClassVar[frozenset[str]] = EFFORT_VALUES[TYPE_ANTHROPIC]
 
@@ -325,6 +327,70 @@ class AnthropicLLMClient(BaseLLMClient):
 
         # 理論上不會執行到這裡，但為了型別安全加上保底
         raise LLMRetryExhaustedError("LLM 結構化輸出在所有重試後仍然失敗。")
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float | None = None,
+    ) -> LLMGenerateResult:
+        """Call the Messages API without an output format and obtain plain text.
+
+        不帶輸出格式呼叫 Messages API，取得一段純文字。
+
+        Args:
+            system_prompt: the system prompt; left out of the request when empty
+                系統提示；是空的時不放進請求
+            user_prompt: the user input
+                使用者輸入
+            temperature: the sampling temperature; ``None`` sends none. The current models refuse this
+                parameter (``LLM_REJECTED``); it is passed on only because older models take it.
+                取樣的 temperature；``None`` 表示不送。現行的模型不接受這個參數（``LLM_REJECTED``）；會照送只是
+                因為較舊的模型收。
+
+        Returns:
+            the result: ``raw_content`` is the text, ``parsed_data`` is empty
+            結果：``raw_content`` 是文字，``parsed_data`` 是空的
+
+        Raises:
+            LLMRefusalError: if the safety classifiers declined the request (raised at once)
+                若安全分類器拒絕了這個請求（立刻拋出）
+            LLMRetryExhaustedError: if the answer was cut off by ``max_tokens``, or is still empty after every
+                attempt
+                若回答被 ``max_tokens`` 截斷，或每次嘗試之後仍是空的
+            LLMServiceError: on a failed request, as :meth:`generate_structured_data`
+                請求失敗時，同 :meth:`generate_structured_data`
+        """
+        logger.info("LLM 純文字生成請求 -> model: %s, user_prompt 長度: %d 字元", self.model_label, len(user_prompt))
+        arguments: dict[str, Any] = {
+            "model": self._model_name,
+            "max_tokens": self._max_tokens,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        if system_prompt:
+            arguments["system"] = system_prompt
+        if self._effort:
+            arguments["output_config"] = {"effort": self._effort}
+        if temperature is not None:
+            arguments["temperature"] = temperature
+        started = generation_started()
+
+        async def ask() -> TextReply:
+            message = await self._request(arguments, started)
+            reason = message.stop_reason or ""
+            text = next((block.text for block in message.content if block.type == "text"), "")
+            return TextReply(text, reason, refused=reason == "refusal", truncated=reason == "max_tokens")
+
+        setting = f"{self._endpoint.api_key_setting.removesuffix('__API_KEY')}__MAX_TOKENS"
+        return await generate_text_with_retries(
+            ask,
+            model_label=self.model_label,
+            attempts=self.MAX_RETRIES,
+            delay=self.RETRY_DELAY_SECONDS,
+            refusal_is_final=True,
+            truncation_hint=f"思考與回答共用 max_tokens（{self._max_tokens}），可以調高 {setting} 或降低 effort。",
+        )
 
     # ------------------------------------------------------------------
     # 內部 helper（Internal helpers）

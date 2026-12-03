@@ -8,8 +8,8 @@
 
 | 資料夾 | 內容 | 狀態 |
 |---|---|---|
-| `llm_service/` | 服務本體（FastAPI） | 開發中 |
-| `llm_client_example/` | 呼叫端範例與照契約回應的假服務 | 還沒開始 |
+| `llm_service/` | 服務本體（FastAPI） | FluencyTides 後端已經改成全部經由它呼叫模型 |
+| `llm_client_example/` | 呼叫端範例與照契約回應的假服務 | 可以直接複製去用 |
 
 兩個子專案互不 import，只經 HTTP 往來。這個資料夾也不 import `backend/` 的任何東西，之後可以整個搬到獨立的 repo。
 
@@ -19,6 +19,21 @@
 |---|---|
 | `llm_service/docs/design/api_reference.md` | 給呼叫端看的契約說明 |
 | `llm_service/docs/design/openapi.json` | 機器可讀的規格，由程式匯出 |
+| `llm_service/docs/design/usage_examples.md` | 每個端點一個可以直接執行的例子 |
+| `llm_client_example/README.md` | 接這個服務要注意的事，以及範例客戶端與假服務怎麼用 |
+
+## 支援的端點類型
+
+| 類型 | 是什麼 | 結構化 JSON | 純文字 | 聽音檔 | effort |
+|---|---|---|---|---|---|
+| `openai` | OpenAI 相容的 API（中轉站、Google 的相容端點） | 有 | 有 | 有 | 沒有 |
+| `openai-native` | OpenAI 官方 API | 有 | 有 | 有 | 有 |
+| `gemini-native` | Google 的 Gemini 原生 API | 有 | 有 | 有 | 沒有 |
+| `anthropic` | Anthropic API | 有 | 有 | 沒有 | 有 |
+| `claude-code` | Claude Code 命令列（訂閱帳號） | 有 | 還沒有 | 沒有 | 有 |
+| `antigravity` | Antigravity 命令列（訂閱帳號） | 有 | 還沒有 | 沒有 | 有 |
+
+`anthropic` 與 `openai-native` 是新寫的，還沒有對真的 API 呼叫過；命令列類的純文字輸出還沒有驗證過，所以不開放。
 
 ## 開發
 
@@ -42,7 +57,9 @@ cp .env.example .env
 uvicorn app.main:app --host 127.0.0.1 --port 8100
 ```
 
-跑檢查與測試。測試不會呼叫任何模型商：
+呼叫端範例在 `llm_client_example/` 底下，有自己的測試（`pip install -r requirements.txt` 之後執行 `python -m pytest -q`）。
+
+服務本體的檢查與測試。測試不會呼叫任何模型商：
 
 ```bash
 ruff check app scripts tests

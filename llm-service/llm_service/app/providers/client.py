@@ -91,6 +91,7 @@ from app.outbound import RetryPolicy, call
 from app.outbound.failure import DETAIL_LIMIT, scrub_urls
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
 from app.providers.result import LLMGenerateResult
+from app.providers.text_generation import TextReply, generate_text_with_retries
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,21 @@ logger = logging.getLogger(__name__)
 _REFUSAL_FINISH_REASONS: frozenset[str] = frozenset(
     {"CONTENT_FILTER", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"}
 )
+
+# 表示回答被輸出上限截斷的 finish_reason（OpenAI 的 length、Gemini 相容端點的 MAX_TOKENS）
+# finish_reason values that mean the answer was cut off by the output limit.
+_TRUNCATED_FINISH_REASONS: frozenset[str] = frozenset({"LENGTH", "MAX_TOKENS"})
+
+# 給支援的中轉站的 safety_settings：四類可調閾值一律 BLOCK_NONE
+# The safety_settings sent to relays that take them: all four adjustable categories at BLOCK_NONE.
+_RELAY_SAFETY_BODY: dict[str, object] = {
+    "safety_settings": [
+        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+        {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+    ]
+}
 
 
 
@@ -135,6 +151,7 @@ class LLMClient(BaseLLMClient):
     # 標籤前綴由 labels.build_model_label 依實際 provider 決定。
     PROVIDER_NAME: ClassVar[str] = "openai-compatible"
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset({TYPE_OPENAI})
+    SUPPORTS_TEXT: ClassVar[bool] = True
 
     # 內容層重試（空內容 / 壞 JSON / 拒答 / 回傳格式不對）的總嘗試次數
     MAX_RETRIES = 3
@@ -281,14 +298,7 @@ class LLMClient(BaseLLMClient):
         }
 
         # 只有支援 safety_settings 的中轉站才會附帶此參數（None 即不送，與 SDK 預設相同）
-        extra_body: dict[str, object] | None = {
-            "safety_settings": [
-                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
-            ]
-        } if self._supports_safety_settings else None
+        extra_body: dict[str, object] | None = _RELAY_SAFETY_BODY if self._supports_safety_settings else None
 
         async def request() -> ChatCompletion:
             return await self._client.chat.completions.create(
@@ -393,6 +403,85 @@ class LLMClient(BaseLLMClient):
 
         # 理論上不會執行到這裡，但為了型別安全加上保底
         raise LLMRetryExhaustedError("LLM 結構化輸出在所有重試後仍然失敗。")
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float | None = None,
+    ) -> LLMGenerateResult:
+        """Call the LLM without a response format and obtain plain text.
+
+        不帶回應格式呼叫 LLM，取得一段純文字。
+
+        The request is the structured one without ``response_format`` and without the schema in the system
+        prompt. ``safety_settings`` is still sent to the endpoints that take it. A refusal or an empty answer is
+        asked again, as for structured output.
+
+        請求就是結構化的那一個，少了 ``response_format``，系統提示裡也沒有 schema。收 ``safety_settings`` 的端點
+        照樣會送。拒答或空的回答會再問，和結構化輸出相同。
+
+        Args:
+            system_prompt: the system prompt; left out of the request when empty
+                系統提示；是空的時不放進請求
+            user_prompt: the user input
+                使用者輸入
+            temperature: the sampling temperature; ``None`` sends none
+                取樣的 temperature；``None`` 表示不送
+
+        Returns:
+            the result: ``raw_content`` is the text, ``parsed_data`` is empty
+            結果：``raw_content`` 是文字，``parsed_data`` 是空的
+
+        Raises:
+            LLMRefusalError: if the last attempt is still a safety refusal
+                若最後一次嘗試仍為安全拒答
+            LLMRetryExhaustedError: if the answer was cut off, or is still empty after every attempt
+                若回答被截斷，或每次嘗試之後仍是空的
+            LLMServiceError: on a failed request, as :meth:`generate_structured_data`
+                請求失敗時，同 :meth:`generate_structured_data`
+        """
+        logger.info("LLM 純文字生成請求 -> model: %s, user_prompt 長度: %d 字元", self.model_label, len(user_prompt))
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_prompt})
+        options: dict[str, object] = {} if temperature is None else {"temperature": temperature}
+        extra_body: dict[str, object] | None = _RELAY_SAFETY_BODY if self._supports_safety_settings else None
+
+        async def request() -> ChatCompletion:
+            return await self._client.chat.completions.create(
+                model=self._model_name, messages=messages, extra_body=extra_body, **options  # type: ignore[arg-type]
+            )
+
+        started = generation_started()
+
+        async def ask() -> TextReply:
+            response = await self._request(request, started)
+            if isinstance(response, str):
+                snippet = scrub_urls(response)[:DETAIL_LIMIT]
+                raise LLMServiceError.of(
+                    FailureKind.UPSTREAM,
+                    f"LLM API 回傳的不是預期的格式（可能是中轉站或代理自己的頁面）: {snippet}",
+                )
+            choice = response.choices[0] if response.choices else None
+            reason = str((choice.finish_reason if choice else None) or "unknown")
+            text = (choice.message.content if choice and choice.message else None) or ""
+            return TextReply(
+                text,
+                reason,
+                refused=reason.upper() in _REFUSAL_FINISH_REASONS,
+                truncated=reason.upper() in _TRUNCATED_FINISH_REASONS,
+            )
+
+        return await generate_text_with_retries(
+            ask,
+            model_label=self.model_label,
+            attempts=self.MAX_RETRIES,
+            delay=self.RETRY_DELAY_SECONDS,
+            refusal_is_final=False,
+        )
 
     async def _request(self, request: Callable[[], Awaitable[ChatCompletion]], started: float) -> ChatCompletion:
         """Send one request through the shared call layer; every failure leaves as an LLMServiceError.

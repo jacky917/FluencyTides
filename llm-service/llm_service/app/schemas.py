@@ -146,6 +146,10 @@ class EndpointInfo(BaseModel):
         description="openai 類送音檔的方式：input_audio 或 image_url；其他類型為 null",
     )
     supports_effort: bool = Field(..., description="這個端點的請求能不能帶 effort")
+    supports_text: bool = Field(
+        default=False,
+        description="這個端點能不能用 POST /v1/text 生成純文字；false 時那個端點會回 LLM_CONFIG",
+    )
     default_effort: str | None = Field(
         default=None,
         description="請求沒給 effort、而模型在白名單裡寫了 effort 時會用的值；不支援 effort 或沒有可用的預設時為 null",
@@ -381,6 +385,13 @@ class StructuredRequest(ModelChoice):
         default_factory=dict,
         description="呼叫端給的標記（字串對字串），只進 log 與審計，不影響生成。例如 {\"route_key\": \"jp_verb_pair\"}",
     )
+    mode: Literal["sync", "async"] = Field(
+        default="sync",
+        description=(
+            "sync（預設）：連線開著等到結果回來。async：立刻回 202，生成在背景執行，"
+            "之後用 GET /v1/requests/{request_id} 查結果"
+        ),
+    )
 
 
 class StructuredResponse(BaseModel):
@@ -410,6 +421,96 @@ class StructuredResponse(BaseModel):
     )
     attempt_count: int = Field(..., description="內容層一共試了幾次（從 1 起算）")
     duration_ms: int = Field(..., description="服務處理這個請求花的毫秒數，含排隊等待")
+
+
+class TextRequest(ModelChoice):
+    """The body of ``POST /v1/text``.
+
+    ``POST /v1/text`` 的 body。
+    """
+
+    system_prompt: str = Field(default="", description="系統提示，原樣交給模型；可以不給")
+    user_prompt: str = Field(..., min_length=1, description="使用者輸入，原樣交給模型")
+    temperature: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description=(
+            "取樣的 temperature。沒給時不傳，用模型商的預設。有些模型不接受這個參數"
+            "（推理模型、Anthropic 現行的模型），給了會回 LLM_REJECTED"
+        ),
+    )
+    request_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="呼叫端產生的請求 ID（建議 UUID）；服務的 log 與回應都帶著它。沒給時服務自己產生",
+    )
+    metadata: dict[str, str] = Field(
+        default_factory=dict,
+        description="呼叫端給的標記（字串對字串），只進 log，不影響生成",
+    )
+    mode: Literal["sync", "async"] = Field(
+        default="sync",
+        description=(
+            "sync（預設）：連線開著等到結果回來。async：立刻回 202，生成在背景執行，"
+            "之後用 GET /v1/requests/{request_id} 查結果"
+        ),
+    )
+
+
+class TextResponse(BaseModel):
+    """The answer of ``POST /v1/text``.
+
+    ``POST /v1/text`` 的回答。
+    """
+
+    request_id: str = Field(..., description="請求 ID")
+    text: str = Field(..., description="模型回答的文字，原樣回傳")
+    model_label: str = Field(..., description="實際用的模型的標籤")
+    endpoint: str = Field(..., description="實際用的端點 ID")
+    model: str = Field(..., description="實際用的模型名")
+    effort: str | None = Field(default=None, description="實際生效的 effort；沒有傳給模型時為 null")
+    resolved_from: Literal["request", "app_default", "service_default"] = Field(
+        ..., description="這次的端點與模型是誰決定的，同 POST /v1/structured"
+    )
+    attempt_count: int = Field(..., description="內容層一共試了幾次（從 1 起算）")
+    duration_ms: int = Field(..., description="服務處理這個請求花的毫秒數，含排隊等待")
+
+
+class AcceptedResponse(BaseModel):
+    """The answer to a request sent with ``"mode": "async"`` (HTTP 202).
+
+    帶 ``"mode": "async"`` 的請求得到的回答（HTTP 202）。
+    """
+
+    request_id: str = Field(..., description="請求 ID；用它查結果")
+    status: Literal["running", "done", "failed"] = Field(
+        ..., description="這個請求目前的狀態。同一個 request_id 重送時，回的是已經存在的那一次的狀態"
+    )
+    status_url: str = Field(..., description="查結果的路徑：/v1/requests/{request_id}")
+
+
+class RequestStatusResponse(BaseModel):
+    """The answer of ``GET /v1/requests/{request_id}``.
+
+    ``GET /v1/requests/{request_id}`` 的回答。
+    """
+
+    request_id: str = Field(..., description="請求 ID")
+    kind: Literal["structured", "text"] = Field(..., description="這個請求要的是什麼")
+    status: Literal["running", "done", "failed"] = Field(..., description="running：還在跑；done：成功；failed：失敗")
+    created_at: str = Field(..., description="送出的時間（ISO 8601）")
+    finished_at: str | None = Field(default=None, description="結束的時間（ISO 8601）；還在跑時為 null")
+    http_status: int | None = Field(
+        default=None, description="同一個請求用同步模式會得到的 HTTP 狀態碼；還在跑時為 null"
+    )
+    result: dict[str, Any] | None = Field(
+        default=None,
+        description="status 是 done 時：同步模式會回的 body（POST /v1/structured 或 POST /v1/text 的回答）；其他時候為 null",
+    )
+    error: ErrorResponse | None = Field(
+        default=None, description="status 是 failed 時：同步模式會回的錯誤 body；其他時候為 null"
+    )
 
 
 class AudioStructuredRequest(BaseModel):

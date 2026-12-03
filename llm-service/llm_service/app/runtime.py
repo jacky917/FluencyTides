@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from app.config import settings
 from app.defaults import now_iso
 from app.endpoints import Endpoint
+from app.jobs import JobStore
 from app.traits import traits_of
 
 # 靜態檢查的結果保留多久（秒）：端點清單每次都要它，而建一次客戶端可能要一秒
@@ -88,10 +89,17 @@ class RuntimeState:
             服務啟動的時間（ISO 8601）
         closing: whether the service is shutting down and refuses new generations
             服務是否正在關機、不再接受新的生成
+        jobs: the generations running in the background (``"mode": "async"``) and their results
+            在背景執行的生成（``"mode": "async"``）與它們的結果
     """
 
     started_at: str = field(default_factory=now_iso)
     closing: bool = False
+    jobs: JobStore = field(
+        default_factory=lambda: JobStore(
+            ttl_seconds=settings.LLMSVC_ASYNC_RESULT_TTL_SECONDS, max_jobs=settings.LLMSVC_ASYNC_MAX_JOBS
+        )
+    )
     _endpoints: dict[str, EndpointState] = field(default_factory=dict)
     _readiness: dict[object, tuple[float, str | None]] = field(default_factory=dict)
     _cli_versions: dict[str, dict[str, str]] = field(default_factory=dict)

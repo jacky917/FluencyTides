@@ -100,6 +100,7 @@ def test_endpoints_lists_what_the_key_may_use(client):
         "audio_models": [],
         "audio_transport": None,
         "supports_effort": True,
+        "supports_text": False,
         "default_effort": "high",
         "label": {"prefix": "(claude-code)", "strip_model_prefix": "claude-"},
         "max_duration_seconds": 1810,

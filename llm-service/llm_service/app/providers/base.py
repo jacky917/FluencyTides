@@ -79,6 +79,9 @@ class BaseLLMClient(abc.ABC):
             工廠註冊表另有一份靜態宣告，載入時核對必須一致。
         MODEL_LABEL_STRIP_PREFIX: the model-name prefix removed in labels
             標籤中要去掉的模型名前綴
+        SUPPORTS_TEXT: whether :meth:`generate_text` is implemented; ``app.traits`` holds the same fact for
+            listing endpoints without loading the class
+            有沒有實作 :meth:`generate_text`；``app.traits`` 另存一份同樣的事實，列端點時不用載入類別
         ENDPOINT_TYPES: the endpoint types this class accepts (see ``endpoints.ALL_TYPES``); checked at
             construction
             本類可接受的端點類型（見 ``endpoints.ALL_TYPES``）；建構時檢查
@@ -95,6 +98,7 @@ class BaseLLMClient(abc.ABC):
     PROVIDER_NAME: ClassVar[str] = ""
     SUPPORTS_EFFORT: ClassVar[bool] = False
     MODEL_LABEL_STRIP_PREFIX: ClassVar[str] = ""
+    SUPPORTS_TEXT: ClassVar[bool] = False
     # 本類可接受的端點類型（見 endpoints.ALL_TYPES）；建構時檢查，避免例如
     # Gemini 客戶端拿到中轉站端點、用錯金鑰打錯服務
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset()
@@ -229,6 +233,44 @@ class BaseLLMClient(abc.ABC):
             LLMServiceError: on any failure; every failure is raised as this class or a subclass
                 任何失敗一律以此類（或其子類）拋出
         """
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float | None = None,
+    ) -> LLMGenerateResult:
+        """Call the LLM and obtain plain text.
+
+        呼叫 LLM 並取得一段純文字。
+
+        The base implementation refuses: a client supports this only when it sets ``SUPPORTS_TEXT`` and
+        overrides the method.
+
+        基底的實作是拒絕：客戶端要設 ``SUPPORTS_TEXT`` 並覆寫這個方法才算支援。
+
+        Args:
+            system_prompt: the system prompt; may be empty
+                系統提示；可以是空的
+            user_prompt: the user input
+                使用者輸入
+            temperature: the sampling temperature; ``None`` sends none and the provider's default applies
+                取樣的 temperature；``None`` 表示不送，用模型商的預設
+
+        Returns:
+            the result: ``raw_content`` is the text, ``parsed_data`` is empty
+            結果：``raw_content`` 是文字，``parsed_data`` 是空的
+
+        Raises:
+            LLMServiceError: with kind ``CONFIG`` if this endpoint type has no plain-text generation; otherwise
+                on any failure, as :meth:`generate_structured_data`
+                若這個端點類型沒有純文字生成，類型為 ``CONFIG``；其他失敗同 :meth:`generate_structured_data`
+        """
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
+            f"LLM 端點 '{self._endpoint.id}'（{self._endpoint.type}）還不支援純文字生成。",
+        )
 
     # ------------------------------------------------------------------
     # 共用 helper（Shared helpers）

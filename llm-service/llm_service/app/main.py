@@ -103,6 +103,7 @@ async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     application.state.runtime = runtime
     yield
     runtime.closing = True
+    await runtime.jobs.close()
     logger.info("%s 關閉", SERVICE_NAME)
 
 

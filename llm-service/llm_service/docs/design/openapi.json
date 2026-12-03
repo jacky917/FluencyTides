@@ -1,6 +1,38 @@
 {
   "components": {
     "schemas": {
+      "AcceptedResponse": {
+        "description": "The answer to a request sent with ``\"mode\": \"async\"`` (HTTP 202).\n\n帶 ``\"mode\": \"async\"`` 的請求得到的回答（HTTP 202）。",
+        "properties": {
+          "request_id": {
+            "description": "請求 ID；用它查結果",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "status": {
+            "description": "這個請求目前的狀態。同一個 request_id 重送時，回的是已經存在的那一次的狀態",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "status_url": {
+            "description": "查結果的路徑：/v1/requests/{request_id}",
+            "title": "Status Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "status",
+          "status_url"
+        ],
+        "title": "AcceptedResponse",
+        "type": "object"
+      },
       "Body_audio_structured_v1_audio_structured_post": {
         "properties": {
           "audio": {
@@ -350,6 +382,12 @@
             "title": "Supports Effort",
             "type": "boolean"
           },
+          "supports_text": {
+            "default": false,
+            "description": "這個端點能不能用 POST /v1/text 生成純文字；false 時那個端點會回 LLM_CONFIG",
+            "title": "Supports Text",
+            "type": "boolean"
+          },
           "type": {
             "description": "端點類型：openai、openai-native、gemini-native、anthropic、claude-code、antigravity；之後可能再增加",
             "title": "Type",
@@ -656,6 +694,96 @@
         "title": "ModelInfo",
         "type": "object"
       },
+      "RequestStatusResponse": {
+        "description": "The answer of ``GET /v1/requests/{request_id}``.\n\n``GET /v1/requests/{request_id}`` 的回答。",
+        "properties": {
+          "created_at": {
+            "description": "送出的時間（ISO 8601）",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "status 是 failed 時：同步模式會回的錯誤 body；其他時候為 null"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "結束的時間（ISO 8601）；還在跑時為 null",
+            "title": "Finished At"
+          },
+          "http_status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "同一個請求用同步模式會得到的 HTTP 狀態碼；還在跑時為 null",
+            "title": "Http Status"
+          },
+          "kind": {
+            "description": "這個請求要的是什麼",
+            "enum": [
+              "structured",
+              "text"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "request_id": {
+            "description": "請求 ID",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "status 是 done 時：同步模式會回的 body（POST /v1/structured 或 POST /v1/text 的回答）；其他時候為 null",
+            "title": "Result"
+          },
+          "status": {
+            "description": "running：還在跑；done：成功；failed：失敗",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "kind",
+          "status",
+          "created_at"
+        ],
+        "title": "RequestStatusResponse",
+        "type": "object"
+      },
       "SetAudioDefaultRequest": {
         "additionalProperties": false,
         "description": "The body of ``PUT /v1/defaults/audio``.\n\n``PUT /v1/defaults/audio`` 的 body。",
@@ -834,6 +962,16 @@
             "title": "Metadata",
             "type": "object"
           },
+          "mode": {
+            "default": "sync",
+            "description": "sync（預設）：連線開著等到結果回來。async：立刻回 202，生成在背景執行，之後用 GET /v1/requests/{request_id} 查結果",
+            "enum": [
+              "sync",
+              "async"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
           "model": {
             "anyOf": [
               {
@@ -970,6 +1108,192 @@
           "duration_ms"
         ],
         "title": "StructuredResponse",
+        "type": "object"
+      },
+      "TextRequest": {
+        "additionalProperties": false,
+        "description": "The body of ``POST /v1/text``.\n\n``POST /v1/text`` 的 body。",
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "思考深度。有給 model 時才能給；沒給時由服務決定（白名單寫了 effort 的模型用端點的預設 effort，沒寫的就不傳）",
+            "title": "Effort"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "端點 ID。和 model 一起給，或兩個都不給（都不給就用預設模型）",
+            "title": "Endpoint"
+          },
+          "metadata": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "呼叫端給的標記（字串對字串），只進 log，不影響生成",
+            "title": "Metadata",
+            "type": "object"
+          },
+          "mode": {
+            "default": "sync",
+            "description": "sync（預設）：連線開著等到結果回來。async：立刻回 202，生成在背景執行，之後用 GET /v1/requests/{request_id} 查結果",
+            "enum": [
+              "sync",
+              "async"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "模型名。(model, effort) 必須在這個端點的白名單內",
+            "title": "Model"
+          },
+          "omit_effort": {
+            "default": false,
+            "description": "true 表示明確不傳 effort。有給 model 時才能給，而且不能和 effort 同時給",
+            "title": "Omit Effort",
+            "type": "boolean"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "呼叫端產生的請求 ID（建議 UUID）；服務的 log 與回應都帶著它。沒給時服務自己產生",
+            "title": "Request Id"
+          },
+          "system_prompt": {
+            "default": "",
+            "description": "系統提示，原樣交給模型；可以不給",
+            "title": "System Prompt",
+            "type": "string"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "取樣的 temperature。沒給時不傳，用模型商的預設。有些模型不接受這個參數（推理模型、Anthropic 現行的模型），給了會回 LLM_REJECTED",
+            "title": "Temperature"
+          },
+          "user_prompt": {
+            "description": "使用者輸入，原樣交給模型",
+            "minLength": 1,
+            "title": "User Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_prompt"
+        ],
+        "title": "TextRequest",
+        "type": "object"
+      },
+      "TextResponse": {
+        "description": "The answer of ``POST /v1/text``.\n\n``POST /v1/text`` 的回答。",
+        "properties": {
+          "attempt_count": {
+            "description": "內容層一共試了幾次（從 1 起算）",
+            "title": "Attempt Count",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "description": "服務處理這個請求花的毫秒數，含排隊等待",
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "實際生效的 effort；沒有傳給模型時為 null",
+            "title": "Effort"
+          },
+          "endpoint": {
+            "description": "實際用的端點 ID",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "model": {
+            "description": "實際用的模型名",
+            "title": "Model",
+            "type": "string"
+          },
+          "model_label": {
+            "description": "實際用的模型的標籤",
+            "title": "Model Label",
+            "type": "string"
+          },
+          "request_id": {
+            "description": "請求 ID",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "resolved_from": {
+            "description": "這次的端點與模型是誰決定的，同 POST /v1/structured",
+            "enum": [
+              "request",
+              "app_default",
+              "service_default"
+            ],
+            "title": "Resolved From",
+            "type": "string"
+          },
+          "text": {
+            "description": "模型回答的文字，原樣回傳",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "text",
+          "model_label",
+          "endpoint",
+          "model",
+          "resolved_from",
+          "attempt_count",
+          "duration_ms"
+        ],
+        "title": "TextResponse",
         "type": "object"
       }
     }
@@ -1684,6 +2008,119 @@
         ]
       }
     },
+    "/v1/requests/{request_id}": {
+      "get": {
+        "description": "查一個以 mode=async 送出的請求。status 是 running 時可以帶 wait（秒，最多 60）讓服務等到它結束或時間到才回答，不用自己密集輪詢。結果做完之後保留一段時間（預設一小時），服務重啟會遺失。只查得到自己這把 key 送出的請求。",
+        "operationId": "request_status_v1_requests__request_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "還在跑的話，最多等幾秒才回答（0 表示立刻回答）",
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "還在跑的話，最多等幾秒才回答（0 表示立刻回答）",
+              "maximum": 60,
+              "minimum": 0,
+              "title": "Wait",
+              "type": "number"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有這個請求（沒送過、過期了，或服務重啟過）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          }
+        },
+        "summary": "查非同步請求的結果",
+        "tags": [
+          "生成"
+        ]
+      }
+    },
     "/v1/status": {
       "get": {
         "description": "給儀表板與診斷用：每個端點的靜態檢查結果、進行中的請求數、最近一次成功與失敗。不打任何模型商。",
@@ -1807,6 +2244,16 @@
             },
             "description": "Successful Response"
           },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedResponse"
+                }
+              }
+            },
+            "description": "mode=async：已經開始在背景執行"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -1859,6 +2306,116 @@
           }
         },
         "summary": "結構化 JSON 生成",
+        "tags": [
+          "生成"
+        ]
+      }
+    },
+    "/v1/text": {
+      "post": {
+        "description": "用指定的端點、模型與 effort（或預設模型）生成一段純文字，不要求格式。只有 GET /v1/endpoints 的 supports_text 為 true 的端點可以用。回應與錯誤回應都帶 X-Request-ID 標頭。",
+        "operationId": "text_v1_text_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TextResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedResponse"
+                }
+              }
+            },
+            "description": "mode=async：已經開始在背景執行"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "沒有帶 API key，或 key 不正確"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "這把 key 不能做這件事（例如不能用這個端點）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "請求的格式不對"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "生成失敗，或設定有問題（看 error_code 與 kind）"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "服務正在關機"
+          }
+        },
+        "summary": "純文字生成",
         "tags": [
           "生成"
         ]

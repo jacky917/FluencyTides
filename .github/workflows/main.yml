@@ -145,6 +145,10 @@ jobs:
         run: ruff check app scripts tests
       - name: Run tests
         run: python -m pytest tests -q
+      - name: Run the client example's tests
+        # 呼叫端範例只依賴 httpx 與 pytest，兩者都已經在上面裝好；它對著自己的假服務測試，不連到任何地方
+        working-directory: ./llm-service/llm_client_example
+        run: python -m pytest -q
 
   # =============================================================================
   # Job 3: 前端 Type Check & Build 驗證

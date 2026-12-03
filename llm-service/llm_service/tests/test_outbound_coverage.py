@@ -25,6 +25,7 @@ SERVICE_ROOTS = {cls.__name__ for cls in ROOT_CLASSES}
 ALLOWED_WITHOUT_KIND = {
     "providers/failures.py": "unexpected_error：分類器不認得的例外，刻意沒有類型",
     "main.py": "沒有人預期的錯誤（500）：不知道是哪一種失敗，用後備代碼 LLM_SERVICE_ERROR",
+    "jobs.py": "背景生成裡沒有人預期的錯誤：和 main.py 的 500 是同一件事，只是發生在背景",
 }
 
 #: 可以自己建 httpx 客戶端的地方：{檔案: 原因}。其他地方一律用 outbound.http.new_async_client

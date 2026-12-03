@@ -1517,9 +1517,9 @@ networks:
 | L3 聽音檔的評分 | ✅ 完成（2026-12-03） | `dcae277` | 服務多了 `POST /v1/audio/structured`；後端多了 `RemoteListenEvaluator`，還沒有接上 |
 | L4 刪掉後端舊的那套 | ✅ 完成（2026-12-03） | `be6f7d3` | 後端 3361 個測試、服務 905 個。後端不再 import 任何模型商的 SDK、不再執行命令列工具；映像不再裝 Claude Code CLI。**從這個 commit 起，後端沒有 LLM 服務就不能生成** |
 | N1 `anthropic` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `9363edf` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
-| N2 `openai-native` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `feat: LLM 服務新增 openai-native 類端點…（N2）` | 服務 1017 個測試。strict schema 的規則依 OpenAI 官方文件（2026-12-03 查閱） |
-| N3 `codex` | 未開始 | | |
-| L5 給其他應用的部分 | 未開始 | | |
+| N2 `openai-native` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `b1cb341` | 服務 1017 個測試。strict schema 的規則依 OpenAI 官方文件（2026-12-03 查閱） |
+| N3 `codex` | **沒有做，等你決定**（見 §14.3） | | 開發機沒有 Codex CLI，官方文件也沒有寫清楚模型與 effort 的旗標、失敗時的輸出；不實際執行就寫，等於用猜的 |
+| L5 給其他應用的部分 | ✅ 完成（2026-12-03）；命令列類的純文字還沒開放 | `feat: LLM 服務的純文字生成、非同步模式與呼叫端範例（L5）` | 服務 1052 個測試、範例 18 個。FluencyTides 後端沒有動 |
 
 ### 14.1 和計畫不同的地方
 
@@ -1573,6 +1573,13 @@ networks:
 | N2 | 不送 `temperature` | 計畫書沒有提。推理模型不接受預設值以外的 `temperature`，而這個類型的重點就是能帶 `reasoning_effort` |
 | N2 | effort 的值域是 `none`／`minimal`／`low`／`medium`／`high`／`xhigh`／`max`；預設值和 `anthropic` 類一樣寫在端點自己的 `EFFORT` | 值域依官方文件。哪個模型收哪幾個值由 API 把關，服務不維護對照表 |
 | N2 | 拒答（`message.refusal` 或 `finish_reason=content_filter`）與被輸出上限截斷（`finish_reason=length`）不重試 | 理由同 N1 |
+| L5 | `POST /v1/text` 只開放四種 API 類的端點（`openai`、`openai-native`、`gemini-native`、`anthropic`）；`claude-code` 與 `antigravity` 回 `LLM_CONFIG`。`GET /v1/endpoints` 多一個 `supports_text` 讓呼叫端知道 | 計畫書 §4.3 說命令列的兩種要呼叫真的 CLI 才知道做不做得到。先開放確定的，CLI 的等實測之後再開 |
+| L5 | 純文字的回答被輸出上限截斷時回錯誤，不把半截的文字當成成功 | 計畫書沒有寫。結構化輸出被截斷時 JSON 解析會失敗，自然是錯誤；純文字沒有這層保護，所以明確擋下 |
+| L5 | 非同步模式只有 `POST /v1/structured` 與 `POST /v1/text`；帶音檔的生成沒有 | 帶音檔的生成最久兩分鐘，而且請求是 multipart，沒有必要 |
+| L5 | 同步的請求不會被記下來，沒辦法事後用 `request_id` 查 | 計畫書 §4.8 提到「同一套機制也能讓同步的呼叫在斷線後把結果查回來」。那要讓每個同步請求都在背景執行、斷線也不取消，會改變現有同步請求的行為；先不做 |
+| L5 | 端點、模型、權限的問題在送出非同步請求的當下就回錯誤，不會先回 202 | 這類問題不用等生成就知道，讓呼叫端立刻看到比較好 |
+| L5 | 非同步的結果保留一小時、最多同時 200 個，兩個都是設定（`LLMSVC_ASYNC_RESULT_TTL_SECONDS`、`LLMSVC_ASYNC_MAX_JOBS`） | 計畫書只寫「保留一段時間」 |
+| L5 | 範例專案的測試加進 CI 的 `llm-service-lint-test` | 範例是給別人複製的，壞掉要看得到 |
 
 ### 14.2 還沒有驗證的事
 
@@ -1587,3 +1594,24 @@ networks:
 | `anthropic` 類端點真的呼叫一次（N1） | 需要 Anthropic 的 API 金鑰，而且會花錢；測試只驗證了「送出去的請求長什麼樣、各種回應怎麼處理」，回應的格式是照文件寫的假資料 | 你在服務的 `.env` 定義一個 `anthropic` 端點之後，用 `POST /v1/check`（`probe=auth`）或實際生成一張卡。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |
+
+### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
+
+N3 是唯一沒有動工的階段。原因不是時間，而是**沒有辦法在不實際執行 Codex CLI 的情況下把它寫對**：
+
+| 需要知道的事 | 現在知道多少 |
+|---|---|
+| 非互動模式的基本用法 | 官方文件有：`codex exec`、`--json`、`--output-schema <檔案>`、`-o <檔案>`、`--sandbox read-only`、`--skip-git-repo-check`、`--ephemeral`、`--ignore-user-config`（2026-12-03 查閱） |
+| 怎麼指定模型與 effort | 非互動模式那一頁沒有寫 |
+| 失敗時的輸出長什麼樣（額度用完、登入過期、模型不存在） | 文件只列了事件的名字（`turn.failed`、`error`），沒有欄位。現有兩個命令列客戶端各有幾百行是在分辨這些情況，全部來自實際跑出來的輸出 |
+| `--output-schema` 對 schema 有什麼要求 | 沒有寫。OpenAI 的 strict 模式要求每個欄位必填（N2 處理過），Codex 很可能一樣，但要實測 |
+| 結束碼 | 沒有寫 |
+| 認證 | 文件有：憑證在 `$CODEX_HOME/auth.json`，CLI 會自己更新它；同一份 `auth.json` 不能給兩台機器或兩個同時執行的工作用 |
+
+要做的話需要你做三件事：
+
+1. 在開發機裝 Codex CLI 並登入一次（`codex login`）。我沒有自己下載安裝，也不會替你登入。
+2. 同意我實際執行幾次 `codex exec`（會花訂閱的額度）：成功一次、故意用錯的模型名一次、schema 不合格一次，把輸出的形狀記下來。
+3. 決定正式機的 `auth.json` 怎麼放：它要在掛進容器的可寫目錄裡（`/DATA/AppData/LLMService/state/`），而且不能和開發機共用同一份登入。
+
+服務這邊已經準備好的部分：命令列客戶端的共用基底（子程序、schema 複核、修復重試、審計）、每個端點的併發上限（Codex 要設成 1）、`state/` 目錄的掛載。新的客戶端要寫的是命令列怎麼組、輸出怎麼讀、失敗怎麼分類，估計和現有兩個命令列客戶端差不多大。

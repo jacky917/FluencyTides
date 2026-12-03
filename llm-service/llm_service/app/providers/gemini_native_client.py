@@ -90,6 +90,7 @@ from app.providers.genai_errors import classify_genai
 from app.outbound import RetryPolicy, call
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
 from app.providers.result import LLMGenerateResult
+from app.providers.text_generation import TextReply, generate_text_with_retries
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,7 @@ class GeminiNativeLLMClient(BaseLLMClient):
 
     PROVIDER_NAME: ClassVar[str] = "gemini-native"
     ENDPOINT_TYPES: ClassVar[frozenset[str]] = frozenset({TYPE_GEMINI_NATIVE})
+    SUPPORTS_TEXT: ClassVar[bool] = True
 
     # 內容層重試（空內容 / 截斷 / 壞 JSON / 拒答）：與 LLMClient 相同
     MAX_RETRIES = 3
@@ -337,6 +339,68 @@ class GeminiNativeLLMClient(BaseLLMClient):
 
         # 理論上不會執行到這裡，但為了型別安全加上保底
         raise LLMRetryExhaustedError("LLM 結構化輸出在所有重試後仍然失敗。")
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float | None = None,
+    ) -> LLMGenerateResult:
+        """Call Gemini without a response schema and obtain plain text.
+
+        不帶回應 schema 呼叫 Gemini，取得一段純文字。
+
+        The safety settings are the same as for structured output (all four adjustable categories at
+        ``BLOCK_NONE``). A refusal or an empty answer is asked again, as for structured output.
+
+        安全設定和結構化輸出相同（四類可調閾值一律 ``BLOCK_NONE``）。拒答或空的回答會再問，和結構化輸出相同。
+
+        Args:
+            system_prompt: the system prompt, sent as ``system_instruction``; left out when empty
+                系統提示，走 ``system_instruction``；是空的時不放
+            user_prompt: the user input
+                使用者輸入
+            temperature: the sampling temperature; ``None`` sends none
+                取樣的 temperature；``None`` 表示不送
+
+        Returns:
+            the result: ``raw_content`` is the text, ``parsed_data`` is empty
+            結果：``raw_content`` 是文字，``parsed_data`` 是空的
+
+        Raises:
+            LLMRefusalError: if the last attempt is still a safety refusal
+                若最後一次嘗試仍為安全拒答
+            LLMRetryExhaustedError: if the answer was cut off, or is still empty after every attempt
+                若回答被截斷，或每次嘗試之後仍是空的
+            LLMServiceError: on a failed request, as :meth:`generate_structured_data`
+                請求失敗時，同 :meth:`generate_structured_data`
+        """
+        logger.info("LLM 純文字生成請求 -> model: %s, user_prompt 長度: %d 字元", self.model_label, len(user_prompt))
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt or None,
+            temperature=temperature,
+            safety_settings=_SAFETY_SETTINGS,
+        )
+        started = generation_started()
+
+        async def ask() -> TextReply:
+            response = await self._request(user_prompt, config, started)
+            reason = self._refusal_or_finish_reason(response)
+            return TextReply(
+                response.text or "",
+                reason,
+                refused=reason in _REFUSAL_REASONS,
+                truncated=reason == "MAX_TOKENS",
+            )
+
+        return await generate_text_with_retries(
+            ask,
+            model_label=self.model_label,
+            attempts=self.MAX_RETRIES,
+            delay=self.RETRY_DELAY_SECONDS,
+            refusal_is_final=False,
+        )
 
     # ------------------------------------------------------------------
     # 內部 helper（Internal helpers）

@@ -42,6 +42,8 @@ class TypeTraits:
             對這個類型的請求能不能帶 effort
         strip_model_prefix: the model-name prefix removed in labels (``claude-`` for claude-code)
             標籤裡要從模型名去掉的前綴（claude-code 是 ``claude-``）
+        supports_text: whether the type can generate plain text (``POST /v1/text``)
+            這個類型能不能生成純文字（``POST /v1/text``）
         attempts: the most content-level attempts one generation makes
             一次生成在內容層最多試幾次
         transient_backoff: the seconds waited between attempts after a transient CLI failure, in order
@@ -56,6 +58,7 @@ class TypeTraits:
     is_cli: bool
     supports_effort: bool
     strip_model_prefix: str = ""
+    supports_text: bool = False
     attempts: int = 3
     transient_backoff: tuple[float, ...] = ()
     request_deadline: float | None = 300.0
@@ -63,8 +66,8 @@ class TypeTraits:
 
 
 TRAITS: dict[str, TypeTraits] = {
-    TYPE_OPENAI: TypeTraits(is_cli=False, supports_effort=False),
-    TYPE_GEMINI_NATIVE: TypeTraits(is_cli=False, supports_effort=False),
+    TYPE_OPENAI: TypeTraits(is_cli=False, supports_effort=False, supports_text=True),
+    TYPE_GEMINI_NATIVE: TypeTraits(is_cli=False, supports_effort=False, supports_text=True),
     TYPE_CLAUDE_CODE: TypeTraits(
         is_cli=True,
         supports_effort=True,
@@ -82,8 +85,8 @@ TRAITS: dict[str, TypeTraits] = {
         request_deadline=None,
         concurrency=2,
     ),
-    TYPE_ANTHROPIC: TypeTraits(is_cli=False, supports_effort=True),
-    TYPE_OPENAI_NATIVE: TypeTraits(is_cli=False, supports_effort=True),
+    TYPE_ANTHROPIC: TypeTraits(is_cli=False, supports_effort=True, supports_text=True),
+    TYPE_OPENAI_NATIVE: TypeTraits(is_cli=False, supports_effort=True, supports_text=True),
 }
 
 # 各 CLI 類型的單次逾時與預設 effort 來自哪個設定

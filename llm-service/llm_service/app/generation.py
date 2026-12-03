@@ -361,6 +361,86 @@ async def generate_structured(
     return await _run(runtime, app_key, resolved, request_id=request_id, metadata=metadata, produce=produce)
 
 
+def require_text_support(resolved: Resolved) -> None:
+    """Refuse a choice whose endpoint type cannot generate plain text.
+
+    拒絕端點類型不能生成純文字的選擇。
+
+    Called before a slot of the endpoint is taken (and before an async request is accepted): plain text from the
+    command-line types has not been verified yet, so those types say no.
+
+    在佔用端點的位子之前（以及接受非同步請求之前）呼叫：命令列類的純文字輸出還沒有實測過，所以那幾種類型會拒絕。
+
+    Args:
+        resolved: the choice to check
+            要檢查的選擇
+
+    Raises:
+        LLMServiceError: with kind ``CONFIG`` if the endpoint's type has no plain-text generation
+            若這個端點的類型沒有純文字生成，類型為 ``CONFIG``
+    """
+    endpoint = resolved.selection.endpoint
+    if not traits_of(endpoint).supports_text:
+        raise LLMServiceError.of(
+            FailureKind.CONFIG,
+            f"LLM 端點 '{endpoint.id}'（{endpoint.type}）還不支援純文字生成；"
+            "可用的端點看 GET /v1/endpoints 的 supports_text。",
+        )
+
+
+async def generate_text(
+    runtime: RuntimeState,
+    app_key: AppKey,
+    resolved: Resolved,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float | None,
+    request_id: str,
+    metadata: dict[str, str],
+) -> Outcome:
+    """Generate plain text with the resolved choice.
+
+    用決定好的選擇生成純文字。
+
+    Args:
+        runtime: the service's live state
+            服務目前的狀態
+        app_key: the calling application's key
+            呼叫的應用的 key
+        resolved: the choice to use
+            要用的選擇
+        system_prompt: the system prompt, passed to the model as it is; may be empty
+            系統提示，原樣交給模型；可以是空的
+        user_prompt: the user input, passed to the model as it is
+            使用者輸入，原樣交給模型
+        temperature: the sampling temperature; ``None`` sends none
+            取樣的 temperature；``None`` 表示不送
+        request_id: the request ID
+            請求 ID
+        metadata: the caller's labels; they only go to logs
+            呼叫端給的標記；只進 log
+
+    Returns:
+        the finished generation; the text is ``result.raw_content``
+        完成的生成；文字在 ``result.raw_content``
+
+    Raises:
+        ApiError: with status 503 while the service is shutting down
+            若服務正在關機，狀態碼 503
+        LLMServiceError: with kind ``CONFIG`` if the endpoint's type cannot generate plain text; otherwise on
+            any failure, the kind and code say which
+            若這個端點的類型不能生成純文字，類型為 ``CONFIG``；其他失敗由類型與代碼說明是哪一種
+    """
+    require_text_support(resolved)
+
+    async def produce() -> LLMGenerateResult:
+        client = build_client(resolved.selection)
+        return await client.generate_text(system_prompt, user_prompt, temperature=temperature)
+
+    return await _run(runtime, app_key, resolved, request_id=request_id, metadata=metadata, produce=produce)
+
+
 async def generate_with_audio(
     runtime: RuntimeState,
     app_key: AppKey,

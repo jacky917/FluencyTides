@@ -67,12 +67,12 @@ Authorization: Bearer <這個應用的 key>
 
 ### 2.5 等待時間與排隊
 
-生成是**同步**的：連線開著，等到結果回來。
+生成預設是**同步**的：連線開著，等到結果回來。沒辦法讓一條連線開這麼久的呼叫端（瀏覽器、中間有代理會切斷長請求）改用非同步模式（§4.9）。
 
 - 一次呼叫最久會跑多久，看 `GET /v1/endpoints` 的 `max_duration_seconds`。HTTP 類的端點約 300 秒；命令列類的端點可以到 1810 秒以上，平常是幾十秒。
 - 每個端點同時只跑固定數量的生成（`GET /v1/status` 的 `concurrency`），超過的排隊等，不會被拒絕。排隊的時間不算在 `max_duration_seconds` 裡。
 - **呼叫端的讀取逾時請設成 `max_duration_seconds` 再加一點餘裕。** 連線逾時則可以設得很短（幾秒）。
-- 連線中途斷掉，結果就丟了：服務那邊命令列的呼叫仍然會跑完，但呼叫端拿不到結果。
+- 同步模式下連線中途斷掉，結果就丟了：服務那邊命令列的呼叫仍然會跑完，但呼叫端拿不到結果。非同步模式沒有這個問題。
 
 ### 2.6 重試
 
@@ -133,10 +133,10 @@ Authorization: Bearer <這個應用的 key>
 | `PUT /v1/defaults/audio` | 設定帶音檔的生成的預設模型 | 要 |
 | `DELETE /v1/defaults/{slot}` | 拿掉用 API 設定的預設模型 | 要 |
 | `POST /v1/structured` | 結構化 JSON 生成 | 要 |
+| `POST /v1/text` | 純文字生成 | 要 |
 | `POST /v1/audio/structured` | 帶音檔的結構化 JSON 生成 | 要 |
+| `GET /v1/requests/{request_id}` | 查非同步請求的結果 | 要 |
 | `POST /v1/check` | 試建檢查：這個組合能不能用 | 要 |
-
-純文字生成在後續版本加入，屬於相容的變更。
 
 ---
 
@@ -198,6 +198,7 @@ Authorization: Bearer <這個應用的 key>
 | `endpoints[].audio_models` | 能聽音檔的模型。空的表示這個端點不能聽音檔 |
 | `endpoints[].audio_transport` | `openai` 類送音檔的方式（`input_audio` 或 `image_url`）；其他類型為 `null`（`openai-native` 固定用 `input_audio`、`gemini-native` 用 inline data，不需要這個欄位） |
 | `endpoints[].supports_effort` | 對這個端點的請求能不能帶 `effort` |
+| `endpoints[].supports_text` | 這個端點能不能用 `POST /v1/text` 生成純文字。目前命令列類的端點（`claude-code`、`antigravity`）是 `false` |
 | `endpoints[].default_effort` | 請求沒給 effort、而模型在白名單裡寫了 effort 時會用的值 |
 | `endpoints[].label` | 這個端點的標籤規則（§6） |
 | `endpoints[].max_duration_seconds` | 一次呼叫最久會跑多久，不含排隊等待。**呼叫端的讀取逾時請設成這個值再加一點餘裕** |
@@ -353,6 +354,7 @@ Authorization: Bearer <這個應用的 key>
 | `response_schema` | 是 | JSON Schema。可以直接給 Pydantic 的 `model_json_schema()`；`$defs`／`$ref` 由服務展平 |
 | `request_id` | 否 | 見 §2.4 |
 | `metadata` | 否 | 字串對字串的標記，只進 log 與審計紀錄，不影響生成 |
+| `mode` | 否 | `sync`（預設）：連線開著等結果。`async`：立刻回 202，之後用 `GET /v1/requests/{request_id}` 查結果（§4.9） |
 
 **effort 的規則**
 
@@ -546,6 +548,101 @@ curl -X POST http://llm-service:8100/v1/audio/structured -H "Authorization: Bear
 | 音檔太大 | 413 | `LLM_REJECTED` |
 
 `POST /v1/check` 帶 `"audio": true` 時，檢查的是音訊白名單，並確認送音檔的方式建得出來（金鑰；`image_url` 的送法另外確認有 FFmpeg）。
+
+### 4.8 `POST /v1/text`
+
+用指定的端點、模型與 effort（或預設模型）生成一段純文字，不要求格式。給不需要 JSON 的應用用。
+
+請求：
+
+```json
+{
+  "endpoint": "anthropic",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "system_prompt": "你是一位日語教師。",
+  "user_prompt": "用一句話解釋「は」和「が」的差別。",
+  "temperature": null,
+  "request_id": "0a6d1f3e-7c2b-4e55-9d0a-3f1b7a2c9e10",
+  "metadata": { "feature": "explain" }
+}
+```
+
+| 欄位 | 必填 | 說明 |
+|---|---|---|
+| `endpoint`、`model`、`effort`、`omit_effort` | 否 | 和 `POST /v1/structured` 相同：`endpoint` 與 `model` 一起給，或兩個都不給（用文字生成的預設模型） |
+| `system_prompt` | 否 | 系統提示，原樣交給模型；沒給就不送 |
+| `user_prompt` | 是 | 使用者輸入，原樣交給模型；不能是空的 |
+| `temperature` | 否 | 0 到 2。沒給就不傳，用模型商的預設。**有些模型不接受這個參數**（OpenAI 的推理模型、Anthropic 現行的模型），給了會回 `LLM_REJECTED` |
+| `request_id`、`metadata` | 否 | 同 `POST /v1/structured` |
+| `mode` | 否 | `sync`（預設）或 `async`（§4.9） |
+
+回應：
+
+```json
+{
+  "request_id": "0a6d1f3e-7c2b-4e55-9d0a-3f1b7a2c9e10",
+  "text": "「は」標示話題，「が」標示主語或新資訊。",
+  "model_label": "(anthropic)claude-opus-5-5@medium",
+  "endpoint": "anthropic",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "resolved_from": "request",
+  "attempt_count": 1,
+  "duration_ms": 2140
+}
+```
+
+要知道的事：
+
+- **不是每個端點都能用**：先看 `GET /v1/endpoints` 的 `supports_text`。對不支援的端點發請求會回 `LLM_CONFIG`（502）。目前支援的是 `openai`、`openai-native`、`gemini-native`、`anthropic` 四種類型；命令列類的兩種（`claude-code`、`antigravity`）還沒有驗證過純文字的輸出，所以不開放。
+- `text` 是模型的原文，服務不會修剪或改寫。
+- 失敗的規則和結構化生成相同，只是沒有「不是合法的 JSON」這一種：空的回答會重試，重試完仍然是空的回 `LLM_RETRY_EXHAUSTED`；被拒絕回 `LLM_REFUSAL`；被輸出上限截斷回 `LLM_RETRY_EXHAUSTED`（半截的回答不會當成成功交給你）。
+
+### 4.9 非同步模式與 `GET /v1/requests/{request_id}`
+
+`POST /v1/structured` 與 `POST /v1/text` 的請求帶 `"mode": "async"` 時，服務立刻回 **202**，生成在背景執行：
+
+```json
+{ "request_id": "0a6d1f3e-7c2b-4e55-9d0a-3f1b7a2c9e10", "status": "running", "status_url": "/v1/requests/0a6d1f3e-7c2b-4e55-9d0a-3f1b7a2c9e10" }
+```
+
+之後用 `GET /v1/requests/{request_id}` 查：
+
+```json
+{
+  "request_id": "0a6d1f3e-7c2b-4e55-9d0a-3f1b7a2c9e10",
+  "kind": "structured",
+  "status": "done",
+  "created_at": "2026-12-03T10:15:02+09:00",
+  "finished_at": "2026-12-03T10:15:41+09:00",
+  "http_status": 200,
+  "result": { "request_id": "…", "parsed_data": { "word": "食べる" }, "model_label": "(claude-code)opus@high", "…": "…" },
+  "error": null
+}
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `kind` | `structured` 或 `text` |
+| `status` | `running`（還在跑）、`done`（成功）、`failed`（失敗） |
+| `http_status` | 同一個請求用同步模式會得到的狀態碼；還在跑時為 `null` |
+| `result` | `done` 時：同步模式會回的 body，一字不差；其他時候為 `null` |
+| `error` | `failed` 時：同步模式會回的錯誤 body（§2.7 的格式）；其他時候為 `null` |
+
+查詢的選項：`?wait=<秒>`（0 到 60）。請求還在跑的話，服務會等到它結束或時間到才回答，所以不用自己密集輪詢——每次帶 `wait=30` 就好。
+
+要知道的事：
+
+- **哪些錯誤是立刻回、哪些是之後才查得到**：請求的格式不對（422）、這把 key 不能用這個端點（403）、端點或模型不在白名單、端點不支援純文字（502 `LLM_CONFIG`）都是送出的當下就回錯誤，不會有 202。生成過程中的失敗（模型商出錯、拒答、逾時…）才會出現在 `error`。
+- **同一個 `request_id` 不會跑兩次**：用已經送過的 `request_id` 再送一次非同步請求，服務不會重新生成，而是回 202 與那一次目前的 `status`。所以送出之後沒收到 202（連線斷了）可以放心用同一個 ID 再送。要重新生成請換一個 `request_id`。
+- **`request_id` 請自己產生**（UUID）。沒給的話服務會產生一個並放在 202 的回應裡，但那樣連線一斷你就不知道 ID 是什麼。
+- **結果只保留一段時間**：做完之後保留 `LLMSVC_ASYNC_RESULT_TTL_SECONDS` 秒（預設一小時），之後查詢會回 404。
+- **服務重啟會遺失**：全部都在記憶體。重啟之後查詢回 404（`LLM_REJECTED`），執行中的請求也沒了；這時請重新送出。
+- **只查得到自己送出的請求**：用另一把 key 查會得到 404。
+- 背景執行的請求和同步的請求共用同一組排隊的位子（§2.5），不會因為非同步就跑得比較快。同時保留的非同步請求有上限（`LLMSVC_ASYNC_MAX_JOBS`，預設 200），滿了之後新的非同步請求回 503（`LLM_UPSTREAM`，`retryable: true`）。
+- 帶音檔的生成（`POST /v1/audio/structured`）沒有非同步模式：它最久兩分鐘。
+- 同步模式的請求不會被記下來，沒辦法事後用 `request_id` 查。
 
 ---
 
