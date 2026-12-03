@@ -1516,11 +1516,11 @@ networks:
 | L2 後端加上走 HTTP 的客戶端 | ✅ 完成（2026-12-03） | `4ef5d43` | 後端 3680 個測試、服務 792 個。新模組還沒有接上任何呼叫點，後端的行為不變 |
 | L3 聽音檔的評分 | ✅ 完成（2026-12-03） | `dcae277` | 服務多了 `POST /v1/audio/structured`；後端多了 `RemoteListenEvaluator`，還沒有接上 |
 | L4 刪掉後端舊的那套 | ✅ 完成（2026-12-03） | `be6f7d3` | 後端 3361 個測試、服務 905 個。後端不再 import 任何模型商的 SDK、不再執行命令列工具；映像不再裝 Claude Code CLI。**從這個 commit 起，後端沒有 LLM 服務就不能生成** |
-| N1 `anthropic` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `9363edf` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
+| N1 `anthropic` | ✅ 完成（2026-12-03）；桌機真的呼叫過（見 §14.4） | `9363edf` | 服務 975 個測試（用真的 SDK 組請求、解析回應，只把傳輸層換成假的）。沒有把設定指過去之前，什麼都不變 |
 | N2 `openai-native` | ✅ 程式完成（2026-12-03），**還沒有真的呼叫過** | `b1cb341` | 服務 1017 個測試。strict schema 的規則依 OpenAI 官方文件（2026-12-03 查閱） |
 | N3 `codex` | **沒有做，等你決定**（見 §14.3） | | 開發機沒有 Codex CLI，官方文件也沒有寫清楚模型與 effort 的旗標、失敗時的輸出；不實際執行就寫，等於用猜的 |
 | L5 給其他應用的部分 | ✅ 完成（2026-12-03）；命令列類的純文字還沒開放 | `eb93273` | 服務 1052 個測試、範例 18 個。FluencyTides 後端沒有動 |
-| 總結審查的修正 | ✅ 完成（2026-12-03） | `fix: 總結審查的 Critical 與 Important（LLM 服務拆分）` | 審查（五個面向）的 Critical 2 項、Important 18 項全部修掉；行為的變化見 §14.1 的「審查」列。後端 3418 個測試、服務 1088 個、範例 25 個 |
+| 總結審查的修正 | ✅ 完成（2026-12-03） | `a95b1f1` | 審查（五個面向）的 Critical 2 項、Important 16 項（編號 3–18）全部修掉；行為的變化見 §14.1 的「審查」列。後端 3418 個測試、服務 1088 個、範例 25 個 |
 
 ### 14.1 和計畫不同的地方
 
@@ -1601,10 +1601,34 @@ networks:
 | `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`，沒有實際連過正式機 | 同上 |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
-| 後端與服務實際接起來跑（真的服務、真的後端） | 後端的測試用的是照契約回應的假服務；兩邊各自的測試都過了，但沒有在桌機把兩個行程一起跑起來過（那需要真的金鑰，生成還會花額度）。回答的格式、錯誤的格式、effort 與標籤的規則，已經由兩邊共用的 `openapi.json`、`error_cases.json`、`selection_cases.json` 自動檢查；剩下沒驗證的是實際的連線與部署設定 | 你在桌機照 README 的「本地啟動」把兩個都跑起來，或 §9.0 在正式機布建時。本機的 `llm-service/llm_service/.env` 已經由 `backend/.env` 產生好，載入端點的那一步驗證過 |
-| `anthropic` 類端點真的呼叫一次（N1） | 需要 Anthropic 的 API 金鑰，而且會花錢；測試只驗證了「送出去的請求長什麼樣、各種回應怎麼處理」，回應的格式是照文件寫的假資料 | 你在服務的 `.env` 定義一個 `anthropic` 端點之後，用 `POST /v1/check`（`probe=auth`）或實際生成一張卡。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
+| 後端與服務在容器裡接起來跑 | 2026-12-03 已在桌機用 uvicorn 把兩個行程接起來、真的生成過（§14.4）；還沒有在容器與 Docker 網路裡跑過 | §9.0 在正式機布建時 |
+| `anthropic` 類端點的拒答與高 effort（N1） | 2026-12-03 在桌機真的呼叫過（§14.4），一般的結構化與純文字都成功；拒答、被截斷、高 effort 跑很久的情況沒有遇到 | 實際使用時。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |
+
+### 14.4 桌機的實際生成測試（2026-12-03）
+
+在桌機用 uvicorn 起服務與這個分支的後端（沒有用容器）。後端的 Telegram 關掉，MySQL、MinIO、AnkiConnect 指到不存在的位址，所以沒有碰到正式的 bot、資料庫與卡片。每次生成都是很短的提示詞。
+
+| 種類 | 端點（模型） | 測了什麼 | 結果 |
+|---|---|---|---|
+| Google・OpenAI 相容 API | `google`（`gemini-3.5-flash`） | 結構化、純文字、非同步模式 | 都成功，3–4 秒 |
+| Google・原生 SDK | `audio`（`gemini-3.1-flash-lite`） | 結構化、純文字、帶音檔（`example2.wav`） | 都成功；音檔聽寫出「おはよう」 |
+| Google・Antigravity 命令列 | `antigravity`（`gemini-4-neon@low`） | 結構化 | 成功，8.5 秒 |
+| Anthropic・Claude Code 命令列 | `claude-code`（`haiku`、`sonnet@low`） | 結構化 | 都成功，約 5 秒；純文字照設計回 `LLM_CONFIG` |
+| Anthropic・Messages API | `anthropic`（`claude-haiku-5-5`、`claude-sonnet-5-5@low`） | 結構化、純文字 | 都成功，1.4–5 秒 |
+| 經後端 | `scripts/local_anki/test_llm.py`（google、anthropic 各一次）、`RemoteListenEvaluator`（audio） | 後端 → 服務 → 模型 | 都成功；評分結果的 `evaluator_label` 照舊是裸模型名 |
+
+每次都一次就成功（`attempt_count` 1），回報的模型標籤和預期相同。`openai-native` 類沒有測（沒有 OpenAI 的金鑰）。
+
+測出來、還沒處理的事：
+
+| 事項 | 影響 |
+|---|---|
+| Google 已經不讓新使用者用 `gemini-2.5-flash`（回 404，服務正確地回成 `LLM_CONFIG`） | 後端 `.env` 的 `STT_LLM_MODEL_NAME=gemini-2.5-flash`：錄音評分走 `stt_llm` 策略時會失敗。服務 `.env` 的 `audio` 白名單也還列著它 |
+| 服務的 `anthropic` 客戶端沒有寫死 API 網址 | 主機的 `ANTHROPIC_BASE_URL` 環境變數會把請求（連同金鑰）帶到別的地方。桌機的值剛好是 `api.anthropic.com`；容器裡沒有設這個變數 |
+| `/v1/status` 的 `claude-code` 細節裡的 `effort` 是試建客戶端用的值（白名單第一個模型的第一個 effort），不是預設 effort | 只是顯示容易誤會，生成照預設 effort 走 |
+| 預設 effort 沒有設定時，錯誤訊息寫「預設值（`LLM_ENDPOINTS__ANTHROPIC__EFFORT`）不在白名單內」 | 措辭容易誤會成「設了一個錯的值」 |
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 
