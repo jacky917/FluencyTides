@@ -98,13 +98,21 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 
 ### 4.2 卡片這一層：「這個位置念什麼」
 
-有 TTS 按鈕的 handler 宣告 `TTS_SOURCE = TTSSourceSpec(_tts_source)`（和 `RECORDING_EVAL` 一樣包在資料物件裡，函式不會被綁成方法）；`_tts_source(field_name, index, fields)` 回傳 `TTSSource(text, language)`，那個位置沒有按鈕時回 `None`。這一層完全不知道有哪些引擎。
+`BaseHandler` 有兩個名稱統一的方法，有 AI 語音按鈕的 handler 覆寫它們（2026-12-03 依使用者的建議從 `TTS_SOURCE` 改成這樣）：
+
+| 方法 | 回答什麼 | 預設 |
+|---|---|---|
+| `tts_text(field_name, index, fields)` | 音檔要放進 `field_name` 時念哪段文字 | `None`（這個位置沒有 AI 語音） |
+| `field_language(field_name, fields)` | 這個欄位的內容是什麼語言，BCP-47 標籤（`ja-JP`） | `None`（不知道） |
+
+`field_language` 不只給 AI 語音用：錄音評分也改成用它決定目標語言（`RecordingTarget` 不再有 `target_language`），所以各種卡的語言規則只寫一次。共用的規則在 `shared/field_language.py`（`guess_language`、`guess_locale`、`language_of_locale`）。`tts_service.source_for` 把兩者組成 `TTSSource(text, language)`，語言標籤換成 AI 語音的 `JA`／`EN`／`ZH`；換不出來時拋 `TTSNotSupportedError`，訊息帶上讀到的標籤。這一層完全不知道有哪些引擎。
 
 - 文字一律先去 HTML、去前後空白；空白時拋 `TTSNoTextError`。`TTSSource` 建立時也拒絕空白文字。
-- 語言的判斷：
-  - 口說教練：`Target_Language` 的主語言（`ja-JP` → `JA`、`en-*` → `EN`、`zh-*` → `ZH`）。空白時和表達卡一樣從文字判斷（2026-12-03 查正式機：63 張裡 62 張沒填，題目與參考回答全是日文）；有填但不是這三種語言時拋 `TTSNotSupportedError`，訊息帶上讀到的值。
-  - 三語卡：欄位後綴。
-  - 表達卡：§5 D4。
+- 各卡的 `field_language`：
+  - 口說教練：題目、參考回答、它們的音檔與錄音都是 `Target_Language`。空白時從題目判斷（題目空的話看第一筆參考回答）：2026-12-03 查正式機，63 張裡 62 張沒填，題目與參考回答全是日文。
+  - 三語卡：欄位後綴（`References_JA`、`Recordings_JA` → `ja-JP`）；沒有後綴的欄位回 `None`。
+  - 表達卡：從答案或片語的文字判斷（§5 D4）。
+- 對錄音評分的影響：沒填 `Target_Language` 的口說教練卡，以前評分時沒有目標語言（提示詞沒有「說錯語言最高 20 分」的門檻，Whisper 自動偵測語言），現在會帶上從題目判斷出的 `ja-JP`。
 
 ### 4.3 VoicePeak 引擎
 
@@ -270,7 +278,10 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 | P2 | `a636407` | 三種卡的 `TTS_SOURCE`、`tts_service`、`MediaService.stage_as_mp3`、兩條 `/tts` 路由與 `GET /tts/voices` |
 | P3 | `73bb07e` | TG 的 `ttsaudio` 流程 |
 | P4 | `dd51090` | 網頁攔截 `ttsaudio`、`TtsAudioDialog` |
-| P5 | （本次） | 實機驗證、`/multi-review`、審查意見全部修正 |
+| P5 | `34d1b92` | 實機驗證、`/multi-review`、審查意見全部修正 |
+| 頭像 | `7828598` | 選角色時顯示頭像（網頁的角色選擇、TG 試聽音檔的封面）；三張頭像放上 NAS |
+| 語言 | `1fb6bfb` | 口說教練卡沒填 `Target_Language` 時從文字判斷 |
+| 統一方法 | （本次） | `BaseHandler.field_language`／`tts_text`；AI 語音與錄音評分都改用 `field_language` |
 
 ### 11.1 驗證
 

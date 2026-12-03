@@ -1,20 +1,22 @@
-"""What a card's "AI 語音" button reads aloud, and in which language.
+"""What a card's "AI 語音" button reads aloud: the shared pieces of every handler's ``tts_text``.
 
-卡片的「AI 語音」按鈕要念什麼文字、是哪種語言。
+卡片的「AI 語音」按鈕要念什麼：各 handler 的 ``tts_text`` 共用的部分。
 
-A handler whose cards have the button declares ``TTS_SOURCE``: given the field the audio goes into, the slot index
-from the link and the note's fields, it returns a :class:`TTSSource`. This layer knows nothing about engines, so
-adding an engine never touches the handlers (plan ``tts_voicepeak_FEAT_2026-12-02.md`` §4.2).
+A handler whose cards have the button overrides :meth:`BaseHandler.tts_text` (which text a position reads) and
+:meth:`BaseHandler.field_language` (what language it is in, see ``field_language.py``); ``tts_service`` combines the
+two into a :class:`TTSSource`. This layer knows nothing about engines, so adding an engine never touches the handlers
+(plan ``tts_voicepeak_FEAT_2026-12-02.md`` §4.2).
 
-卡面有這個按鈕的 handler 宣告 ``TTS_SOURCE``：依音檔要寫進的欄位、連結上的位置與筆記欄位，回傳 ``TTSSource``。
-這一層完全不知道有哪些引擎，所以加引擎不會動到 handler（計畫書 ``tts_voicepeak_FEAT_2026-12-02.md`` §4.2）。
+卡面有這個按鈕的 handler 覆寫 ``BaseHandler.tts_text``（某個位置念哪段文字）與 ``BaseHandler.field_language``
+（那段文字是什麼語言，見 ``field_language.py``）；``tts_service`` 把兩者組成 ``TTSSource``。這一層完全不知道有哪些
+引擎，所以加引擎不會動到 handler（計畫書 ``tts_voicepeak_FEAT_2026-12-02.md`` §4.2）。
 """
 
 import html
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from app.core.exceptions import AnkiFieldCorruptedError, JsonItemChangedError
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
@@ -23,13 +25,6 @@ from app.infrastructure.tts.errors import TTSNoTextError
 
 _BREAK = re.compile(r"<\s*br\s*/?\s*>|</\s*(div|p|li)\s*>", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]+>")
-# Hiragana and katakana (U+3040–30FF), katakana phonetic extensions (U+31F0–31FF), half-width katakana (U+FF66–FF9F).
-# 平假名與片假名（U+3040–30FF）、片假名音標擴充（U+31F0–31FF）、半形片假名（U+FF66–FF9F）。
-_KANA = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
-# CJK extension A (U+3400–4DBF), unified ideographs (U+4E00–9FFF), compatibility ideographs (U+F900–FAFF).
-# 中日韓擴充 A（U+3400–4DBF）、統一漢字（U+4E00–9FFF）、相容漢字（U+F900–FAFF）。
-_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-_LATIN = re.compile(r"[A-Za-z]")
 
 
 @dataclass(frozen=True)
@@ -59,61 +54,6 @@ class TTSSource:
         """
         if not self.text.strip():
             raise ValueError("TTSSource 的文字不可為空白")
-
-
-class TTSSourceResolver(Protocol):
-    """Tells what one card position reads aloud.
-
-    說出卡片某個位置要念什麼。
-    """
-
-    def __call__(self, field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSource | None:
-        """Return the source of a position, or ``None`` when that position has no AI voice.
-
-        回傳某個位置要念的內容；那個位置沒有 AI 語音時回傳 ``None``。
-
-        Args:
-            field_name: the field the audio goes into
-                音檔要寫進的欄位
-            index: the slot index from the link (``none``, ``last``, a number or a language code)
-                連結上的位置（``none``、``last``、數字或語言碼）
-            fields: the note's fields, ``{name: {"value": ...}}``
-                筆記欄位，``{名稱: {"value": ...}}``
-
-        Returns:
-            the source, or ``None`` for a position without an AI voice
-            要念的內容；沒有 AI 語音的位置為 ``None``
-
-        Raises:
-            AnkiFieldCorruptedError: if a JSON field cannot be parsed
-                若 JSON 欄位解析不了
-            JsonItemChangedError: if the index points at an answer that does not exist
-                若位置指到不存在的回答
-            TTSNoTextError: if the position has no text
-                若這個位置沒有文字
-            TTSNotSupportedError: if the card's language has no AI voice
-                若卡片的語言沒有 AI 語音
-        """
-        ...
-
-
-@dataclass(frozen=True)
-class TTSSourceSpec:
-    """A handler's declaration that its card faces have "AI 語音" buttons (like ``RecordingEvaluation``).
-
-    handler 宣告「它的卡面有 AI 語音按鈕」（和 ``RecordingEvaluation`` 同樣的寫法）。
-
-    Wrapping the resolver in a data object keeps it a plain function: a function assigned directly to a class
-    attribute would be bound to the handler and receive it as its first argument.
-
-    把解析函式包在資料物件裡，它就一直是普通函式：直接指定給類別屬性的函式會被綁到 handler 上，第一個參數變成 handler。
-
-    Attributes:
-        resolve: tells what each position reads; see :class:`TTSSourceResolver`
-            說出每個位置要念什麼；見 ``TTSSourceResolver``
-    """
-
-    resolve: TTSSourceResolver
 
 
 def plain_text(value: object) -> str:
@@ -228,45 +168,3 @@ def reference_text(fields: Mapping[str, Any], field_name: str, index: str, what:
     if not isinstance(item, Mapping):
         raise AnkiFieldCorruptedError(f"{what}第 {position + 1} 筆的格式不對（不是物件），請在 Anki 修正。")
     return require_text(plain_text(item.get("content")), f"{what}第 {position + 1} 筆")
-
-
-def language_of_locale(locale: str) -> Language | None:
-    """Return the language code of a BCP-47 tag such as ``ja-JP``.
-
-    回傳 BCP-47 語言標籤（例如 ``ja-JP``）的語言碼。
-
-    Args:
-        locale: the tag; case-insensitive
-            語言標籤，不分大小寫
-
-    Returns:
-        ``JA``, ``EN`` or ``ZH``; ``None`` for any other or blank tag
-        ``JA``、``EN`` 或 ``ZH``；其他語言或空白時為 ``None``
-    """
-    primary = locale.strip().replace("_", "-").split("-")[0].lower()
-    return {"ja": "JA", "en": "EN", "zh": "ZH"}.get(primary)
-
-
-def guess_language(text: str) -> Language:
-    """Guess whether an expression card's text is Japanese or English (plan D4).
-
-    猜表達卡的文字是日文還是英文（計畫書 D4）。
-
-    Text with kana is Japanese. Text with Latin letters and neither kana nor kanji is English. Anything else
-    (kanji only, digits) is Japanese, because the expression decks are Japanese.
-
-    有假名就是日文。有拉丁字母、沒有假名也沒有漢字就是英文。其他（只有漢字、數字）算日文，因為表達卡的牌組是日文。
-
-    Args:
-        text: the plain text
-            純文字
-
-    Returns:
-        ``JA`` or ``EN``
-        ``JA`` 或 ``EN``
-    """
-    if _KANA.search(text):
-        return "JA"
-    if _LATIN.search(text) and not _HAN.search(text):
-        return "EN"
-    return "JA"

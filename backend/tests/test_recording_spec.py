@@ -36,21 +36,24 @@ def _trilingual(field_name):
 
 def test_coach_target_matches_the_old_behaviour():
     target = _coach("Recordings", {"Target_Language": {"value": " ja-JP "}})
-    assert (target.template, target.reference_field, target.target_language) == (
-        "prompts/audio_evaluator.j2", "References", "ja-JP",
-    )
+    assert (target.template, target.reference_field) == ("prompts/audio_evaluator.j2", "References")
     assert target.action_params == {}
-    assert _coach("Recordings", {"Target_Language": {"value": "  "}}).target_language is None
-    assert _coach("Recordings").target_language is None
+
+
+def test_coach_recordings_language_comes_from_field_language():
+    """目標語言由 handler 的 field_language 統一回答：有填用填的；沒填時從題目判斷（舊卡大多沒填）。"""
+    handler = SpeakingCoachHandler()
+    assert handler.field_language("Recordings", {"Target_Language": {"value": " ja-JP "}}) == "ja-JP"
+    assert handler.field_language("Recordings", {"Target_Language": {"value": "  "}, "Prompt": {"value": "自己紹介"}}) == "ja-JP"
+    assert handler.field_language("Recordings", {}) is None
 
 
 @pytest.mark.parametrize("lang, locale", [("ZH", "zh-TW"), ("JA", "ja-JP"), ("EN", "en-US")])
 def test_trilingual_target_follows_the_field_suffix(lang, locale):
     target = _trilingual(f"Recordings_{lang}")
-    assert (target.template, target.reference_field, target.target_language) == (
-        f"prompts/anki/Speaking_Trilingual_{lang}.j2", f"References_{lang}", locale,
-    )
+    assert (target.template, target.reference_field) == (f"prompts/anki/Speaking_Trilingual_{lang}.j2", f"References_{lang}")
     assert target.action_params == {"lang": lang}
+    assert SpeakingTrilingualHandler().field_language(f"Recordings_{lang}", {}) == locale
 
 
 @pytest.mark.parametrize("field_name", ["Recordings_JA", "References", "Prompt_Audios", ""])

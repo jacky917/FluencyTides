@@ -25,7 +25,8 @@ from app.services import media_service, tts_service
 from app.services.media_service import MAX_MEDIA_BYTES, MediaService
 from app.services.media_staging import MediaStaging
 from app.services.task_handlers.registry import handler_registry
-from app.services.task_handlers.shared.tts_source import TTSSource, guess_language, language_of_locale, plain_text
+from app.services.task_handlers.shared.field_language import guess_language, guess_locale, language_of_locale
+from app.services.task_handlers.shared.tts_source import TTSSource, plain_text
 from tests.test_media_upload import FakeConverter
 from tests.test_note_actions_api import _coach, _error, _trilingual, avatars, client, staging  # noqa: F401
 from tests.test_note_service import _model_note, _run
@@ -71,7 +72,7 @@ def test_coach_prompt_and_references_use_the_target_language():
 def test_coach_in_a_language_without_ai_voice_says_which():
     with pytest.raises(TTSNotSupportedError) as caught:
         source("Speaking_Coach_Dark", "Prompt_Audios", Prompt="Hola", Target_Language="es-ES")
-    assert caught.value.message == "這張卡片的目標語言是 es-ES，還不支援 AI 語音。"
+    assert caught.value.message == "這張卡片的語言是 es-ES，還不支援 AI 語音。"
 
 
 @pytest.mark.parametrize(("text", "language"), [("自己紹介をしてください", "JA"), ("Introduce yourself", "EN")])
@@ -114,12 +115,50 @@ def test_positions_without_a_button_are_not_supported(note_type, field_name):
         source(note_type, field_name)
 
 
-def test_every_handler_declares_its_source_as_a_plain_function():
-    """TTS_SOURCE 從 handler 實例取用時不能被綁成方法（參數會錯位）：包在 TTSSourceSpec 裡。"""
+def test_handlers_without_ai_voice_answer_none():
+    """沒有 AI 語音按鈕的卡、或不是按鈕的位置：tts_text 回 None（BaseHandler 的預設）。"""
     for handler in handler_registry.all_handlers():
-        spec = handler.TTS_SOURCE
-        if spec is not None:
-            assert spec.resolve("No_Such_Field", "none", {}) is None, handler.handler_name
+        assert handler.tts_text("No_Such_Field", "none", {}) is None, handler.handler_name
+        assert handler.field_language("No_Such_Field", {}) is None, handler.handler_name
+
+
+def language(note_type: str, field_name: str, **values: str) -> str | None:
+    note = _model_note(1, note_type, **values)
+    return handler_registry.handler_for_note_type(note_type).field_language(field_name, note.fields)
+
+
+@pytest.mark.parametrize(
+    ("note_type", "field_name", "values", "locale"),
+    [
+        ("Speaking_Trilingual_Dark", "References_ZH", {}, "zh-TW"),
+        ("Speaking_Trilingual_Dark", "Recordings_EN", {}, "en-US"),
+        ("Speaking_Trilingual_Dark", "Prompt", {}, None),
+        ("Speaking_Coach_Dark", "Recordings", {"Target_Language": "ko-KR"}, "ko-KR"),
+        ("Speaking_Coach_Dark", "References", {"Prompt": "自己紹介して"}, "ja-JP"),
+        ("Speaking_Coach_Dark", "Prompt_Audios", {"Prompt": "Introduce yourself"}, "en-US"),
+        ("Speaking_Coach_Dark", "Recordings", {"References": json.dumps([{"content": "はじめまして"}])}, "ja-JP"),
+        ("Speaking_Coach_Dark", "Recordings", {}, None),
+        ("Speaking_Coach_Dark", "Context", {"Target_Language": "ja-JP"}, None),
+        ("Expression_Master_Dark", "Answer_Audios", {"Reorganized_Expression": "今日は暑い"}, "ja-JP"),
+        ("Expression_Master_Dark", "Correct_Answer", {"Correct_Answer": "It is hot."}, "en-US"),
+        ("Expression_Micro_Dark", "Phrase_Audios", {"Target_Phrase": "お疲れ様"}, "ja-JP"),
+        ("Expression_Micro_Dark", "Phrase_Audios", {}, None),
+    ],
+)
+def test_every_handler_answers_the_language_of_its_fields(note_type, field_name, values, locale):
+    """各種卡都用同一個方法 field_language 回答語言（BCP-47 標籤），錄音評分與 AI 語音共用。"""
+    assert language(note_type, field_name, **values) == locale
+
+
+def test_an_unknown_language_cannot_be_read_aloud():
+    with pytest.raises(TTSNotSupportedError) as caught:
+        source("Speaking_Coach_Dark", "Prompt_Audios", Prompt="안녕하세요", Target_Language="ko-KR")
+    assert caught.value.message == "這張卡片的語言是 ko-KR，還不支援 AI 語音。"
+
+
+@pytest.mark.parametrize(("text", "locale"), [("こんにちは", "ja-JP"), ("Hello", "en-US"), ("  ", None)])
+def test_guess_locale(text, locale):
+    assert guess_locale(text) == locale
 
 
 def test_a_source_needs_text():

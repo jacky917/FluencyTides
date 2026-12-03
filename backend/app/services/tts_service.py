@@ -4,7 +4,8 @@
 
 Three steps (plan ``tts_voicepeak_FEAT_2026-12-02.md`` §4.5):
 
-1. :func:`source_for` asks the card's handler what the position reads and in which language.
+1. :func:`source_for` asks the card's handler what the position reads (``tts_text``) and in which language
+   (``field_language``).
 2. :func:`voice_choice` lists the voices that read that language, default first.
 3. :func:`synthesize` synthesizes with one voice (retrying as the engine allows), converts to mp3 and puts the file
    in the upload staging area. Nothing is written to Anki: saving goes through the existing ``add_audio`` action,
@@ -12,7 +13,7 @@ Three steps (plan ``tts_voicepeak_FEAT_2026-12-02.md`` §4.5):
 
 三個步驟（計畫書 ``tts_voicepeak_FEAT_2026-12-02.md`` §4.5）：
 
-1. ``source_for`` 問卡片的 handler 這個位置念什麼、是哪種語言。
+1. ``source_for`` 問卡片的 handler 這個位置念什麼（``tts_text``）、是哪種語言（``field_language``）。
 2. ``voice_choice`` 列出能念這個語言的角色，預設角色排第一。
 3. ``synthesize`` 用一個角色合成（依引擎允許的方式重試），轉成 mp3，放進上傳暫存區。不寫進 Anki：存檔走現有的
    ``add_audio`` 動作，帶上回傳的說話者與頭像。
@@ -30,6 +31,7 @@ from app.infrastructure.tts.retry import OnRetry, run_with_retry
 from app.services import avatar_service
 from app.services.media_service import MediaService
 from app.services.task_handlers.base import BaseHandler
+from app.services.task_handlers.shared.field_language import language_of_locale
 from app.services.task_handlers.shared.tts_source import TTSSource
 
 logger = logging.getLogger(__name__)
@@ -96,9 +98,14 @@ class SynthesizedAudio:
 
 
 def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSource:
-    """Return what a card position reads aloud.
+    """Return what a card position reads aloud, and in which language.
 
-    回傳某個卡片位置要念的內容。
+    回傳某個卡片位置要念的內容與語言。
+
+    The handler's ``tts_text`` gives the text and its ``field_language`` the language tag; only the languages the AI
+    voice knows (Japanese, English, Chinese) can be read.
+
+    handler 的 ``tts_text`` 給文字、``field_language`` 給語言標籤；只有 AI 語音認得的語言（日文、英文、中文）能念。
 
     Args:
         handler: the handler of the note's type
@@ -124,11 +131,16 @@ def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mappin
         TTSNotSupportedError: if the card type, this position or the card's language has no AI voice
             若卡片類型、這個位置或卡片的語言沒有 AI 語音
     """
-    spec = handler.TTS_SOURCE
-    source = spec.resolve(field_name, index, fields) if spec is not None else None
-    if source is None:
+    text = handler.tts_text(field_name, index, fields)
+    if text is None:
         raise TTSNotSupportedError(f"這種卡片的「{field_name}」沒有 AI 語音。")
-    return source
+    locale = handler.field_language(field_name, fields)
+    language = language_of_locale(locale) if locale else None
+    if language is None:
+        if locale:
+            raise TTSNotSupportedError(f"這張卡片的語言是 {locale}，還不支援 AI 語音。")
+        raise TTSNotSupportedError("判斷不出這張卡片是什麼語言，還不能用 AI 語音。")
+    return TTSSource(text=text, language=language)
 
 
 async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None) -> VoiceChoice:
