@@ -487,7 +487,7 @@ class Settings(BaseSettings):
     )
 
     AUDIO_MODEL_NAME: str = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.5-flash",
         description=(
             "聽音檔評分的模型名；能力路由 audio_llm 的 .env 預設，由 LLM 服務裡 ID 為 audio 的端點處理"
             "（要在那個端點的音訊白名單內）"
@@ -527,7 +527,7 @@ class Settings(BaseSettings):
         description="自架 STT 服務金鑰 (OpenAI SDK 要求非空即可)",
     )
     STT_LLM_MODEL_NAME: str = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.1-flash-lite",
         description=(
             "stt_llm 模式專用的純文字評分模型 (與多模態 AUDIO_MODEL_NAME 脫鉤)；"
             "錄音評分（語音用途與語音全域 *voice）的 llm 能力在 .env 那一層用 LLM 服務的 audio 端點加上這個模型"

@@ -116,7 +116,7 @@ def base_env():
 @pytest.fixture
 def env(base_env):
     """另替換 genai.Client：真實建構每次約 1 秒，且各測試會再換掉 aio 呼叫點。"""
-    with mock.patch("app.providers.gemini_native_client.genai.Client") as fake_sdk:
+    with mock.patch("google.genai.Client") as fake_sdk:
         yield fake_sdk
 
 
@@ -558,7 +558,9 @@ def test_unexpected_exception_is_wrapped_with_type_and_traceback(env, no_sleep, 
 
 def test_sdk_client_is_built_with_llm_api_key(env):
     _gemini()
-    env.assert_called_once_with(api_key="test-key")
+    env.assert_called_once()
+    assert env.call_args.kwargs["api_key"] == "test-key"
+    assert env.call_args.kwargs["vertexai"] is False, "固定走 Gemini API，見 test_official_api"
 
 
 def test_sdk_client_construction_failure_is_service_error(env):

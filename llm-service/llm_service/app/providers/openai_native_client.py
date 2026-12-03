@@ -75,6 +75,7 @@ from app.errors import (
 from app.outbound import RetryPolicy, call
 from app.providers.base import OMIT_EFFORT, BaseLLMClient, EffortArg
 from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
+from app.providers.official_api import OPENAI_API_URL
 from app.providers.openai_errors import classify_openai
 from app.providers.openai_strict import NotStrictable, drop_added_nulls, to_strict_schema
 from app.providers.result import LLMGenerateResult
@@ -156,9 +157,10 @@ class OpenAINativeLLMClient(BaseLLMClient):
             )
         super().__init__(model=model, effort=effort, endpoint=endpoint)
         self._effort = self._resolve_effort(effort, endpoint)
-        # max_retries=0：重試只在共用呼叫層做，否則會疊成 3 × 3 次。不給 base_url：用官方的位址
-        # max_retries=0: only the shared call layer retries. No base_url: the official address.
-        self._client = AsyncOpenAI(api_key=api_key, max_retries=0)
+        # max_retries=0：重試只在共用呼叫層做，否則會疊成 3 × 3 次。位址明確給：否則 SDK 會讀 OPENAI_BASE_URL
+        # max_retries=0: only the shared call layer retries. The address is given explicitly: otherwise the SDK
+        # reads OPENAI_BASE_URL (see app.providers.official_api).
+        self._client = AsyncOpenAI(api_key=api_key, base_url=OPENAI_API_URL, max_retries=0)
         logger.info("OpenAINativeLLMClient 初始化完成，目標模型: %s", self.model_label)
 
     @classmethod

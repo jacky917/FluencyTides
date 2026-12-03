@@ -394,10 +394,14 @@ class GeminiAudioSender(BaseAudioSender):
                 若金鑰或模型沒有設定，或 SDK 的客戶端建不出來，類型為 ``CONFIG``
         """
         super().__init__(endpoint=endpoint, model=model)
-        from google import genai
+        # 在這裡才匯入：只有這個送法需要 google-genai
+        # Imported here: only this sender needs google-genai.
+        from app.providers.official_api import gemini_client
 
         try:
-            self._client = genai.Client(api_key=self._api_key)
+            # 位址固定為 Gemini API，不受主機環境變數影響（見 official_api）
+            # Bound to the Gemini API whatever the host's environment says (see app.providers.official_api).
+            self._client = gemini_client(self._api_key)
         except Exception as error:  # noqa: BLE001 - 建構失敗一律以 LLMServiceError 拋出
             raise LLMServiceError.of(
                 FailureKind.CONFIG, f"無法初始化 {self.LABEL}: {type(error).__name__}: {error!r}"

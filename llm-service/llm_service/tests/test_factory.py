@@ -130,10 +130,11 @@ def test_safety_settings_reach_request_body(endpoint_env, safety, expect_in_body
 
 def test_gemini_native_endpoint_uses_its_own_key(endpoint_env):
     """gemini-native 端點用自己的金鑰。"""
-    with mock.patch("app.providers.gemini_native_client.genai.Client") as fake_sdk:
+    with mock.patch("google.genai.Client") as fake_sdk:
         client = create_llm_client(endpoint="gem", model="gemini-3.5-flash")
 
-    fake_sdk.assert_called_once_with(api_key="gem-key")
+    fake_sdk.assert_called_once()
+    assert fake_sdk.call_args.kwargs["api_key"] == "gem-key"
     assert isinstance(client, GeminiNativeLLMClient)
     assert client.model_label == "(gem)gemini-3.5-flash"
 

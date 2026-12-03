@@ -74,7 +74,6 @@ import json
 import logging
 from typing import ClassVar
 
-from google import genai
 from google.genai import types
 
 from app.errors import (
@@ -87,6 +86,7 @@ from app.providers.base import BaseLLMClient, EffortArg
 from app.endpoints import TYPE_GEMINI_NATIVE, Endpoint
 from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
 from app.providers.genai_errors import classify_genai
+from app.providers.official_api import gemini_client
 from app.outbound import RetryPolicy, call
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
 from app.providers.result import LLMGenerateResult
@@ -221,7 +221,10 @@ class GeminiNativeLLMClient(BaseLLMClient):
         super().__init__(model=model, effort=effort, endpoint=endpoint)
 
         try:
-            self._client = genai.Client(api_key=api_key)
+            # 位址與 Gemini API（非 Vertex AI）明確給：否則 SDK 會讀主機的環境變數，見 official_api
+            # The address and the Gemini API (not Vertex AI) are given explicitly: otherwise the SDK reads the
+            # host's environment (see app.providers.official_api).
+            self._client = gemini_client(api_key)
         except Exception as error:  # noqa: BLE001 - 契約：建構失敗一律以 LLMServiceError 拋出
             logger.exception("google-genai Client 建立失敗")
             raise LLMServiceError.of(

@@ -506,7 +506,7 @@ def test_anthropic_client_names_the_setting_when_text_is_cut_off():
 def test_gemini_client_sends_no_schema_and_keeps_the_safety_settings():
     from app.providers.gemini_native_client import GeminiNativeLLMClient
 
-    with mock.patch("app.providers.gemini_native_client.genai.Client"):
+    with mock.patch("google.genai.Client"):
         client = GeminiNativeLLMClient(model="gemini-x", endpoint=gemini_endpoint("gem"))
     response = SimpleNamespace(
         text="hello", prompt_feedback=None, candidates=[SimpleNamespace(finish_reason="STOP")],

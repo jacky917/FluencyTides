@@ -92,6 +92,7 @@ from app.errors import (
 from app.outbound import RetryPolicy, call
 from app.providers.anthropic_errors import classify_anthropic
 from app.providers.base import OMIT_EFFORT, BaseLLMClient, EffortArg
+from app.providers.official_api import ANTHROPIC_API_URL
 from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
 from app.providers.result import LLMGenerateResult
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
@@ -188,9 +189,10 @@ class AnthropicLLMClient(BaseLLMClient):
         self._max_tokens = endpoint.max_tokens or DEFAULT_MAX_TOKENS
 
         try:
-            # max_retries=0：重試只在共用呼叫層做，否則會疊成 3 × 3 次
-            # max_retries=0: the shared call layer is the only place that retries.
-            self._client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=0)
+            # max_retries=0：重試只在共用呼叫層做，否則會疊成 3 × 3 次。位址明確給：否則 SDK 會讀 ANTHROPIC_BASE_URL
+            # max_retries=0: the shared call layer is the only place that retries. The address is given explicitly:
+            # otherwise the SDK reads ANTHROPIC_BASE_URL (see app.providers.official_api).
+            self._client = anthropic.AsyncAnthropic(api_key=api_key, base_url=ANTHROPIC_API_URL, max_retries=0)
         except Exception as error:  # noqa: BLE001 - 契約：建構失敗一律以 LLMServiceError 拋出
             logger.exception("Anthropic SDK 客戶端建立失敗")
             raise LLMServiceError.of(

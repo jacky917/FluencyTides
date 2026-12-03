@@ -838,7 +838,7 @@ AUDIO_EVALUATOR_PROVIDER=gemini_native
 AUDIO_API_KEY=AIza…
 AUDIO_MODEL_NAME=gemini-3.5-flash
 AUDIO_MODELS=["gemini-3.1-flash-lite", "gemini-3.5-flash"]
-STT_LLM_MODEL_NAME=gemini-2.5-flash
+STT_LLM_MODEL_NAME=gemini-3.1-flash-lite
 ```
 
 ```dotenv
@@ -846,8 +846,10 @@ STT_LLM_MODEL_NAME=gemini-2.5-flash
 LLM_ENDPOINTS__AUDIO__TYPE=gemini-native
 LLM_ENDPOINTS__AUDIO__API_KEY=AIza…
 LLM_ENDPOINTS__AUDIO__AUDIO_MODELS=["gemini-3.1-flash-lite", "gemini-3.5-flash"]
-LLM_ENDPOINTS__AUDIO__MODELS=["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"]
+LLM_ENDPOINTS__AUDIO__MODELS=["gemini-3.1-flash-lite", "gemini-3.5-flash"]
 ```
+
+`STT_LLM_MODEL_NAME` 原本是 `gemini-2.5-flash`。Google 已經不讓新使用者用這個模型（§14.4），所以改成 `gemini-3.1-flash-lite`，它本來就在 audio 端點的音訊白名單裡，文字白名單因此不必另外加。
 
 要注意的規則：
 
@@ -1621,12 +1623,37 @@ networks:
 
 每次都一次就成功（`attempt_count` 1），回報的模型標籤和預期相同。`openai-native` 類沒有測（沒有 OpenAI 的金鑰）。
 
+測出來、已經處理的事：
+
+| 事項 | 怎麼處理 |
+|---|---|
+| Google 已經不讓新使用者用 `gemini-2.5-flash`（回 404，服務正確地回成 `LLM_CONFIG`）。後端 `.env` 的 `STT_LLM_MODEL_NAME` 是它，錄音評分走 `stt_llm` 策略時會失敗；服務 `.env` 的 `audio` 白名單也還列著它 | 後端 `STT_LLM_MODEL_NAME` 的預設與 `.env.example` 改成 `gemini-3.1-flash-lite`，`AUDIO_MODEL_NAME` 的程式預設改成和 `.env.example` 一樣的 `gemini-3.5-flash`；服務 `.env.example` 的 `audio` 白名單拿掉它。桌機的兩份 `.env` 已改（先備份），正式機的 `.env` 要照下面的指令自己改 |
+| 服務呼叫各家官方 API 的客戶端沒有寫死位址。沒給位址時，`anthropic` SDK 讀 `ANTHROPIC_BASE_URL`、`openai` SDK 讀 `OPENAI_BASE_URL`、`google-genai` 讀 `GOOGLE_GEMINI_BASE_URL`（`GOOGLE_GENAI_USE_VERTEXAI` 為真時還會改走 Vertex AI），主機的這些環境變數就能把請求連同金鑰帶到別的地方 | 新增 `app/providers/official_api.py`，`anthropic`、`openai-native`、`gemini-native` 三類客戶端與 Gemini 的音檔送法一律明確傳入官方位址（Gemini 另外固定不走 Vertex AI）。`tests/test_official_api.py` 把這些環境變數都指到別處，確認位址不變。`openai` 類端點本來就用 `.env` 裡明確的 `BASE_URL`，不受影響 |
+
+正式機要改的 `.env`（後端那份）：把 `STT_LLM_MODEL_NAME` 改成 `gemini-3.1-flash-lite`。先備份：
+
+```bash
+sudo cp -p /DATA/AppData/FluencyTides/backend/.env /DATA/AppData/FluencyTides/backend/.env.bak_$(date +%Y%m%d_%H%M%S)
+```
+
+改值（只動這一行）：
+
+```bash
+sudo sed -i 's/^STT_LLM_MODEL_NAME=gemini-2\.5-flash$/STT_LLM_MODEL_NAME=gemini-3.1-flash-lite/' /DATA/AppData/FluencyTides/backend/.env
+```
+
+確認：
+
+```bash
+sudo grep -n '^STT_LLM_MODEL_NAME=' /DATA/AppData/FluencyTides/backend/.env
+```
+
+改完要重建後端容器才會讀到新值（`./deploy_remote.sh backend`，或在 Portainer 重新部署 stack）。服務上了正式機之後，它的 `.env` 照 §6.1 的形狀寫，`audio` 白名單不要再列 `gemini-2.5-flash`。
+
 測出來、還沒處理的事：
 
 | 事項 | 影響 |
 |---|---|
-| Google 已經不讓新使用者用 `gemini-2.5-flash`（回 404，服務正確地回成 `LLM_CONFIG`） | 後端 `.env` 的 `STT_LLM_MODEL_NAME=gemini-2.5-flash`：錄音評分走 `stt_llm` 策略時會失敗。服務 `.env` 的 `audio` 白名單也還列著它 |
-| 服務的 `anthropic` 客戶端沒有寫死 API 網址 | 主機的 `ANTHROPIC_BASE_URL` 環境變數會把請求（連同金鑰）帶到別的地方。桌機的值剛好是 `api.anthropic.com`；容器裡沒有設這個變數 |
 | `/v1/status` 的 `claude-code` 細節裡的 `effort` 是試建客戶端用的值（白名單第一個模型的第一個 effort），不是預設 effort | 只是顯示容易誤會，生成照預設 effort 走 |
 | 預設 effort 沒有設定時，錯誤訊息寫「預設值（`LLM_ENDPOINTS__ANTHROPIC__EFFORT`）不在白名單內」 | 措辭容易誤會成「設了一個錯的值」 |
 
