@@ -1604,7 +1604,7 @@ networks:
 | `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`。§14.5 的測試容器是另外用 compose 建的，沒有經過這支腳本 | 第一次用它部署正式的服務容器時（§9.0 第 3 步） |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
-| 後端與服務在容器裡接起來跑 | 2026-12-03 已在桌機用 uvicorn 把兩個行程接起來、真的生成過（§14.4）；還沒有在容器與 Docker 網路裡跑過 | §9.0 在正式機布建時 |
+| ~~後端與服務在容器裡接起來跑~~ | 2026-12-04 在正式機的測試容器接起來（§14.5），2026-12-05 經後端把不寫資料的功能走了一輪，9 項全過（§14.7） | |
 | `anthropic` 類端點的拒答與高 effort（N1） | 2026-12-03 在桌機與正式機的測試容器真的呼叫過（§14.4、§14.5），14 個模型的每種 effort 都試過；拒答、被截斷、高 effort 跑很久的情況沒有遇到 | 實際使用時。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |
@@ -1914,6 +1914,48 @@ LLM_ANTIGRAVITY_EFFORT=high
 
 - 靜態檢查（`ready`）只看得出執行檔在不在，看不出有沒有登入。沒登入時第一次生成才會失敗。
 - 測試容器的映像已換成用 commit `8006734` 建的 `fluencytides-v2/llm-service:8006734`。重建容器後不必重新登入，`agy models` 照樣列得出模型。
+
+### 14.7 經測試後端把會呼叫模型的功能走一輪（2026-12-05）
+
+你說「測一輪」之後做的。在測試後端的容器裡跑一支腳本，經後端自己的 HTTP API 把每個會呼叫模型的功能各走一次。後端是 `d31ff00`（之後後端沒有改過），服務是 `8006734`。
+
+**怎麼選測試項目**
+
+測試站和正式站共用 MySQL、MinIO 與 Anki，所以只測不寫入資料的路徑：
+
+- 會建卡的功能只建草稿、拿到結果後刪掉草稿，不套用。
+- 不改用途路由（`cfg_capability_routes`）。這張表正式站也在讀，改了會連正式站的模型一起換，所以每個功能都用 `.env` 的預設：文字類是 `(claude-code)opus-5@medium`，語音類是 `audio` 端點的 `gemini-3.5-flash`（策略 `listen`）。
+- 錄音評分只有 Telegram bot 會觸發，網頁沒有入口。這裡直接呼叫後端的評分器（`evaluator_for`），和 bot 走的是同一段程式，只是不上傳音檔、不寫回卡片。音檔是 repo 裡的 `scripts/common/template_validators/assets/example2.wav`（內容是「おはよう」）。
+
+**結果**（台灣時間 2026-12-05 00:20:14 到 00:22:32，9 項全部成功）
+
+| 功能 | 怎麼觸發 | 結果 | 秒數 |
+|---|---|---|---|
+| 健康檢查 | `GET /api/health` | ✅ 後端 `d31ff00`、服務 `8006734` | 0.0 |
+| 認證檢查 | `GET /api/v1/config?check_auth=true` | ✅ 全域是 `claude-code`，最小請求成功 | 4.4 |
+| 外語糾錯 | `POST /api/v1/handlers/expression_correction/drafts` | ✅ 抓到「難しいでした」的錯誤，給了修正與重組 | 43.0 |
+| 三語說法 | `POST /api/v1/handlers/speaking_trilingual/drafts` | ✅ 標題、情境、中日英參考說法都有 | 39.1 |
+| 人脈卡 AI 整理（新建模式） | `POST /api/v1/handlers/person_profile/fill` | ✅ 拆出姓名、互動紀錄、工作、興趣等提案 | 9.0 |
+| 人脈卡話題 | `POST /api/v1/handlers/person_profile/notes/{id}/topics` | ✅ 讀一張現有的人脈卡，回了個性、價值觀、溝通方式的分析 | 25.7 |
+| 動詞讀音判斷 | `POST /api/v1/jp/verb-readings/judge` | ✅ 「名誉を汚す」判成「けがす」 | 4.1 |
+| 錄音評分（口說教練） | `evaluator_for("recording_eval.speaking_coach")`，樣板 `prompts/audio_evaluator.j2` | ✅ 聽出「おはよう」，25 分，指出和題目不符 | 8.5 |
+| 錄音評分（三語說法） | `evaluator_for("recording_eval.speaking_trilingual")`，樣板 `prompts/anki/Speaking_Trilingual_JA.j2` | ✅ 聽出「おはよう」，40 分，日文回饋 | 4.8 |
+
+三份草稿都刪掉了（`DELETE /api/v1/drafts/{id}` 回 204）。這段時間後端沒有錯誤，服務的 log 也沒有警告或錯誤。每項的完整結果在正式機的 `/DATA/AppData/FluencyTides-v2/backend/logs/backend-e2e-20261205-002232.json`。
+
+**沒有測的**
+
+| 功能 | 為什麼沒測 |
+|---|---|
+| 核心動詞、自他動詞的子卡片（`POST /api/v1/core-verb/generate-child-cards`、`POST /api/v1/verb-pair/generate-child-cards`） | 沒有只預覽的模式：一定會在正式的主卡片底下新增兩張卡、改主卡片的 JSON 欄位，並寫兩筆 `rel_links`。生成的程式和上面幾項走同一個客戶端，差別只在用途鍵與提示詞 |
+| Telegram 的「一則訊息記錄人脈」與糾錯流程 | 測試站的 bot 關著（開了會改到正式 bot 的 webhook）。模型呼叫和上面的人脈卡 AI 整理是同一段程式 |
+| 錄音評分的 `stt_llm`、`stt_diff` 策略 | 目前所有用途都設成 `listen`，要改策略得寫路由表 |
+| 經前端網頁操作 | 這次直接打後端的 API；前端只是把同樣的請求送過來（前端 → 後端 → 服務之前驗過是通的，§14.5） |
+| 指定 `antigravity` 或其他端點給某個功能 | 要寫路由表。各端點本身都直接測過（§14.5、§14.6） |
+
+**順帶看到的**
+
+後端的 log 每個請求都警告 `API_SECRET_KEY` 沒有設定、跳過認證檢查。測試後端讀的是正式站的 `.env`，所以正式站的後端也是這樣，這和這次的拆分無關。
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 
