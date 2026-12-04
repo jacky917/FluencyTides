@@ -114,10 +114,14 @@ class _TTSFlow:
             連結上的位置
         source: the text and its language
             文字與它的語言
-        voices: (full voice ID, name) of each voice, default first
-            每個角色的（完整 ID、名稱），預設角色排第一
+        voices: (full voice ID, name, starred) of each voice, in display order (unstarred first, then starred)
+            每個角色的（完整 ID、名稱、是否標星號），依顯示順序（沒標星號的在前、標星號的在後）
         clip: the synthesized clip waiting in the staging area; ``None`` until one is generated
             在暫存區等著的合成音檔；還沒生成時為 ``None``
+        preview_id: the message that plays the clip, deleted once it has served (Telegram plays every audio message
+            of a chat in a row, so old previews would play along); ``None`` when there is none
+            播放試聽檔的那則訊息，用完就刪（Telegram 會把聊天室裡的音檔訊息接著播，舊的試聽會被一起播）；沒有時為
+            ``None``
     """
 
     flow_id: str
@@ -125,8 +129,9 @@ class _TTSFlow:
     field_name: str
     index: str
     source: TTSSource
-    voices: tuple[tuple[str, str], ...]
+    voices: tuple[tuple[str, str, bool], ...]
     clip: SynthesizedAudio | None = None
+    preview_id: int | None = None
 
     @classmethod
     def from_state(cls, state: UserState) -> "_TTSFlow":
@@ -142,8 +147,9 @@ class _TTSFlow:
             field_name=extra["field_name"],
             index=extra["index"],
             source=TTSSource(text=extra["text"], language=extra["language"]),  # type: ignore[arg-type]
-            voices=tuple((voice_id, name) for voice_id, name in json.loads(extra["voices"])),
+            voices=tuple((str(v[0]), str(v[1]), bool(v[2]) if len(v) > 2 else False) for v in json.loads(extra["voices"])),
             clip=SynthesizedAudio(**clip) if clip else None,
+            preview_id=int(extra["preview"]) if extra.get("preview") else None,
         )
 
     def to_extra(self) -> dict[str, str]:
@@ -162,6 +168,8 @@ class _TTSFlow:
         }
         if self.clip is not None:
             extra["clip"] = json.dumps(asdict(self.clip), ensure_ascii=False)
+        if self.preview_id is not None:
+            extra["preview"] = str(self.preview_id)
         return extra
 
     def button(self, verb: str, arg: str = "") -> str:
@@ -226,17 +234,45 @@ def _restore_on_error(
         raise
 
 
-def _voice_keyboard(flow: _TTSFlow) -> InlineKeyboardMarkup:
-    """Build one button per voice (the default, listed first, marked ⭐) and a cancel button.
+#: The most voice buttons side by side in one row.
+#: 一排最多並排幾個角色按鈕。
+_VOICES_PER_ROW = 3
 
-    每個角色一個按鈕（排第一的預設角色標 ⭐），加一個取消按鈕。
+
+def _voice_keyboard(flow: _TTSFlow) -> InlineKeyboardMarkup:
+    """Build the voice buttons side by side (starred ones marked ⭐, on the right) and a cancel button.
+
+    角色按鈕並排（標星號的加 ⭐、排在右邊），加一個取消按鈕。
+
+    The order is the web dialog's: unstarred voices on the left, starred ones on the right.
+
+    順序和網頁對話框相同：沒標星號的在左、標星號的在右。
     """
-    rows = [
-        [InlineKeyboardButton(text=("⭐ " if i == 0 else "") + name, callback_data=flow.button("v", str(i)))]
-        for i, (_, name) in enumerate(flow.voices)
+    buttons = [
+        InlineKeyboardButton(text=("⭐ " if starred else "") + name, callback_data=flow.button("v", str(i)))
+        for i, (_, name, starred) in enumerate(flow.voices)
     ]
+    rows = [buttons[i : i + _VOICES_PER_ROW] for i in range(0, len(buttons), _VOICES_PER_ROW)]
     rows.append([InlineKeyboardButton(text="✖️ 取消", callback_data=flow.button("cancel"))])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _delete_preview(message: Message, flow: _TTSFlow) -> _TTSFlow:
+    """Delete the flow's preview message, if any, and return the flow without it.
+
+    刪掉流程的試聽訊息（如果有），回傳沒有試聽訊息的流程。
+
+    A message that is already gone or too old to delete is left alone: the preview is only a convenience.
+
+    已經不在或太舊不能刪的訊息就不管它：試聽訊息只是方便用的。
+    """
+    if flow.preview_id is None:
+        return flow
+    try:
+        await message.bot.delete_message(chat_id=message.chat.id, message_id=flow.preview_id)
+    except TelegramBadRequest as error:
+        logger.debug("AI 語音：刪掉試聽訊息失敗（%s）", error)
+    return replace(flow, preview_id=None)
 
 
 def _preview_keyboard(flow: _TTSFlow, save_label: str = "💾 存進卡片") -> InlineKeyboardMarkup:
@@ -335,8 +371,14 @@ async def start_tts(
         field_name=action.field_name,
         index=action.index,
         source=source,
-        voices=tuple((voice.full_id, voice.name) for voice in choice.voices),
+        voices=tuple((voice.full_id, voice.name, voice.full_id in choice.starred) for voice in choice.voices),
     )
+    previous = user_state_manager.get_state(chat_id)
+    if previous is not None and previous.action in tuple(TTSPhase):
+        # A new card's AI voice replaces the previous flow: drop its clip and its preview message, so the chat keeps
+        # only one clip to play.
+        # 新一張卡的 AI 語音取代前一個流程：丟掉它的音檔與試聽訊息，聊天室裡只留一則可以播的試聽。
+        await _delete_preview(message, _discard(_TTSFlow.from_state(previous)))
     state = UserState(action=TTSPhase.PICK, card_id=action.card_id, extra=flow.to_extra())
     user_state_manager.set_state(chat_id, state)
     await status.edit_text(_pick_text(flow), reply_markup=_voice_keyboard(flow))
@@ -403,7 +445,7 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
         await answer_callback(callback, TTS_EXPIRED_ALERT, show_alert=True)
         return
     chat_id = callback.message.chat.id
-    voice_id, voice_name = flow.voices[int(voice_index)]
+    voice_id, voice_name, _ = flow.voices[int(voice_index)]
     name = escape_tg(voice_name)
     # The phase changes before the first await, so a second tap queued behind this one sees GENERATING.
     # 在第一個 await 之前就換階段，排在後面的第二次點擊看到的就是 GENERATING。
@@ -442,7 +484,7 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
             raise FileNotFoundError(f"剛合成的音檔不在暫存區：{clip.filename}")
     with _restore_on_error(user_state_manager, chat_id, state, on_error=TTSPhase.PICK):
         await callback.message.edit_text(f"✅ 生成好了（{name}），請試聽：")
-        await callback.message.answer_audio(
+        preview = await callback.message.answer_audio(
             BufferedInputFile(audio, filename=f"{clip.speaker}.mp3"),
             title=flow.source.text[:60],
             performer=clip.speaker,
@@ -450,6 +492,8 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
             caption=f"要存進{field_label(flow.field_name)}嗎？（說話者與頭像：{escape_tg(clip.speaker, 50)}）",
             reply_markup=_preview_keyboard(flow),
         )
+        if _is_current(user_state_manager, chat_id, state):
+            _store(user_state_manager, chat_id, state, TTSPhase.PREVIEW, replace(flow, preview_id=preview.message_id))
 
 
 #: Telegram accepts an audio thumbnail only as a JPEG under 200 kB (and at most 320×320).
@@ -526,7 +570,7 @@ async def handle_save(
                 warning = await note_service.run_action(flow.note_id, "add_audio", params)
         except MediaUploadExpiredError:
             logger.warning("AI 語音：試聽檔已不在暫存區（card %s，%s）", state.card_id, clip.filename)
-            flow = replace(flow, clip=None)
+            flow = replace(await _delete_preview(callback.message, flow), clip=None)
             _store(user_state_manager, chat_id, state, TTSPhase.PICK, flow)
             await status.edit_text(
                 "⌛ 試聽的音檔已經過期（超過一天或後端重新部署過），請重新選角色生成：", reply_markup=_voice_keyboard(flow)
@@ -547,11 +591,14 @@ async def handle_save(
                 "AI 語音：寫回 Anki 失敗（card %s，欄位 %s）：%s", state.card_id, flow.field_name, error,
                 exc_info=isinstance(error, OSError),
             )
-            _discard(flow)
+            await _delete_preview(callback.message, _discard(flow))
             user_state_manager.clear_state(chat_id)
             await status.edit_text(f"❌ 寫回 Anki 失敗：{error_detail(error)}\n{TTS_RETRY}")
             return
         user_state_manager.clear_state(chat_id)
+        # The clip is in the card now: the preview would only play along with later ones.
+        # 音檔已經在卡片上了：留著試聽訊息只會和之後的試聽接著播。
+        await _delete_preview(callback.message, flow)
         await status.edit_text(
             f"✅ 已加入{field_label(flow.field_name)}（說話者：{escape_tg(clip.speaker, 50)}）{sync_suffix(warning)}"
         )
@@ -578,9 +625,10 @@ async def handle_pick_again(callback: CallbackQuery, user_state_manager: UserSta
         await answer_callback(callback, TTS_BUSY_ALERT)
         return
     flow = _discard(flow)
-    _store(user_state_manager, callback.message.chat.id, state, TTSPhase.PICK, flow)
+    _store(user_state_manager, callback.message.chat.id, state, TTSPhase.PICK, replace(flow, preview_id=None))
     await answer_callback(callback)
     await _remove_buttons(callback)
+    flow = await _delete_preview(callback.message, flow)
     await callback.message.answer(_pick_text(flow), reply_markup=_voice_keyboard(flow))
 
 
@@ -608,6 +656,7 @@ async def handle_cancel(callback: CallbackQuery, user_state_manager: UserStateMa
     user_state_manager.clear_state(callback.message.chat.id)
     await answer_callback(callback, "已取消")
     await _remove_buttons(callback)
+    await _delete_preview(callback.message, flow)
     await callback.message.answer("✖️ 已取消 AI 語音，卡片沒有變動。")
 
 

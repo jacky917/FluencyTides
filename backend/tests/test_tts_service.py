@@ -217,10 +217,19 @@ def media(tmp_path) -> MediaService:
     return MediaService(staging=MediaStaging(tmp_path / "s"))
 
 
-def test_voice_choice_puts_the_default_first(registry):
+def test_voice_choice_puts_starred_voices_last(registry):
     choice = _run(tts_service.voice_choice(JA))
-    assert [voice.full_id for voice in choice.voices] == ["fake:kou", "fake:maki"]
+    assert [voice.full_id for voice in choice.voices] == ["fake:maki", "fake:kou"]
+    assert choice.starred == ("fake:kou",)
     assert choice.default_voice == "fake:kou"
+
+
+def test_several_starred_voices(monkeypatch):
+    reg = fake_registry(defaults={"JA": "fake:maki,fake:kou"})
+    choice = _run(tts_service.voice_choice(JA, registry=reg))
+    assert [voice.full_id for voice in choice.voices] == ["fake:maki", "fake:kou"]
+    assert choice.starred == ("fake:maki", "fake:kou")
+    assert choice.default_voice == "fake:maki"
 
 
 def test_voice_choice_for_a_language_without_voices(registry):
@@ -363,7 +372,10 @@ def test_get_choice(client, registry, coach_ja):
     assert response.json() == {
         "text": "はじめまして",
         "language": "JA",
-        "voices": [{"id": "fake:kou", "name": "水奈瀬コウ", "avatar": ""}, {"id": "fake:maki", "name": "弦巻マキ", "avatar": ""}],
+        "voices": [
+            {"id": "fake:maki", "name": "弦巻マキ", "avatar": "", "starred": False},
+            {"id": "fake:kou", "name": "水奈瀬コウ", "avatar": "", "starred": True},
+        ],
         "default_voice": "fake:kou",
     }
 

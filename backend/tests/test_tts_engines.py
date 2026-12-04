@@ -551,11 +551,36 @@ def test_setting_the_top_level_directly_is_ignored_with_an_error(caplog):
     assert "TTS_ENGINES 不應直接設值" in caplog.text
 
 
-def test_voices_are_filtered_by_language_and_the_default_comes_first():
+def test_voices_are_filtered_by_language_and_starred_ones_come_last():
+    """沒標星號的在前（左）、標星號的在後（右）；預設角色是第一個標星號的。"""
     reg = registry({"fake": {"LANGUAGES": "EN,ZH"}}, {"en": "fake:Coral"})
-    assert [voice.full_id for voice in run(reg.voices("EN"))] == ["fake:Coral", "fake:alloy"]
+    voices = run(reg.voices("EN"))
+    assert [voice.full_id for voice in voices] == ["fake:alloy", "fake:Coral"]
+    assert reg.starred_voice_ids("EN", voices) == ["fake:Coral"]
+    assert reg.default_voice_id("EN", voices) == "fake:Coral"
     assert run(reg.voices("JA")) == []
     assert reg.languages() == frozenset({"EN", "ZH"})
+
+
+def test_several_starred_voices_keep_the_configured_order():
+    class Trio(EnglishEngine):
+        VOICES = (("alloy", "Alloy"), ("Coral", "Coral"), ("echo", "Echo"))
+
+    reg = TTSRegistry({"fake": {}}, {"EN": " fake:echo , fake:alloy ,fake:echo"}, engine_types={"fake": Trio})
+    voices = run(reg.voices("EN"))
+    assert [voice.full_id for voice in voices] == ["fake:Coral", "fake:echo", "fake:alloy"]
+    assert reg.starred_voice_ids("EN", voices) == ["fake:echo", "fake:alloy"]
+    assert reg.default_voice_id("EN", voices) == "fake:echo"
+
+
+def test_without_stars_the_engine_order_is_kept_and_the_first_is_the_default():
+    reg = registry({"fake": {}})
+    voices = run(reg.voices("EN"))
+    assert [voice.full_id for voice in voices] == ["fake:alloy", "fake:Coral"]
+    assert reg.starred_voice_ids("EN", voices) == []
+    assert reg.default_voice_id("EN", voices) == "fake:alloy"
+    # 順序換過也是同一個答案：只有設定裡寫的角色才標星號
+    assert reg.default_voice_id("EN", list(reversed(voices))) == "fake:Coral"
 
 
 def test_the_default_voice_id_keeps_its_case():
@@ -616,7 +641,9 @@ def test_the_settings_are_nested_from_the_environment(monkeypatch):
         engine_kwargs={"voicepeak": {"transport": httpx.MockTransport(service)}},
     )
     assert reg.engine("voicepeak").settings.BASE_URL == "http://vp.test:8000"
-    assert run(reg.voices("JA"))[0].full_id == "voicepeak:kou"
+    voices = run(reg.voices("JA"))
+    assert voices[-1].full_id == "voicepeak:kou"
+    assert reg.default_voice_id("JA", voices) == "voicepeak:kou"
 
 
 def test_no_engine_is_configured_by_default():

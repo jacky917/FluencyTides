@@ -94,7 +94,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 
 **角色 ID**：對外一律是 `<引擎ID>:<角色ID>`，例如 `voicepeak:maki`。引擎 ID 不分大小寫，角色 ID 照服務原樣。
 
-**預設角色**：`TTS_DEFAULT_VOICES__JA=voicepeak:maki`，在建立 registry 時解析，格式或語言碼錯的記一次 ERROR。沒設、或設的角色不在清單上時，用目錄裡第一個能念這個語言的角色（每個語言只記一次 WARNING）。
+**星號與預設角色**（2026-12-04 改成可以標多個）：`TTS_DEFAULT_VOICES__JA=voicepeak:maki,voicepeak:kou`，寫在這裡的角色標 ⭐，照寫的順序排在沒標星號的角色右邊；第一個是預先選好的預設角色。在建立 registry 時解析，格式或語言碼錯的記一次 ERROR。只有寫在設定裡、而且在清單上的角色才標星號（結果和角色清單的順序無關）；一個都沒有時不標星號、保持引擎給的順序，預設是第一個角色。寫了清單上沒有的角色時每個語言只記一次 WARNING。
 
 ### 4.2 卡片這一層：「這個位置念什麼」
 
@@ -158,7 +158,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 ### 4.5 合成服務 `app/services/tts_service.py`（TG 與網頁共用）
 
 1. `source_for(handler, field_name, index, fields)`：`handler.TTS_SOURCE.resolve` → `TTSSource`。
-2. `voice_choice(source)`：這個語言能用的角色（`VoiceChoice`，預設角色排第一，`default_voice` 就是第一個）。
+2. `voice_choice(source)`：這個語言能用的角色（`VoiceChoice`：`voices` 依顯示順序，`starred` 是標星號的角色，`default_voice` 是第一個星號角色，沒有星號時是第一個角色）。
 3. `synthesize(source, voice_id, *, on_retry)`：檢查角色能念這個語言 → 引擎合成（走 `run_with_retry`）→ `MediaService.stage_as_mp3`（轉 mp3、放暫存區）→ 回傳 `SynthesizedAudio(filename, size, speaker, avatar)`。
    - `speaker` 是角色名（例如 `弦巻マキ`）；`avatar` 是 `AVATARS_DIR` 裡同名的頭像檔名，沒有就空白。
    - 轉 mp3 用 `MediaService` 現有的轉檔（ffmpeg，90 秒逾時）：16 位元 48 kHz 單聲道的 wav 約是 128 kbps mp3 的六倍大，Anki 同步也快。這條路徑的錯誤訊息不會叫人「改上傳別的檔案」。
@@ -167,7 +167,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 
 | 方法與路徑 | 用途 | 回應 |
 |---|---|---|
-| `GET /handlers/{handler}/notes/{note_id}/tts?field_name=&index=` | 對話框打開時：要念的文字、語言、可選的角色、預設角色 | `{text, language, voices:[{id, name, avatar}], default_voice}` |
+| `GET /handlers/{handler}/notes/{note_id}/tts?field_name=&index=` | 對話框打開時：要念的文字、語言、可選的角色、預設角色 | `{text, language, voices:[{id, name, avatar, starred}], default_voice}` |
 | `POST /handlers/{handler}/notes/{note_id}/tts` | 生成：`{field_name, index, voice}`（`voice` 要是 `<引擎ID>:<角色ID>`） | 201 `{filename, kind:"audio", size, speaker, avatar}`；錯誤照 §4.4 |
 | `GET /tts/voices` | 診斷：每個引擎的狀態，以及這次取不到角色清單的原因 | `{engines:[{id, type, available, reason, voices_error, error_code}], voices:[{id, name, languages}]}` |
 
@@ -178,7 +178,7 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 ### 4.7 TG 流程
 
 1. `/start ttsaudio-…`：找卡片 → `tts_service.source_for` → `voice_choice`。不支援、沒有角色或連不上時直接回原因，不留下狀態。
-2. 回一則訊息：要念的文字（太長就截斷顯示），加角色按鈕（預設角色排第一，標 ⭐）與「取消」。階段 `TTSPhase.PICK` 存在 `UserState.action`，其餘內容（`_TTSFlow`：流程 ID、筆記、欄位、位置、文字與語言、角色清單、試聽檔）存在 `extra`。每個按鈕的 callback data 都是 `tts:{流程ID}:{動作}`，前一張卡的舊按鈕按了只會回「已過期」。
+2. 回一則訊息：要念的文字（太長就截斷顯示），加角色按鈕（並排，一排最多 3 個；沒標星號的在左、標 ⭐ 的在右，和網頁相同）與「取消」。階段 `TTSPhase.PICK` 存在 `UserState.action`，其餘內容（`_TTSFlow`：流程 ID、筆記、欄位、位置、文字與語言、角色清單、試聽檔）存在 `extra`。每個按鈕的 callback data 都是 `tts:{流程ID}:{動作}`，前一張卡的舊按鈕按了只會回「已過期」。
 3. 按角色：同一則訊息改成「⏳ 生成語音中…（弦巻マキ）」，重試時改成「⏳ 重試中（2/3）…」。階段先改成 `GENERATING`（在第一個 `await` 之前），並重新計算有效期限；這段期間再按任何按鈕都回「正在處理，請稍候」。
 4. 生成成功：用 `answer_audio` 傳 mp3 試聽（角色頭像是 320×320 的 JPEG 時當封面，說明裡寫出說話者與頭像），附按鈕「💾 存進卡片」「🔄 換角色重新生成」「✖️ 取消」。階段 `PREVIEW`。合成期間流程過期或被另一張卡取代時，丟掉剛合成的檔案並告知。
 5. 「存進卡片」：階段 `SAVING` → `committed_media` 把暫存檔存進 Anki，包住 `run_action("add_audio", …)`（失敗就撤回）→ 成功訊息，清掉狀態與暫存檔。
@@ -186,13 +186,14 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
    - Anki 暫時連不上：保留試聽檔，附「💾 再存一次」。
    - 其他失敗：撤回、丟掉暫存檔、結束流程。
 6. 「換角色重新生成」回到第 2 步（舊的暫存檔丟掉）；「取消」丟掉暫存檔、清狀態。
+   - 試聽訊息用完就刪：存進卡片、換角色、取消、試聽檔過期，以及開始另一張卡的 AI 語音時，都刪掉那則試聽訊息（Telegram 會把聊天室裡的音檔訊息接著播，留著舊的試聽會一起被播）。只有 Anki 暫時連不上、可以再存一次時留著。
 7. 生成失敗：訊息改成 §4.4 的文字，附「重試」「換角色」「取消」；逾時（可能還在排隊）不附「重試」。每次失敗都記 log（設定與服務本身的錯是 ERROR，其他是 WARNING）。
 8. 任何未預期的例外（Telegram 的錯誤、程式錯誤）都會把流程放回 `PICK`（生成時）或結束流程（存檔時），不會卡在「生成中」「存檔中」，再交給全域錯誤處理。
 
 ### 4.8 網頁
 
 - `ttsaudio` 加進 `WEB_DEEP_LINK_ACTIONS`；`planDeepLink` 新增 `tts-audio` 的計畫，`useCardDeepLinks` 打開 `TtsAudioDialog`。
-- `TtsAudioDialog`：顯示要念的文字 → 角色選擇（每個角色顯示頭像，和「加音檔」的頭像選項同一個元件；預設角色標 ⭐、先選好）→「生成」→ `<audio>` 試聽 →「存進卡片」（`add_audio`，參數由 `lib/tts.ts` 的 `ttsSaveParams` 組）／「重新生成」。生成中按鈕停用並顯示「生成中…」。
+- `TtsAudioDialog`：顯示要念的文字 → 角色選擇（每個角色顯示頭像，和「加音檔」的頭像選項同一個元件；標星號的角色加 ⭐、排在右邊，預設角色先選好）→「生成」→ `<audio>` 試聽 →「存進卡片」（`add_audio`，參數由 `lib/tts.ts` 的 `ttsSaveParams` 組）／「重新生成」。生成中按鈕停用並顯示「生成中…」。
 - 錯誤：讀不到角色時顯示原因與「重試」；前端自己等太久（`ECONNABORTED`）時說「語音服務可能還在排隊」，不說連不到後端；試聽檔讀不到時顯示原因、停用「存進卡片」；存檔時試聽檔已過期就清掉試聽、請使用者重新生成。
 - 表達卡的 `index` 是 `none`：送 `add_audio` 時照送（handler 忽略）。
 
@@ -281,7 +282,8 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 | P5 | `34d1b92` | 實機驗證、`/multi-review`、審查意見全部修正 |
 | 頭像 | `7828598` | 選角色時顯示頭像（網頁的角色選擇、TG 試聽音檔的封面）；三張頭像放上 NAS |
 | 語言 | `1fb6bfb` | 口說教練卡沒填 `Target_Language` 時從文字判斷 |
-| 統一方法 | （本次） | `BaseHandler.field_language`／`tts_text`；AI 語音與錄音評分都改用 `field_language` |
+| 統一方法 | `3a346d9` | `BaseHandler.field_language`／`tts_text`；AI 語音與錄音評分都改用 `field_language` |
+| 上線後調整 | （PR 2，2026-12-04） | TG 的試聽訊息用完就刪（Telegram 會把聊天室裡的音檔接著播）；星號可以標多個，沒標星號的在左 |
 
 ### 11.1 驗證
 

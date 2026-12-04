@@ -126,7 +126,7 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
                     <AvatarOption
                       key={item.id}
                       filename={item.avatar || undefined}
-                      label={item.id === choice.data.default_voice ? `⭐ ${item.name}` : item.name}
+                      label={item.starred ? `⭐ ${item.name}` : item.name}
                       selected={voice === item.id}
                       disabled={busy}
                       onSelect={() => setVoice(item.id)}

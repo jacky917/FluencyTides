@@ -46,32 +46,37 @@ class VoiceChoice:
     Attributes:
         source: the text and its language
             文字與它的語言
-        voices: the voices reading that language, default first; never empty
-            能念這個語言的角色，預設角色排第一；不會是空的
+        voices: the voices reading that language in display order (unstarred first, then starred); never empty
+            能念這個語言的角色，依顯示順序（沒標星號的在前、標星號的在後）；不會是空的
+        starred: the full IDs of the starred voices in the configured order; empty when none is configured
+            標星號的角色完整 ID，照設定的順序；沒有設定時是空的
     """
 
     source: TTSSource
     voices: tuple[TTSVoice, ...]
+    starred: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        """Refuse an empty list of voices.
+        """Refuse an empty list of voices, and starred voices that are not in it.
 
-        拒絕空的角色清單。
+        拒絕空的角色清單，以及不在清單上的星號角色。
 
         Raises:
-            ValueError: if ``voices`` is empty
-                若 ``voices`` 是空的
+            ValueError: if ``voices`` is empty, or a starred voice is not in ``voices``
+                若 ``voices`` 是空的，或星號角色不在 ``voices`` 裡
         """
         if not self.voices:
             raise ValueError("VoiceChoice 至少要有一個角色")
+        if not set(self.starred) <= {voice.full_id for voice in self.voices}:
+            raise ValueError("星號角色要在角色清單裡")
 
     @property
     def default_voice(self) -> str:
-        """The full ID of the default voice (the first one).
+        """The full ID of the default (pre-selected) voice: the first starred one, or the first voice.
 
-        預設角色的完整 ID（第一個）。
+        預設（預先選好的）角色的完整 ID：第一個標星號的角色；沒有星號時是第一個角色。
         """
-        return self.voices[0].full_id
+        return self.starred[0] if self.starred else self.voices[0].full_id
 
 
 @dataclass(frozen=True)
@@ -144,9 +149,9 @@ def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mappin
 
 
 async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None) -> VoiceChoice:
-    """Return the voices that can read ``source``, default first.
+    """Return the voices that can read ``source``, and which of them are starred.
 
-    回傳能念 ``source`` 的角色，預設角色排第一。
+    回傳能念 ``source`` 的角色，以及哪些標了星號。
 
     When no voice reads the language and an engine is configured but broken, that is reported as a settings error
     instead of "not supported", so a typo in ``.env`` is not mistaken for a missing feature.
@@ -182,7 +187,8 @@ async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None
                 TTSFailureKind.CONFIG, f"語音引擎 {status.engine_id} 的設定有誤：{status.reason}", engine_id=status.engine_id
             )
         raise TTSNotSupportedError(f"{LANGUAGE_NAMES[source.language]}還不支援 AI 語音。")
-    return VoiceChoice(source=source, voices=tuple(voices))
+    starred = registry.starred_voice_ids(source.language, voices)
+    return VoiceChoice(source=source, voices=tuple(voices), starred=tuple(starred))
 
 
 def avatar_for(voice: TTSVoice) -> str:

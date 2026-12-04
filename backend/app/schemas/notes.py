@@ -508,6 +508,7 @@ class TTSVoiceOut(BaseModel):
     id: str = Field(description="完整的角色 ID：<引擎 ID>:<角色 ID>，例如 voicepeak:maki；生成時填進 voice")
     name: str = Field(description="角色名；存進卡片時當說話者")
     avatar: str = Field(description="以角色名命名的內建頭像檔名（GET /avatars/{filename}）；沒有時是空字串")
+    starred: bool = Field(description="是否標星號（TTS_DEFAULT_VOICES 設定的常用角色）；標星號的排在後面")
 
 
 class TTSChoiceResponse(BaseModel):
@@ -518,8 +519,10 @@ class TTSChoiceResponse(BaseModel):
 
     text: str = Field(description="要念的文字（純文字）")
     language: Literal["ZH", "JA", "EN"]
-    voices: list[TTSVoiceOut] = Field(min_length=1, description="能念這個語言的角色，預設角色排第一；不會是空的")
-    default_voice: str = Field(description="預設角色的完整 ID")
+    voices: list[TTSVoiceOut] = Field(
+        min_length=1, description="能念這個語言的角色，依顯示順序：沒標星號的在前、標星號的在後；不會是空的"
+    )
+    default_voice: str = Field(description="預設（預先選好的）角色的完整 ID：第一個標星號的角色")
 
 
 class TTSSynthesizeRequest(BaseModel):
