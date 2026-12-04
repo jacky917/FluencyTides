@@ -2,7 +2,11 @@
  * 「AI 整理」的一項建議：勾選、依種類編輯內容，並附上「依據」（`docs/wip/person_llm_fill_FEAT_2026-11-23.md` D8）。
  * 已寫入的項目只能看；上次沒寫入的顯示原因。
  *
- * One "AI 整理" proposal: tick it, edit it by kind, and see what it is based on.
+ * 用 GitHub 的 diff 樣式（`DiffCard`）表示會怎麼改卡片：新增是一條綠色 +；劃掉一筆、取代文字欄位是修改，
+ * 一條紅色 −（現在的）加一條綠色 +（寫入後的）。
+ *
+ * One "AI 整理" proposal: tick it, edit it by kind, and see what it is based on. It is shown as a diff:
+ * additions are a + line; striking out an entry or replacing a text field is a − line plus a + line.
  */
 
 import type { ReactNode } from 'react'
@@ -13,6 +17,7 @@ import { cn } from '../../lib/utils'
 import { FIELD_FOCUS } from '../../lib/interactionStyles'
 import { Input } from '../ui/input'
 import { TEXTAREA_CLASS } from '../create/formParts'
+import { DiffCard } from '../shared/DiffCard'
 
 /** 欄位旁的小標。A field label. */
 function Labeled({ label, children }: { label: string; children: ReactNode }) {
@@ -33,10 +38,16 @@ const AREA_CLASS = cn(TEXTAREA_CLASS, 'min-h-16 pointer-coarse:text-base')
 /** {@link ProposalEditor} 的 props。Props of {@link ProposalEditor}. */
 interface ProposalEditorProps {
   proposal: FillProposal
-  /** 標題（文字欄位、會變的資料用欄位的中文名稱）。The heading. */
+  /**
+   * 這項建議的名稱（文字欄位、會變的資料用欄位的中文名稱）：給勾選框的無障礙名稱用，畫面上的段標題已經是欄位名稱。
+   * The proposal's name, for the checkbox's accessible name.
+   */
   heading: string
-  /** 畫面上的標題（段標題已經是欄位名稱，這裡只說是 AI 的建議與動作）；省略時用 heading。The visible label. */
-  label?: string
+  /**
+   * 文字欄位目前的內容：取代原本的值時顯示成 − 那一條；空的或「接在後面」時只有 + 那一條。
+   * The text field's current value, shown as the − line when the proposal replaces it.
+   */
+  before?: string
   /** 這個欄位各鍵的名稱（後端帶來的；清單的一筆用）。The names of the field's keys. */
   labels?: Record<string, string>
   selected: boolean
@@ -60,7 +71,7 @@ interface ProposalEditorProps {
 export function ProposalEditor({
   proposal,
   heading,
-  label,
+  before,
   labels,
   selected,
   required = false,
@@ -77,6 +88,7 @@ export function ProposalEditor({
   const reason = typeof data.reason === 'string' && data.reason ? data.reason : null
 
   let body: ReactNode = null
+  let controls: ReactNode = null
   if (proposal.kind === 'display_name') {
     body = (
       <Input
@@ -180,15 +192,16 @@ export function ProposalEditor({
     )
   } else if (proposal.kind === 'field') {
     body = (
-      <div className="space-y-2">
-        <textarea value={text('value')} onChange={(e) => set('value', e.target.value)} disabled={locked}
-          aria-label={`${heading}的內容`} className={AREA_CLASS} />
-        <select value={text('mode') || 'replace'} onChange={(e) => set('mode', e.target.value)} disabled={locked}
-          aria-label={`${heading}的寫法`} className={cn(SELECT_CLASS, 'w-auto')}>
-          <option value="replace">取代原本的</option>
-          <option value="append">接在後面</option>
-        </select>
-      </div>
+      <textarea value={text('value')} onChange={(e) => set('value', e.target.value)} disabled={locked}
+        aria-label={`${heading}的內容`} className={AREA_CLASS} />
+    )
+    // 寫法是控制項、不是內容：放在兩條下面，不上紅綠底色
+    controls = (
+      <select value={text('mode') || 'replace'} onChange={(e) => set('mode', e.target.value)} disabled={locked}
+        aria-label={`${heading}的寫法`} className={cn(SELECT_CLASS, 'w-auto')}>
+        <option value="replace">取代原本的</option>
+        <option value="append">接在後面</option>
+      </select>
     )
   } else if (proposal.kind === 'history_add') {
     const item = (data.item && typeof data.item === 'object' ? data.item : {}) as Record<string, unknown>
@@ -208,19 +221,50 @@ export function ProposalEditor({
         ))}
       </div>
     )
-  } else if (proposal.kind === 'history_end') {
-    body = <p className="text-sm">劃掉：{text('text')}</p>
   }
 
+  // 改之前（− 那一條）：劃掉的那一筆、要被取代的文字欄位；其他建議都是新增，只有 + 那一條
+  let removed: ReactNode = null
+  if (proposal.kind === 'history_end') {
+    removed = text('text')
+    body = (
+      <>
+        <span className="line-through">{text('text')}</span>
+        <span className="ml-1 text-xs">（已劃掉）</span>
+      </>
+    )
+  } else if (proposal.kind === 'field' && (text('mode') || 'replace') === 'replace' && before?.trim()) {
+    removed = <span className="whitespace-pre-wrap">{before}</span>
+  }
+
+  const footer =
+    reason || saved || error ? (
+      <>
+        {saved && (
+          <p className="inline-flex items-center gap-1 text-xs text-success-foreground">
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            已存
+          </p>
+        )}
+        {reason && <p className="text-xs text-muted-foreground">依據：{reason}</p>}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            沒有寫入：{error}
+          </p>
+        )}
+      </>
+    ) : null
+
   return (
-    <div
-      className={cn(
-        '@container space-y-2 rounded-md border p-3 transition-colors',
-        selected && !saved ? 'border-primary/40' : 'opacity-80',
-        error && 'border-destructive/60',
-      )}
-    >
-      <div className="flex items-center gap-2">
+    <DiffCard
+      removed={removed}
+      added={body}
+      // 只有劃掉後的那一筆是唯讀文字；其他建議的 + 那一條都是表單，不上底色
+      addedEditable={proposal.kind !== 'history_end'}
+      controls={controls}
+      dimmed={!(selected || required) || saved}
+      invalid={!!error}
+      control={
         <input
           type="checkbox"
           className="h-4 w-4 shrink-0 accent-primary pointer-coarse:h-5 pointer-coarse:w-5"
@@ -229,21 +273,8 @@ export function ProposalEditor({
           onChange={(e) => onSelect(e.target.checked)}
           aria-label={`寫入「${heading}」`}
         />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{label ?? heading}</span>
-        {saved && (
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-emerald-600">
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            已存
-          </span>
-        )}
-      </div>
-      {body}
-      {reason && <p className="text-xs text-muted-foreground">依據：{reason}</p>}
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          沒有寫入：{error}
-        </p>
-      )}
-    </div>
+      }
+      footer={footer}
+    />
   )
 }
