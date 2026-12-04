@@ -124,6 +124,12 @@ async def load_homograph_table(anki_client: AnkiClient, profile: ProjectProfile)
 
     Fetch every master note of the project from Anki and build the table.
 
+    母卡依「根牌組＋母卡筆記類型」找，涵蓋每一款遊戲的母卡；同一個動詞在兩款遊戲各有一張母卡時，
+    讀音相同，不會被當成多讀（建表只收讀音數 ≥ 2 的表層），兩個 note id 都會列進該讀音。
+    Masters are found by root deck plus the master note type, so every game's masters are included. A verb
+    that has one master per game has the same reading on both, so it is not a homograph; both note ids are
+    listed under that reading.
+
     Args:
         anki_client: Anki 連線客戶端。Anki client.
         profile: 專案 profile。Project profile.
@@ -131,7 +137,7 @@ async def load_homograph_table(anki_client: AnkiClient, profile: ProjectProfile)
     Returns:
         dict[str, HomographEntry]: 多讀表。The homograph table.
     """
-    note_ids = await anki_client.find_notes(f'"deck:{profile.master_deck}"')
+    note_ids = await anki_client.find_notes(f'"deck:{profile.root_deck}" "note:{profile.master_model}"')
     if not note_ids:
         return {}
     notes = await anki_client.get_notes_info(note_ids)

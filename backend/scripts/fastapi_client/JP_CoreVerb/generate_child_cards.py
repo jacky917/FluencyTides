@@ -4,7 +4,7 @@ Batch child-card generator for JP_CoreVerb (diversity-selection edition):
 scans master cards, runs the full selection funnel per verb, then calls the
 FastAPI endpoint to generate context/cloze child cards.
 
-掃描 ``JP_CORE_VERB_MASTER_DECK`` 牌組中的核心動詞母卡（單欄 ``Word``），
+掃描 ``<JP_CORE_VERB_ROOT_DECK>::<遊戲日文名稱>::Master`` 牌組中的核心動詞母卡（單欄 ``Word``），
 對每個動詞執行完整選句漏斗（設計依據寫在 ``pipeline_components`` 各模組 docstring）：
 
     ES 全量游標分頁 → 過濾層（exclude_* / min_sentence_length / 純呻吟句）→ fugashi token 級驗證 →
@@ -42,7 +42,6 @@ import argparse
 import asyncio
 import json
 import logging
-import re
 import sys
 from pathlib import Path
 
@@ -77,6 +76,8 @@ from scripts.common.database.log_repository import (
     GeneratedLogRepository,
 )
 from scripts.common.jp_reading_filter import ReadingFilter
+from scripts.common.game_decks import game_root_deck, master_deck
+from scripts.fastapi_client.JP_VerbPair.pipeline_components.official_zh import official_zh_enabled
 from scripts.common.verb_lemma import canonical_verb_lemma
 from scripts.common.llm_label import build_llm_model_label
 from scripts.local_anki.common.deletion.profiles import get_profile
@@ -550,8 +551,6 @@ async def main() -> None:
     logger.info("🧠 初始化 Fugashi NLP Tagger (UniDic)...")
     tagger = create_tagger()
 
-    master_deck = getattr(settings, "JP_CORE_VERB_MASTER_DECK", "日本語::核心動詞::Master")
-    deck_name = re.sub(r"::Master$", "", master_deck)
     base_url = getattr(settings, "SCRIPTS_API_BASE_URL", "http://127.0.0.1:8000")
     api_url = f"{base_url.rstrip('/')}/api/v1/core-verb/generate-child-cards"
 
@@ -566,10 +565,19 @@ async def main() -> None:
     anki_client = AnkiClient()
 
     try:
-        logger.info(f"🔍 正在從 {master_deck} 抓取所有母卡片...")
-        note_ids = await anki_client.find_notes(f'"deck:{master_deck}"')
+        # 先讀遊戲設定：母卡依遊戲分開放（<根牌組>::<遊戲日文名稱>::Master），要先知道日文名稱才找得到；
+        # 子卡的 deck_name 是 <根牌組>::<遊戲日文名稱>，後端再接 ::Context／::Cloze。
+        # Read the game first: masters are kept per game. Child cards go under <root>::<game title>, and the
+        # backend appends ::Context / ::Cloze.
+        async with corpus_async_session_factory() as game_session:
+            game = await get_game_profile(game_session, args.game)
+        master_deck_name = master_deck(settings.JP_CORE_VERB_ROOT_DECK, game.title_ja_jp)
+        deck_name = game_root_deck(settings.JP_CORE_VERB_ROOT_DECK, game.title_ja_jp)
+
+        logger.info(f"🔍 正在從 {master_deck_name} 抓取所有母卡片...")
+        note_ids = await anki_client.find_notes(f'"deck:{master_deck_name}"')
         if not note_ids:
-            logger.error(f"❌ 找不到任何母卡片！請確認 {master_deck} 中至少有一張卡片。")
+            logger.error(f"❌ 找不到任何母卡片！請確認 {master_deck_name} 中至少有一張卡片。")
             return
         logger.info(f"📦 總共找到 {len(note_ids)} 張母卡片。")
         note_ids.sort()
@@ -608,13 +616,16 @@ async def main() -> None:
         async with corpus_async_session_factory() as session:
             # 遊戲設定從 game_profiles 讀（D9 的 H）：source_game 是 game_id（媒體前綴），
             # game_name_jp 是卡片與提示詞上的日文標題，es_source 是 ES 文件的 source 欄。
-            game = await get_game_profile(session, args.game)
             # 資料夾不存在時直接中止（FileNotFoundError 由外層記錄後以結束碼 1 離開），
             # 不讓整批卡片都沒有音檔與頭像
             voice_dir, avatar_dir = require_media_dirs(game)
             source_game = game.game_id
             game_name_jp = game.title_ja_jp
             logger.info(f"🎮 遊戲: {game.game_id}（{game_name_jp}），語音 {voice_dir}，頭像 {avatar_dir}")
+            # Lines of games in JP_OFFICIAL_ZH_GAMES use the official Chinese text; the LLM only fills gaps.
+            # 台詞翻譯：列在 JP_OFFICIAL_ZH_GAMES 的遊戲改用官方繁體中文，缺的才讓 LLM 翻。
+            official_zh = await official_zh_enabled(session, game.game_id, settings.official_zh_games)
+            logger.info(f"🈶 台詞翻譯: {'官方繁體中文（缺的才由 LLM 翻）' if official_zh else '全部由 LLM 翻'} (JP_OFFICIAL_ZH_GAMES)")
 
             log_repo = GeneratedLogRepository()
             dedup_manager = DedupManager(
@@ -625,6 +636,7 @@ async def main() -> None:
                 context_prev=getattr(settings, "JP_CORE_VERB_CONTEXT_PREV", 20),
                 context_next=getattr(settings, "JP_CORE_VERB_CONTEXT_NEXT", 10),
                 project=PROJECT_JP_CORE_VERB,
+                official_zh=official_zh,
             )
             api_client = BackendAPIClient(api_url, headers)
             uploader = AnkiMediaUploader(anki_client, voice_dir, avatar_dir, source_game)

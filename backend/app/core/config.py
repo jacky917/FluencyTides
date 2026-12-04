@@ -233,6 +233,23 @@ class Settings(BaseSettings):
             "只有在本機跑建卡管線時需要；正式機不跑管線，可以不設"
         ),
     )
+    JP_OFFICIAL_ZH_GAMES: str = Field(
+        default="SenrenBanka,SabbatOfTheWitch",
+        description=(
+            "子卡台詞翻譯改用官方繁體中文（game_lines.text_zh_hant）的遊戲（逗號分隔的 game_id）；"
+            "預設千恋＊万花與魔女的夜宴兩款都開。"
+            "列在這裡的遊戲，有官方中文的句子一律用官方中文，缺的才讓 LLM 翻；沒列的遊戲照舊全部由 LLM 翻。"
+            "只有本機建卡腳本讀這個設定"
+        ),
+    )
+
+    @property
+    def official_zh_games(self) -> frozenset[str]:
+        """The game ids in JP_OFFICIAL_ZH_GAMES, with blanks dropped; empty if unset.
+
+        JP_OFFICIAL_ZH_GAMES 解析成的 game_id 集合，略過空白項；未設定時為空集合。
+        """
+        return frozenset(g.strip() for g in self.JP_OFFICIAL_ZH_GAMES.split(",") if g.strip())
 
     # ====================================================================
     # 口說卡的說話者頭像
@@ -256,6 +273,13 @@ class Settings(BaseSettings):
     JP_VERB_PAIR_CONTEXT_NEXT: int = Field(
         default=10,
         description="JP_VerbPair: 目標句往後抓取的對話句數",
+    )
+    JP_VERB_PAIR_ROOT_DECK: str = Field(
+        default="日本語::自他動詞",
+        description=(
+            "自他動詞的根牌組。母卡與子卡放在 <根牌組>::<遊戲日文名稱>::Master／Context／Cloze 底下"
+            "（遊戲名稱取自 game_profiles.title_ja_jp）"
+        ),
     )
     JP_VERB_PAIR_MAX_CARDS_PER_VERB: int = Field(
         default=20,
@@ -299,9 +323,12 @@ class Settings(BaseSettings):
         default=8,
         description="目標句最短長度（字元數），過短的句子缺乏文脈價值",
     )
-    JP_CORE_VERB_MASTER_DECK: str = Field(
-        default="日本語::核心動詞::Master",
-        description="核心動詞母卡片所在的 Anki 牌組名稱",
+    JP_CORE_VERB_ROOT_DECK: str = Field(
+        default="日本語::核心動詞",
+        description=(
+            "核心動詞的根牌組。母卡與子卡放在 <根牌組>::<遊戲日文名稱>::Master／Context／Cloze 底下"
+            "（遊戲名稱取自 game_profiles.title_ja_jp）"
+        ),
     )
 
     # ====================================================================

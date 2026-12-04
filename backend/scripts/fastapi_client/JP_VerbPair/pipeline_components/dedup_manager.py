@@ -43,6 +43,7 @@ class DedupManager:
         context_next: int = 5,
         *,
         project: str,
+        official_zh: bool = False,
     ):
         """初始化 DedupManager。
 
@@ -58,6 +59,10 @@ class DedupManager:
             context_next: 上下文往後行數。Context lines after the target.
             project: card_gen_log 的卡片類型
                 （log_repository.KNOWN_PROJECTS）。Card type in card_gen_log.
+            official_zh: 為 True 時上下文每一塊帶官方繁體中文（``official_translation``），
+                後端會優先使用。When True, every context block carries the official
+                Traditional Chinese text (``official_translation``), which the backend uses
+                in preference to the LLM's translation.
         """
         self.session = session
         self.voice_dir = voice_dir
@@ -66,6 +71,7 @@ class DedupManager:
         self.context_prev = context_prev
         self.context_next = context_next
         self.project = project
+        self.official_zh = official_zh
 
         self.repo = GeneratedLogRepository()
         self.builder = ContextBuilder()
@@ -161,7 +167,8 @@ class DedupManager:
             avatar_dir=self.avatar_dir,
             source_game=self.source_game,
             context_prev=self.context_prev,
-            context_next=self.context_next
+            context_next=self.context_next,
+            include_official_zh=self.official_zh,
         )
 
         return context_dialogue
