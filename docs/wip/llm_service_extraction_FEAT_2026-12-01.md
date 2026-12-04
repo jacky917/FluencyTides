@@ -1682,16 +1682,47 @@ sudo grep -n '^STT_LLM_MODEL_NAME=' /DATA/AppData/FluencyTides/backend/.env
 cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-service.yml down
 ```
 
+**測試用的後端與前端（2026-12-04 22:24 起）**
+
+在同一台主機上另外跑 `d31ff00` 的後端與前端，接在 `fluencytides_v2_net` 上，正式站（8000、8080）不受影響。依你的決定，資料全部和正式站共用：MySQL、MinIO、AnkiConnect 都是同一份，所以從測試站建的卡會進正式的 Anki。
+
+| 項目 | 後端 | 前端 |
+|---|---|---|
+| 容器 | `fluencytides-v2-backend` | `fluencytides-v2-frontend` |
+| 映像 | `fluencytides-v2/backend:d31ff00` | `fluencytides-v2/frontend:d31ff00` |
+| 網址（區網） | `http://192.168.50.172:18000` | `http://192.168.50.172:18080` |
+| 設定 | 正式的 `backend/.env`（只讀，不改）加上 `/DATA/AppData/FluencyTides-v2/backend/override.env` | `API_SECRET_KEY` 空白，和正式站一樣 |
+| log | `/DATA/AppData/FluencyTides-v2/backend/logs` | |
+
+`override.env` 蓋掉的鍵：`TG_BOT_TOKEN`、`TG_WEBHOOK_DOMAIN` 設成空的（有 token 就會改到正式 bot 的 webhook）；`LLM_SERVICE_URL=http://llm-service:8100`、`LLM_SERVICE_API_KEY` 指到測試用的 LLM 服務；`STT_LLM_MODEL_NAME=gemini-3.1-flash-lite`。`TG_ADMIN_CHAT_ID` 不能設成空字串（是整數欄位，後端會起不來），token 空著就不會發警報，所以沒有蓋它。
+
+前端的 nginx 寫死轉給 `fluencytides-backend`；測試後端在 `fluencytides_v2_net` 上的別名就是這個，所以測試前端只會轉到測試後端。
+
+驗過的：
+
+| 檢查 | 結果 |
+|---|---|
+| 測試前端 `/version.json`、`/api/health` | `d31ff00`；`/api/health` 回 `llm_service: c35a664`，前端 → 測試後端 → 測試服務是通的 |
+| 正式站 8080 的 `/api/health` | 仍是 `main` 的 `e54c8a5`，沒有 `llm_service` 欄位 |
+| 測試後端啟動 log | Telegram 沒有啟動；從服務載入 5 個端點；錄音評分器建好 |
+| 經後端真的生成一次（容器裡跑 `scripts/local_anki/test_llm.py`） | 成功，`(claude-code)opus-5@medium` |
+
+收掉測試用的後端與前端：
+
+```bash
+cd /root/fluencytides-v2 && GIT_SHA=d31ff00 docker compose -f compose-app.yml down
+```
+
 **測了什麼**
 
 白名單是各家 API 實際列出的模型（Anthropic 的 `GET /v1/models`、Gemini 的 `models.list` 裡支援 `generateContent` 的），不是原本 `.env` 寫的那幾個。Gemini 列出 49 個，扣掉語音合成、圖片、音樂（lyria）、機器人、電腦操作、deep-research、`antigravity-preview` 這些不做一般文字生成的，剩 26 個。
 
-測試腳本在容器裡讀 `GET /v1/endpoints`，每個端點、每個模型、白名單上的每個 effort 都送一次：結構化輸出一次；支援純文字的端點另送一次純文字（帶白名單上的第一個 effort）；`audio` 端點的每個音訊模型另送一次帶音檔（`example2.wav`，「おはよう」）；`google` 的 `gemini-3.5-flash` 另測一次非同步模式。共 305 筆，228 筆成功。成功的每一筆都是一次就成功（`attempt_count` 1），模型標籤都對。
+測試腳本在容器裡讀 `GET /v1/endpoints`，每個端點、每個模型、白名單上的每個 effort 都送一次：結構化輸出一次；支援純文字的端點另送一次純文字（帶白名單上的第一個 effort）；`audio` 端點的每個音訊模型另送一次帶音檔（`example2.wav`，「おはよう」）；`google` 的 `gemini-3.5-flash` 另測一次非同步模式。共 305 筆，228 筆成功；Fable 的 20 筆在用量重置後重測都成功，所以最後是 248 筆成功。成功的每一筆都是一次就成功（`attempt_count` 1），模型標籤都對。
 
 | 端點 | 成功 | 失敗 |
 |---|---|---|
 | `anthropic`（14 個模型 × 5 種 effort，加純文字） | 74／84 | 10 |
-| `claude-code`（4 個別名 + 14 個完整 ID，× 5 種 effort） | 70／90 | 20 |
+| `claude-code`（4 個別名 + 14 個完整 ID，× 5 種 effort） | 70／90，重測 Fable 後 90／90 | 20（重測後 0） |
 | `google`（26 個，結構化與純文字；加非同步一次） | 35／53 | 18 |
 | `audio`（26 個，結構化、純文字、帶音檔） | 49／78 | 29 |
 
@@ -1703,6 +1734,7 @@ cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-servic
 |---|---|
 | 抓模型列表（Anthropic `GET /v1/models`、Gemini `models.list`） | 2026-12-03 23:40 左右 |
 | 實測 | 2026-12-03 23:51:54 – 23:58:33 |
+| 重測 `claude-code` 的 Fable 20 筆（用量重置之後） | 2026-12-04 22:26:30 – 22:27:22 |
 
 ✅ 每次都成功；⚠️ 部分 effort 被 API 拒絕（列出不收的值），其他都成功；❌ 全部失敗（寫原因）；— 沒有測（那個端點不提供這個模型）。effort 都是 `low`、`medium`、`high`、`xhigh`、`max` 五種各送一次；純文字帶白名單上的第一個 effort（`low`）。
 
@@ -1713,10 +1745,10 @@ cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-servic
 | `opus` | — | — | ✅ |
 | `sonnet` | — | — | ✅ |
 | `haiku` | — | — | ✅ |
-| `fable` | — | — | ❌ 訂閱的 Fable 用量到上限 |
-| `claude-fable-5` | ✅ | ✅ | ❌ 訂閱的 Fable 用量到上限 |
-| `claude-fable-5-1` | ✅ | ✅ | ❌ 訂閱的 Fable 用量到上限 |
-| `claude-fable-5-2` | ✅ | ✅ | ❌ 訂閱的 Fable 用量到上限 |
+| `fable` | — | — | ✅（2026-12-04 22:26 重測；第一次是 ❌ 訂閱的 Fable 用量到上限） |
+| `claude-fable-5` | ✅ | ✅ | ✅（2026-12-04 22:26 重測；第一次是 ❌ 訂閱的 Fable 用量到上限） |
+| `claude-fable-5-1` | ✅ | ✅ | ✅（2026-12-04 22:26 重測；第一次是 ❌ 訂閱的 Fable 用量到上限） |
+| `claude-fable-5-2` | ✅ | ✅ | ✅（2026-12-04 22:26 重測；第一次是 ❌ 訂閱的 Fable 用量到上限） |
 | `claude-haiku-4-5-20251001` | ❌ 不收 effort | ❌ 不收 effort | ✅ |
 | `claude-haiku-5-5` | ✅ | ✅ | ✅ |
 | `claude-opus-4-5-20251101` | ⚠️ 不收 `xhigh`、`max` | ✅ | ✅ |
@@ -1774,7 +1806,7 @@ Gemini 列表裡沒有測的 23 個（不是一般的文字生成，放進白名
 
 - ❌ 的原因都在模型商那邊，服務回的錯誤碼是對的：404 回 `LLM_CONFIG`，參數或功能不被接受回 `LLM_REJECTED`，不回應回 `LLM_TIMEOUT`。
 - `claude-haiku-4-5-20251001` 經 `anthropic` 端點不收 effort，白名單要寫成不帶 effort 的 `claude-haiku-4-5-20251001`；經命令列帶 effort 卻都成功。
-- `claude-code` 的 Fable 失敗，是因為這個訂閱的 Fable 用量到上限（CLI 說台灣時間 04:00 重置）。同一批模型經 `anthropic` 端點都成功，模型本身沒有問題，重置後要再測一次。
+- `claude-code` 的 Fable 第一次全部失敗，是因為這個訂閱的 Fable 用量到上限（CLI 說台灣時間 04:00 重置）。用量重置後在 2026-12-04 22:26 重測，4 個模型 × 5 種 effort 的 20 筆都一次成功。
 - `gemini-4-neon` 經 API 每次嘗試約 57 秒沒有回應，試 3 次共 300 秒；用 Antigravity 命令列時能用（§14.4）。
 - 帶音檔的 15 個 ✅ 裡，14 個聽寫出「おはよう」（日文），`gemini-3.5-flash-lite` 聽成「早安」（中文）：請求成功，但不適合評日文錄音。
 - `gemini-3.7-flash`、`gemini-3.8-flash` 的結構化輸出要 30 秒左右，其他多半在 10 秒內。
