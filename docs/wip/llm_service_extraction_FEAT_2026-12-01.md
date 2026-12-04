@@ -1913,7 +1913,7 @@ LLM_ANTIGRAVITY_EFFORT=high
 **還要注意的事**
 
 - 靜態檢查（`ready`）只看得出執行檔在不在，看不出有沒有登入。沒登入時第一次生成才會失敗。
-- 測試容器的映像現在是 `fluencytides-v2/llm-service:agy`，是用這次還沒 commit 的工作樹建的；commit 之後再用該 commit 重建一次，標籤才會對得上。
+- 測試容器的映像已換成用 commit `8006734` 建的 `fluencytides-v2/llm-service:8006734`。重建容器後不必重新登入，`agy models` 照樣列得出模型。
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 
