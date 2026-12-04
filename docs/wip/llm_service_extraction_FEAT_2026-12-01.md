@@ -1598,13 +1598,13 @@ networks:
 
 | 事項 | 為什麼還沒驗證 | 什麼時候會知道 |
 |---|---|---|
-| ~~服務的映像建不建得起來~~ | 2026-12-04 已在正式機上建起來，跑成測試容器 `fluencytides-v2-llm-service`（§14.5） | |
-| ~~映像裡的 Claude Code CLI 能不能用 token 認證~~ | 2026-12-04 在測試容器裡真的生成過 70 次（§14.5） | |
+| ~~服務的映像建不建得起來~~ | 2026-12-03 已在正式機上建起來，跑成測試容器 `fluencytides-v2-llm-service`（§14.5） | |
+| ~~映像裡的 Claude Code CLI 能不能用 token 認證~~ | 2026-12-03 在測試容器裡真的生成過 70 次（§14.5） | |
 | `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`。§14.5 的測試容器是另外用 compose 建的，沒有經過這支腳本 | 第一次用它部署正式的服務容器時（§9.0 第 3 步） |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
 | 後端與服務在容器裡接起來跑 | 2026-12-03 已在桌機用 uvicorn 把兩個行程接起來、真的生成過（§14.4）；還沒有在容器與 Docker 網路裡跑過 | §9.0 在正式機布建時 |
-| `anthropic` 類端點的拒答與高 effort（N1） | 2026-12-03 在桌機、2026-12-04 在正式機的測試容器真的呼叫過（§14.4、§14.5），14 個模型的每種 effort 都試過；拒答、被截斷、高 effort 跑很久的情況沒有遇到 | 實際使用時。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
+| `anthropic` 類端點的拒答與高 effort（N1） | 2026-12-03 在桌機與正式機的測試容器真的呼叫過（§14.4、§14.5），14 個模型的每種 effort 都試過；拒答、被截斷、高 effort 跑很久的情況沒有遇到 | 實際使用時。特別要看：拒答時 `stop_details` 有沒有帶到、單次 120 秒的上限在高 effort 下夠不夠 |
 | `openai-native` 類端點真的呼叫一次（N2） | 需要 OpenAI 的 API 金鑰，而且會花錢 | 你定義一個 `openai-native` 端點之後實際生成一張卡。特別要看：後端各種卡片的 schema 是不是都轉得成 strict（轉不成的會在服務的 log 留警告）、推理模型在單次 120 秒內回不回得來 |
 | 後端的映像（拿掉 Claude Code CLI 之後）建不建得起來 | 開發機沒有裝 Docker | `./deploy_remote.sh backend` 時；Dockerfile 這次只有刪除，沒有新增步驟 |
 
@@ -1657,7 +1657,7 @@ sudo grep -n '^STT_LLM_MODEL_NAME=' /DATA/AppData/FluencyTides/backend/.env
 | `/v1/status` 的 `claude-code` 細節裡的 `effort` 是試建客戶端用的值（白名單第一個模型的第一個 effort），不是預設 effort | 只是顯示容易誤會，生成照預設 effort 走 |
 | 預設 effort 沒有設定時，錯誤訊息寫「預設值（`LLM_ENDPOINTS__ANTHROPIC__EFFORT`）不在白名單內」 | 措辭容易誤會成「設了一個錯的值」 |
 
-### 14.5 正式機上的測試容器與全模型實測（2026-12-04）
+### 14.5 正式機上的測試容器與全模型實測（2026-12-03）
 
 **測試容器**
 
@@ -1695,29 +1695,89 @@ cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-servic
 | `google`（26 個，結構化與純文字；加非同步一次） | 35／53 | 18 |
 | `audio`（26 個，結構化、純文字、帶音檔） | 49／78 | 29 |
 
-**能用的**
+**每個模型的結果**
 
-| 端點 | 模型 |
+模型列表會一直變，這張表只代表下面這個時間點：
+
+| 項目 | 時間（台灣時間，UTC+8） |
 |---|---|
-| `anthropic` | `claude-fable-5-2`、`claude-fable-5-1`、`claude-fable-5`、`claude-opus-5-5`、`claude-opus-5`、`claude-opus-4-8`、`claude-opus-4-7`、`claude-sonnet-5-5`、`claude-sonnet-5`、`claude-haiku-5-5`：5 種 effort 都可以。`claude-opus-4-6`、`claude-sonnet-4-6`：不收 `xhigh`。`claude-opus-4-5-20251101`：只收 `low`、`medium`、`high` |
-| `claude-code` | `opus`、`sonnet`、`haiku` 與 Opus、Sonnet、Haiku 的 11 個完整 ID，5 種 effort 都成功（包括 API 不收 effort 的 `claude-haiku-4-5-20251001`），每次 3–8 秒 |
-| `google`、`audio` | `gemini-3-flash-preview`、`gemini-3.1-flash-lite`、`gemini-3.1-flash-lite-preview`、`gemini-3.1-pro-preview`、`gemini-3.1-pro-preview-customtools`、`gemini-3.5-flash`、`gemini-3.5-flash-lite`、`gemini-3.6-flash`、`gemini-3.7-flash`、`gemini-3.8-flash`、`gemini-4-carbon`、`gemini-4-hydrogen`、`gemini-flash-latest`、`gemini-flash-lite-latest`、`gemini-pro-latest`：結構化、純文字、帶音檔都成功 |
-| `google`、`audio`（只有文字） | `gemma-4-26b-a4b-it`、`gemma-4-31b-it`：文字可以，聽不了音檔 |
+| 抓模型列表（Anthropic `GET /v1/models`、Gemini `models.list`） | 2026-12-03 23:40 左右 |
+| 實測 | 2026-12-03 23:51:54 – 23:58:33 |
 
-帶音檔的 15 個模型裡，14 個聽寫出「おはよう」（日文）；`gemini-3.5-flash-lite` 聽成「早安」（中文），不適合評日文錄音。`gemini-3.7-flash`、`gemini-3.8-flash` 的結構化輸出要 30 秒左右，其他多半在 10 秒內。
+✅ 每次都成功；⚠️ 部分 effort 被 API 拒絕（列出不收的值），其他都成功；❌ 全部失敗（寫原因）；— 沒有測（那個端點不提供這個模型）。effort 都是 `low`、`medium`、`high`、`xhigh`、`max` 五種各送一次；純文字帶白名單上的第一個 effort（`low`）。
 
-**不能用的，原因在模型商那邊**
+**Anthropic（`anthropic` 端點用 API 金鑰；`claude-code` 端點用訂閱的命令列）**
 
-服務都回了對的錯誤碼，訊息裡帶著模型商的原文。
+| 模型 | `anthropic` 結構化（5 種 effort） | `anthropic` 純文字 | `claude-code` 結構化（5 種 effort） |
+|---|---|---|---|
+| `opus` | — | — | ✅ |
+| `sonnet` | — | — | ✅ |
+| `haiku` | — | — | ✅ |
+| `fable` | — | — | ❌ 訂閱的 Fable 用量到上限 |
+| `claude-fable-5` | ✅ | ✅ | ❌ 訂閱的 Fable 用量到上限 |
+| `claude-fable-5-1` | ✅ | ✅ | ❌ 訂閱的 Fable 用量到上限 |
+| `claude-fable-5-2` | ✅ | ✅ | ❌ 訂閱的 Fable 用量到上限 |
+| `claude-haiku-4-5-20251001` | ❌ 不收 effort | ❌ 不收 effort | ✅ |
+| `claude-haiku-5-5` | ✅ | ✅ | ✅ |
+| `claude-opus-4-5-20251101` | ⚠️ 不收 `xhigh`、`max` | ✅ | ✅ |
+| `claude-opus-4-6` | ⚠️ 不收 `xhigh` | ✅ | ✅ |
+| `claude-opus-4-7` | ✅ | ✅ | ✅ |
+| `claude-opus-4-8` | ✅ | ✅ | ✅ |
+| `claude-opus-5` | ✅ | ✅ | ✅ |
+| `claude-opus-5-5` | ✅ | ✅ | ✅ |
+| `claude-sonnet-4-6` | ⚠️ 不收 `xhigh` | ✅ | ✅ |
+| `claude-sonnet-5` | ✅ | ✅ | ✅ |
+| `claude-sonnet-5-5` | ✅ | ✅ | ✅ |
 
-| 模型 | 結果 |
+**Google（`google` 是 OpenAI 相容 API；`audio` 是原生 SDK）**
+
+| 模型 | `google` 結構化 | `google` 純文字 | `audio` 結構化 | `audio` 純文字 | `audio` 帶音檔 |
+|---|---|---|---|---|---|
+| `gemini-2.5-flash` | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） |
+| `gemini-2.5-flash-lite` | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） |
+| `gemini-2.5-pro` | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） |
+| `gemini-3-flash-preview` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.1-flash-lite` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.1-flash-lite-preview` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.1-pro-preview` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.1-pro-preview-customtools` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.5-flash` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.5-flash-lite` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.5-transcribe` | ❌ 不收系統提示詞 | ❌ 不收系統提示詞 | ❌ 不收系統提示詞 | ❌ 不收系統提示詞 | ❌ 不收 JSON 模式 |
+| `gemini-3.6-flash` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.7-flash` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-3.8-flash` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-4-argon` | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） | ❌ 已不對新使用者開放（404） |
+| `gemini-4-carbon` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-4-hydrogen` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-4-neon` | ❌ 沒有回應（逾時） | ❌ 沒有回應（逾時） | ❌ 沒有回應（逾時） | ❌ 沒有回應（逾時） | ❌ 沒有回應（逾時） |
+| `gemini-flash-latest` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-flash-lite-latest` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemini-omni-1.1-flash` | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API |
+| `gemini-omni-1.2-flash` | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API |
+| `gemini-omni-flash-preview` | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API | ❌ 只能用 Interactions API |
+| `gemini-pro-latest` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `gemma-4-26b-a4b-it` | ✅ | ✅ | ✅ | ✅ | ❌ 不收音檔 |
+| `gemma-4-31b-it` | ✅ | ✅ | ✅ | ✅ | ❌ 不收音檔 |
+
+Gemini 列表裡沒有測的 23 個（不是一般的文字生成，放進白名單也用不了）：
+
+| 類別 | 模型 |
 |---|---|
-| `claude-haiku-4-5-20251001`（`anthropic`） | `LLM_REJECTED`：這個模型不收 effort。白名單要寫成不帶 effort 的 `claude-haiku-4-5-20251001` |
-| `claude-opus-4-5-20251101` 的 `xhigh`、`max`；`claude-opus-4-6`、`claude-sonnet-4-6` 的 `xhigh`（`anthropic`） | `LLM_REJECTED`：API 回這個模型可用的 effort |
-| `gemini-2.5-flash`、`gemini-2.5-flash-lite`、`gemini-2.5-pro`、`gemini-4-argon` | `LLM_CONFIG`：Google 回 404，已不對新使用者開放 |
-| `gemini-omni-flash-preview`、`gemini-omni-1.1-flash`、`gemini-omni-1.2-flash` | `LLM_REJECTED`：只能用 Interactions API |
-| `gemini-3.5-transcribe` | `LLM_REJECTED`：不收系統提示詞（developer instruction），也不收 JSON 模式 |
-| `gemini-4-neon` | `LLM_TIMEOUT`：每次嘗試約 57 秒沒有回應，試 3 次共 300 秒。用 Antigravity 命令列時能用（§14.4），經 API 不行 |
+| 語音合成 | `gemini-2.5-flash-preview-tts`、`gemini-2.5-pro-preview-tts`、`gemini-3.1-flash-tts-preview`、`gemini-3.8-flash-tts`、`gemini-3.8-flash-lite-tts` |
+| 圖片 | `gemini-2.5-flash-image`、`gemini-3-pro-image-preview`、`gemini-3-pro-image`、`gemini-3.1-flash-image-preview`、`gemini-3.1-flash-image`、`gemini-3.1-flash-lite-image`、`nano-banana-pro-preview`、`gemini-nano-banana-2.1` |
+| 音樂 | `lyria-3-clip-preview`、`lyria-3-pro-preview`、`lyria-3.5` |
+| 機器人、電腦操作 | `gemini-robotics-er-2-preview`、`gemini-2.5-computer-use-preview-10-2025` |
+| 代理與研究（只走 Interactions API） | `antigravity-preview-05-2026`、`antigravity-preview-09-2026`、`antigravity-preview-latest`、`deep-research-max-preview-04-2026`、`deep-research-preview-04-2026` |
+
+讀表時要注意：
+
+- ❌ 的原因都在模型商那邊，服務回的錯誤碼是對的：404 回 `LLM_CONFIG`，參數或功能不被接受回 `LLM_REJECTED`，不回應回 `LLM_TIMEOUT`。
+- `claude-haiku-4-5-20251001` 經 `anthropic` 端點不收 effort，白名單要寫成不帶 effort 的 `claude-haiku-4-5-20251001`；經命令列帶 effort 卻都成功。
+- `claude-code` 的 Fable 失敗，是因為這個訂閱的 Fable 用量到上限（CLI 說台灣時間 04:00 重置）。同一批模型經 `anthropic` 端點都成功，模型本身沒有問題，重置後要再測一次。
+- `gemini-4-neon` 經 API 每次嘗試約 57 秒沒有回應，試 3 次共 300 秒；用 Antigravity 命令列時能用（§14.4）。
+- 帶音檔的 15 個 ✅ 裡，14 個聽寫出「おはよう」（日文），`gemini-3.5-flash-lite` 聽成「早安」（中文）：請求成功，但不適合評日文錄音。
+- `gemini-3.7-flash`、`gemini-3.8-flash` 的結構化輸出要 30 秒左右，其他多半在 10 秒內。
 
 **測出來、服務這邊要處理的事**
 
