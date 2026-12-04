@@ -8,6 +8,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 import scripts.common.env  # noqa: F401  # 載入 .env，供 app.core.config 使用
 
 from scripts.local_anki.common import migrate_official_zh as mig
@@ -341,3 +343,49 @@ class TestWriteChecked:
         fake.sync = sync_failing_second
         assert _write(fake, tmp_path, self.UPDATES, self.EXPECTED) == mig.EXIT_SYNC_AFTER_FAILED
         assert fake.values[(1, "Translation")] == "n1"
+
+
+class TestApplyManual:
+    """手動指定的翻譯只補自動比對沒動的部分。Manual entries fill only what matching left."""
+
+    def _setup(self):
+        report = mig.MigrationReport()
+        dialog = _dialog(_turn("「い」", "LLM乙"), _turn("「ん」", "LLM?", target=True))
+        auto = _dialog(_turn("「い」", "「乙」"), _turn("「ん」", "LLM?", target=True))
+        report.changes.append(mig.FieldChange(10, "Dialog_JSON", dialog, auto, 1, 100, "jp_verb_pair", "configured",
+                                              [{"index": 0, "speaker": "柊史", "text": "「い」", "old": "LLM乙",
+                                                "new": "「乙」"}]))
+        report.unmatched.append((10, 1, "「ん」"))
+        report.skipped.append((11, "cloze", "Full_Sentence_HTML 和目標句的日文對不上"))
+        report.counts["cloze_skip"] = 1
+        notes = {10: _note(10, "M", Dialog_JSON=dialog), 11: _note(11, "M", Translation="LLM", Full_Sentence_HTML="x")}
+        records = {10: mig.LogRecord(1, 100, "jp_verb_pair", 10, 11), 11: mig.LogRecord(1, 100, "jp_verb_pair", 10, 11)}
+        return report, notes, records
+
+    def test_fills_an_unmatched_turn_and_a_skipped_cloze(self):
+        """補上對不上的句子與跳過的 Cloze。Fill an unmatched turn and a skipped Cloze."""
+        report, notes, records = self._setup()
+        mig.apply_manual(report, notes, records, [
+            {"note_id": 10, "field": "Dialog_JSON", "turn": 1, "text": "「ん」", "translation": "「嗯」"},
+            {"note_id": 11, "field": "Translation", "translation": "「嗯」"},
+        ])
+        ctx = next(c for c in report.changes if c.note_id == 10)
+        assert [t["translation"] for t in json.loads(ctx.new)] == ["「乙」", "「嗯」"]
+        assert ctx.turns[-1]["manual"] is True
+        cloze = next(c for c in report.changes if c.note_id == 11)
+        assert (cloze.old, cloze.new, cloze.context_size) == ("LLM", "「嗯」", "manual")
+        assert report.unmatched == [] and report.skipped == [] and report.counts["cloze_skip"] == 0
+
+    def test_refuses_a_turn_whose_japanese_differs(self):
+        """日文不同就整個拒絕。A different Japanese text is refused."""
+        report, notes, records = self._setup()
+        with pytest.raises(ValueError, match="日文"):
+            mig.apply_manual(report, notes, records,
+                             [{"note_id": 10, "field": "Dialog_JSON", "turn": 1, "text": "「ちがう」", "translation": "x"}])
+
+    def test_refuses_to_override_an_automatic_change(self):
+        """不可蓋掉自動換過的句子。An automatic change cannot be overridden."""
+        report, notes, records = self._setup()
+        with pytest.raises(ValueError, match="自動"):
+            mig.apply_manual(report, notes, records,
+                             [{"note_id": 10, "field": "Dialog_JSON", "turn": 0, "text": "「い」", "translation": "x"}])

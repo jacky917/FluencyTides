@@ -142,8 +142,10 @@ class FieldChange:
             目標台詞
         card_type: the card type
             卡片類型
-        context_size: ``"configured"`` or ``"wide"``, the context that matched
-            對上的是哪一種前後文：``"configured"``（設定的行數）或 ``"wide"``（較寬）
+        context_size: ``"configured"`` or ``"wide"``, the context that matched,
+            or ``"manual"`` when only manual entries changed the field
+            對上的是哪一種前後文：``"configured"``（設定的行數）或 ``"wide"``（較寬）；
+            只有手動項目改到這個欄位時為 ``"manual"``
         turns: for ``Dialog_JSON``, the replaced turns with their old and new
             translation; empty for ``Translation``
             ``Dialog_JSON`` 被換掉的句子與改前、改後翻譯；``Translation`` 為空
@@ -608,6 +610,108 @@ async def plan_record(
                     nid, CLOZE_FIELD, old, best.new, record.log_id, record.line_id, record.card_type, best_label))
 
 
+def apply_manual(
+    report: MigrationReport,
+    notes: dict[int, object],
+    records: dict[int, LogRecord],
+    entries: list[dict],
+) -> None:
+    """Add translations chosen by hand for turns and notes the matching left alone.
+
+    把手動選定的翻譯，加到比對時沒動的句子與筆記上。
+
+    Each entry names a note and a field. A ``Dialog_JSON`` entry also
+    names a ``turn`` and its Japanese ``text``, which must equal the
+    turn's text exactly; a ``Translation`` entry sets the Cloze note's
+    translation. An entry may only cover what the automatic matching did
+    not change, so a mistake in the file cannot overwrite a matched turn.
+    Resolved turns leave ``report.unmatched`` and notes they complete
+    leave ``report.skipped``; the turns are marked ``"manual": true``.
+
+    每一筆指定筆記與欄位。``Dialog_JSON`` 的項目還要指定 ``turn`` 與那句的日文 ``text``，
+    必須和卡片上那句完全相同；``Translation`` 的項目設定 Cloze 筆記的翻譯。項目只能涵蓋
+    自動比對沒改的部分，所以檔案寫錯也蓋不到已對上的句子。處理掉的句子從
+    ``report.unmatched`` 移除，補齊的筆記從 ``report.skipped`` 移除；這些句子標記
+    ``"manual": true``。
+
+    Args:
+        report: the planned report, changed in place
+            規劃好的報告，就地修改
+        notes: the notes read from Anki, by id
+            從 Anki 讀到的筆記，以 ID 為鍵
+        records: each child note id mapped to its ``card_gen_log`` record
+            每張子卡的 ID 對應它的 ``card_gen_log`` 紀錄
+        entries: the manual entries, each with ``note_id``, ``field``,
+            ``translation``, and for ``Dialog_JSON`` ``turn`` and ``text``
+            手動項目，每筆有 ``note_id``、``field``、``translation``；
+            ``Dialog_JSON`` 另有 ``turn`` 與 ``text``
+
+    Raises:
+        ValueError: if an entry does not fit the cards: an unknown note or
+            field, a turn whose text differs, a turn or Cloze note already
+            changed automatically, or a field whose JSON would not round-trip
+            若有項目和卡片對不上：筆記或欄位不認得、句子日文不同、句子或 Cloze 已被自動
+            改過，或欄位的 JSON 無法原樣轉回
+    """
+    changes = {(c.note_id, c.field): c for c in report.changes}
+    by_note: dict[tuple[int, str], list[dict]] = {}
+    for e in entries:
+        nid, name = int(e["note_id"]), e["field"]
+        if name not in (DIALOG_FIELD, CLOZE_FIELD):
+            raise ValueError(f"手動項目的欄位 {name} 不認得（note {nid}）")
+        if nid not in notes or nid not in records:
+            raise ValueError(f"手動項目的 note {nid} 不在這次處理的子卡裡")
+        if not e.get("translation"):
+            raise ValueError(f"手動項目 note {nid} 沒有翻譯")
+        by_note.setdefault((nid, name), []).append(e)
+
+    resolved: set[tuple[int, int]] = set()
+    for (nid, name), group in by_note.items():
+        record, current = records[nid], field_value(notes[nid], name)
+        if current is None:
+            raise ValueError(f"note {nid} 沒有 {name} 欄位")
+        existing = changes.get((nid, name))
+        if name == CLOZE_FIELD:
+            if existing is not None or len(group) != 1:
+                raise ValueError(f"note {nid} 的 Cloze 已被自動改過，或手動項目不只一筆")
+            ch = FieldChange(nid, name, current, group[0]["translation"], record.log_id, record.line_id,
+                             record.card_type, "manual")
+            report.changes.append(ch)
+            report.counts["manual_cloze"] += 1
+        else:
+            if existing is None and json.dumps(json.loads(current), ensure_ascii=False) != current:
+                raise ValueError(f"note {nid} 的 Dialog_JSON 無法原樣轉回，不手動修改")
+            turns = json.loads(existing.new if existing else current)
+            auto = {t["index"] for t in existing.turns} if existing else set()
+            manual_turns = []
+            for e in group:
+                i = int(e["turn"])
+                if not 0 <= i < len(turns) or turns[i].get("text") != e["text"]:
+                    raise ValueError(f"note {nid} 第 {i} 句的日文和手動項目不同")
+                if i in auto:
+                    raise ValueError(f"note {nid} 第 {i} 句已被自動換過，不可手動指定")
+                manual_turns.append({"index": i, "speaker": turns[i].get("speaker", ""), "text": e["text"],
+                                     "old": turns[i].get("translation", ""), "new": e["translation"],
+                                     "manual": True})
+                turns[i]["translation"] = e["translation"]
+                resolved.add((nid, i))
+            new = json.dumps(turns, ensure_ascii=False)
+            if existing is not None:
+                existing.new = new
+                existing.turns.extend(manual_turns)
+            else:
+                report.changes.append(FieldChange(nid, name, current, new, record.log_id, record.line_id,
+                                                  record.card_type, "manual", manual_turns))
+            report.counts["manual_turns"] += len(manual_turns)
+        if name == CLOZE_FIELD and any(s[0] == nid for s in report.skipped):
+            report.counts["cloze_skip"] -= 1
+        report.skipped = [s for s in report.skipped if s[0] != nid]
+
+    report.unmatched = [u for u in report.unmatched if (u[0], u[1]) not in resolved]
+    report.counts["turns_unmatched"] = len(report.unmatched)
+    report.counts["context_notes_partial"] = len({u[0] for u in report.unmatched})
+
+
 def drop_duplicate_notes(records: list[LogRecord], report: MigrationReport) -> list[LogRecord]:
     """Leave out notes that more than one record points to.
 
@@ -694,6 +798,7 @@ def summarize(report: MigrationReport) -> list[str]:
         f"用設定行數對上 {c['context_size_configured']}、用較寬前後文對上 {c['context_size_wide']}",
         f"Cloze 筆記：換成官方 {c['cloze_change']}、已是官方 {c['cloze_unchanged']}、"
         f"保留 LLM {c['cloze_kept']}、跳過 {c['cloze_skip']}",
+        f"手動指定：Context 句子 {c['manual_turns']}、Cloze {c['manual_cloze']}",
         f"整張不動的筆記：{len(report.skipped)} 張",
         *(f"    {reason}: {n}" for reason, n in Counter(r for _, _, r in report.skipped).most_common()),
         f"子牌組裡沒有紀錄指向的筆記（不處理）：{len(report.orphans)} 張",
@@ -813,6 +918,9 @@ async def run(args: argparse.Namespace) -> int:
                 await plan_record(record, notes, cache, models, report)
                 if i % 500 == 0:
                     print(f"   已規劃 {i}/{len(records)} 筆")
+        if args.manual:
+            by_child = {n: r for r in records for n in (r.context_note_id, r.cloze_note_id) if n is not None}
+            apply_manual(report, notes, by_child, json.loads(Path(args.manual).read_text(encoding="utf-8")))
         if only is None:
             decks = [d for p in registry.values() for d in child_decks(p.root_deck, game.title_ja_jp)]
             referenced = {n for r in records for n in (r.context_note_id, r.cloze_note_id) if n is not None}
@@ -854,6 +962,8 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=30, help="報告裡每種欄位隨機列出幾筆改前／改後（預設 30）")
     parser.add_argument("--out", default=str(_DEFAULT_OUT_DIR),
                         help="計畫檔、報告與進度檔的資料夾（預設在 build/ 底下）")
+    parser.add_argument("--manual", default=None,
+                        help="手動選定翻譯的 JSON 檔（比對時沒動的句子與筆記；格式見 apply_manual）")
     parser.add_argument("--execute", action="store_true", help="正式寫入 Anki；沒有這個參數一律只乾跑")
     args = parser.parse_args()
     if sys.platform == "win32":
