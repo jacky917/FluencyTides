@@ -26,11 +26,14 @@ services:
       - LOG_FILE_PATH=/app/logs/llm-service.log
       - LLM_CLAUDE_CODE_AUDIT_DIR=/app/logs/claude_code_audit
       - LLM_ANTIGRAVITY_AUDIT_DIR=/app/logs/antigravity_audit
+      # agy 的工作目錄；它旁邊的 antigravity_workdir_home 是呼叫 agy 時的 HOME，登入憑證檔就在裡面，
+      # 所以要放在掛出去的 /app/state 下，重建容器後不必重新登入
+      - LLM_ANTIGRAVITY_WORKDIR=/app/state/antigravity_workdir
 
     volumes:
       # log 與命令列呼叫的審計紀錄（完整的提示詞與回答）。容器以 uid 1000 執行，主機的目錄要讓它可以寫
       - /DATA/AppData/LLMService/logs:/app/logs
-      # 預設模型的狀態檔；之後 Codex 的登入憑證也在這裡，所以目錄權限要收緊
+      # 預設模型的狀態檔，以及 agy 的登入憑證（之後 Codex 的也會在這裡），所以目錄權限要收緊
       - /DATA/AppData/LLMService/state:/app/state
 
     # 每次命令列呼叫是一個數百 MB 的行程。主機記憶體吃緊的話可以加上限，數值要配合

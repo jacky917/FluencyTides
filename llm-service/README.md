@@ -33,7 +33,9 @@
 | `claude-code` | Claude Code 命令列（訂閱帳號） | 有 | 還沒有 | 沒有 | 有 |
 | `antigravity` | Antigravity 命令列（訂閱帳號） | 有 | 還沒有 | 沒有 | 有 |
 
-`anthropic` 與 `openai-native` 是新寫的，還沒有對真的 API 呼叫過；命令列類的純文字輸出還沒有驗證過，所以不開放。
+`openai-native` 是新寫的，還沒有對真的 API 呼叫過（`anthropic` 在 2026-12-03 實測過）；命令列類的純文字輸出還沒有驗證過，所以不開放。
+
+兩個命令列都裝在服務的映像裡。`claude-code` 用 `.env` 裡的 token 認證；`antigravity` 要在每台主機的容器裡用 Google 帳號登入一次，憑證存在掛出去的 `state/` 目錄。步驟見 `docs/wip/llm_service_extraction_FEAT_2026-12-01.md` §14.6。
 
 ## 開發
 

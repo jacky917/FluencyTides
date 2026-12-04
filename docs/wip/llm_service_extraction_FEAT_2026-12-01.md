@@ -902,7 +902,7 @@ sudo cp -p /DATA/AppData/FluencyTides/backend/.env /DATA/AppData/FluencyTides/ba
 | `~/.claude` | 不掛 volume | 用 token 認證是無狀態的 〔讀：`claude_cli_in_container` §3 D4〕 |
 | CLI 工作目錄 | 容器內的專用空目錄，不掛 volume | 現在預設在 `backend/.claude_code_workdir` 〔讀：`cli_base.py:418-434`〕；服務裡改成自己的路徑 |
 | 審計目錄 | 掛到主機 `/DATA/AppData/LLMService/logs/` | 三個檔的內容不變；`meta.json` 多記 `request_id`、呼叫的應用、`metadata`（多欄位，舊欄位不動） |
-| antigravity | **未定**（§12 D11） | 容器裡能不能認證沒有驗證過 |
+| antigravity | 服務的映像；登入憑證在 `state/` 底下（§14.6） | 2026-12-04 實測容器裡可以用訂閱帳號登入，憑證以檔案存在 `LLM_ANTIGRAVITY_WORKDIR` 旁的 HOME 裡，要你在每台主機登入一次 |
 | Codex CLI 執行檔（N3） | 服務的映像 | 安裝方式實作時確認 |
 | Codex 的登入憑證 `auth.json`（N3） | 掛進容器的可寫 volume（`LLM_CODEX_HOME`） | 內容等同訂閱憑證。CLI 會自己更新這個檔，所以不能唯讀，也不能和桌機共用同一份登入（§2.1.1） |
 | 預設模型的狀態檔 | 掛到主機 `/DATA/AppData/LLMService/state/` | 沒有機密，只有端點 ID 與模型名（§4.10） |
@@ -1381,7 +1381,7 @@ networks:
 |---|---|---|---|
 | R1 | **訂閱 CLI 的使用邊界** | 高 | 程式自己的說明把「常駐 daemon、對外網路 endpoint、供第三方使用」列為禁止形態（§2.7 第 6 點）。現在的容器版後端已經是常駐的；拆成獨立服務、開給其他應用，會更靠近那段話。官方文件說 `setup-token` 的用途是 CI 與腳本 〔讀：`claude_cli_in_container` §5.5；〔查〕〕，但「排程或常駐的自動化算不算在訂閱條款內」這次查不到明確的答案 〔查〕。**這要你自己看過目前的條款再決定。** N3 之後，同樣的問題也適用在用 ChatGPT 訂閱登入的 Codex CLI：官方有一份在 CI 用訂閱登入的指引 〔查〕，但那不等於條款允許把它放在常駐的共用服務後面，同樣要你自己確認。設計上的對策：CLI 端點預設只開給 FluencyTides 的 key（§6.3）；服務不對外；只接你自己的應用 |
 | R2 | **服務掛了，所有要模型的功能一起停** | 高 | 現在模型的呼叫在後端行程裡，故障範圍就是後端本身；拆完多一個會壞的東西。對策：`restart: unless-stopped`；後端啟動不依賴服務；錯誤是 `LLM_UNREACHABLE`，TG 與網頁已經有對應的訊息；儀表板顯示服務的狀態；Whisper 不搬，所以 `stt_diff` 還能評分 |
-| R3 | antigravity 在容器裡不能用 | 中 | 現在就不能（映像沒裝，憑證在 Windows keyring）。拆完之後要用它，得在桌機上跑一份服務，或確認 Linux 上的認證方式。不解決也不會比現在差；但你要的是三家的命令列都能用（§2.1.1），所以這一項要排時間實測，不能一直放著（§12 D11） |
+| R3 | antigravity 在容器裡不能用 | 中 | 現在就不能（映像沒裝，憑證在 Windows keyring）。拆完之後要用它，得在桌機上跑一份服務，或確認 Linux 上的認證方式。不解決也不會比現在差；但你要的是三家的命令列都能用（§2.1.1），所以這一項要排時間實測，不能一直放著（§12 D11）。**2026-12-04 已解決**：agy 裝進映像、在容器裡登入並實測成功（§14.6） |
 | R4 | 兩邊版本不一致 | 中 | 服務先部署、後端後部署時，中間有一段新舊混用。對策：契約只做相容的變更；後端啟動時讀 `contract_version`，太舊就記 ERROR；有破壞性變更時先讓服務同時支援新舊 |
 | R5 | 多一跳 | 低 | 延遲：同一個 Docker 網路內是毫秒級，模型本身是秒到分鐘。音檔會多複製一次（幾百 KB）。真正的代價是連線：長連線中斷結果就丟（§4.8） |
 | R6 | 兩份 `.env` | 中 | 機密分在兩個檔，改設定要想清楚是哪一邊。2026-08-28 的事故就是兩份 `.env` 不一致造成的 〔讀：`claude_cli_in_container` §1〕。對策：金鑰只在服務那一份；後端那一份只剩端點 ID 與模型名；`/v1/endpoints` 讓後端看得到服務實際的設定，標籤每次比對（§7.4） |
@@ -1443,7 +1443,7 @@ networks:
 | D8 | 模型別名 | **不做**（§6.4） | 做，但別名一定解析成明確的值並在回應裡回實際的值 |
 | D9 | FluencyTides 的 `.env` 那一層預設放哪 | **先留在後端**：`LLM_PROVIDER`、`LLM_MODEL_NAME` 的意思變成預設的端點 ID 與模型（§6.1）。服務的預設模型（§4.10）先給其他應用用，FluencyTides 照舊每個請求都明確帶模型（§7.1） | 後端的第三層改讀服務的預設（先 `GET /v1/defaults`，再把值明確帶在請求裡）：少一個要對齊的地方，但 FluencyTides 的三個預設對不上服務的兩格，要先整理 |
 | D10 | **訂閱 CLI 的端點開給誰**（`claude-code`、`antigravity`、N3 之後的 `codex`） | 預設**只開給 FluencyTides**；服務不對外。請你先看過 Anthropic 與 OpenAI 目前的訂閱條款（§10 R1） | CLI 端點不放進服務、留在後端（那就不是「完整拆出去」）；開給所有自己的應用 |
-| D11 | antigravity 怎麼部署 | 服務的程式照搬、照樣支援它。**有服務的映像之後實測一次**容器裡能不能認證（只確認登入狀態、不生成；要你同意，也要你配合登入）。映像什麼時候有，看 D22。不行的話，要用它時在桌機上跑一份服務 | 先不管，維持「只在桌機能用」；或這次不搬 antigravity |
+| D11 | antigravity 怎麼部署 | 服務的程式照搬、照樣支援它。**有服務的映像之後實測一次**容器裡能不能認證（只確認登入狀態、不生成；要你同意，也要你配合登入）。映像什麼時候有，看 D22。不行的話，要用它時在桌機上跑一份服務。**2026-12-04 實測可行**：裝進服務的映像，你在每台主機用 Google OAuth 登入一次，憑證存在 `state/` 底下（§14.6） | 先不管，維持「只在桌機能用」；或這次不搬 antigravity |
 | D12 | 純文字生成何時做 | **L5**，而且 CLI 兩項要實測後才知道做不做得到（§4.3） | 提前；或等真的有應用要用再做 |
 | D13 | 聽音檔的三種送法之間的差異 | **逐字保留**現在的擺法，只接受 §4.4 列的兩處不得不變的地方 | 趁機統一（例如 Gemini 也改用系統提示）：比較乾淨，但評分的結果可能跟著變，要另外比對 |
 | D14 | 設定錯誤從「建客戶端時」變成「呼叫時」才出現（§7.6） | **接受**；寫入設定前仍然用 `/v1/check` 檢查 | 每次建客戶端都先打一次 `/v1/check`：行為和現在完全一樣，但每次生成多一個請求 |
@@ -1600,6 +1600,7 @@ networks:
 |---|---|---|
 | ~~服務的映像建不建得起來~~ | 2026-12-03 已在正式機上建起來，跑成測試容器 `fluencytides-v2-llm-service`（§14.5） | |
 | ~~映像裡的 Claude Code CLI 能不能用 token 認證~~ | 2026-12-03 在測試容器裡真的生成過 70 次（§14.5） | |
+| ~~antigravity 在容器裡能不能認證（D11）~~ | 2026-12-04 把 agy 裝進映像、你在測試容器裡登入，20 種組合都生成成功（§14.6） | |
 | `deploy_remote.sh` 新加的 `llm-service` 目標 | 只做過語法檢查（`bash -n`）與 `--help`。§14.5 的測試容器是另外用 compose 建的，沒有經過這支腳本 | 第一次用它部署正式的服務容器時（§9.0 第 3 步） |
 | CI 的 `llm-service-docker` 與部署步驟 | 這兩項只在 `main` 跑 | `v2` 合回 `main` 的那一次 |
 | Portainer 接手腳本建的服務容器（stack 名稱和 compose 的 `name:` 相同） | 沒有試過 | `v2` 合回 `main` 之後建 stack 時 |
@@ -1821,6 +1822,98 @@ Gemini 列表裡沒有測的 23 個（不是一般的文字生成，放進白名
 | `/v1/status` 的 `claude-code` 細節裡 `effort` 是 `low` | 和 §14.4 的第 3 點相同：那是試建客戶端用的值，不是預設的 `medium` | 已修：`effort` 改成顯示端點的預設值（`router.py` 的 `_cli_detail`） |
 
 完整的結果（一筆一行）在正式機的 `/DATA/AppData/FluencyTides-v2/llm-service/logs/matrix-20261204-005154.jsonl`。
+
+### 14.6 Antigravity 命令列裝進映像、在容器裡登入與實測（2026-12-04）
+
+你說「裝進映像測試」之後做的。結論：**容器裡可以用訂閱帳號登入，20 種模型與 effort 的組合全部生成成功**。
+
+**怎麼裝**
+
+服務的 `Dockerfile` 多了一層，用官方安裝腳本以 `apiuser` 裝到 `~/.local/bin/agy`。裝到的是 1.5.24，執行檔約 290 MB。官方沒有提供指定版本的方式，所以每次重建映像都會裝到當下的最新版。映像另外設 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，避免它在容器裡自己升級。
+
+```dockerfile
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+```
+
+**登入憑證放哪裡**
+
+官方文件說 Linux 上的憑證存在系統 keyring（D-Bus 的 Secret Service）。容器裡沒有 D-Bus，實測 agy 會自己改用檔案，log 裡寫的是：
+
+```text
+Using file-based token storage because no D-Bus session bus detected
+```
+
+服務呼叫 agy 時會把 HOME 換成 `<LLM_ANTIGRAVITY_WORKDIR>_home`（避免讀到主機使用者的設定），憑證檔就寫在這個 HOME 裡。所以 `docker-compose.yml` 把工作目錄固定成掛出去的 `/app/state/antigravity_workdir`。這樣憑證在主機上，重建容器不必重新登入。登入後的憑證檔（權限都是 600）：
+
+```text
+<state>/antigravity_workdir_home/.gemini/antigravity-cli/antigravity-oauth-token
+<state>/antigravity_workdir_home/.config/antigravity/credential-user-scope
+```
+
+`<state>` 在測試容器是 `/DATA/AppData/FluencyTides-v2/llm-service/state`，正式的服務是 `/DATA/AppData/LLMService/state`。這兩個檔等同訂閱憑證，`state/` 目錄要維持只有 uid 1000 能讀。
+
+**怎麼登入（要你自己做，一台主機一次）**
+
+在自己的電腦上用 SSH 連進容器，以服務用的那個 HOME 啟動 agy。測試容器的指令是：
+
+```powershell
+ssh -t -o IdentitiesOnly=yes -i "C:\Users\forip\Desktop\WorkSpace\key\192.168.50.172\private(openssh).ppk" root@192.168.50.172 docker exec -it -e HOME=/app/state/antigravity_workdir_home fluencytides-v2-llm-service agy
+```
+
+正式的服務把容器名換成 `fluencytides-llm-service`。畫面上選 `1. Google OAuth`，agy 會印出一個網址；在自己的瀏覽器打開、登入 Google 帳號，再把瀏覽器顯示的授權碼貼回終端機。看到登入成功就可以離開。
+
+`/app/state/antigravity_workdir_home` 不存在時，先在容器裡建好它：
+
+```bash
+docker exec fluencytides-v2-llm-service mkdir -p /app/state/antigravity_workdir /app/state/antigravity_workdir_home
+```
+
+確認登入狀態、看額度用的兩個指令都不會生成內容：
+
+```bash
+docker exec -e HOME=/app/state/antigravity_workdir_home fluencytides-v2-llm-service sh -c "cd /app/state/antigravity_workdir && agy models && agy usage"
+```
+
+**實測結果**
+
+時間是台灣時間 2026-12-04 22:54:12 到 22:55:47。模型清單是同一天 22:50 左右 `agy models` 列出來的；清單會變，要加模型前先重跑一次 `agy models`。每一筆都是 `/v1/structured` 生成同一張單字卡（猫／ねこ／貓）。`--model` 給基底名，effort 另外傳（§D8 的實測紀錄）。三個 orchestrator 在 `agy models` 裡沒有 effort 的後綴，所以白名單不寫 effort，呼叫時也不傳 `--effort`。
+
+| 模型 | low | medium | high | xhigh | 不傳 effort |
+|---|---|---|---|---|---|
+| `gemini-4-neon` | ✅ 6.9 秒 | ✅ 11.0 秒 | ✅ 7.2 秒 | ✅ 11.0 秒 | |
+| `gemini-4-carbon` | ✅ 6.5 秒 | ✅ 8.3 秒 | ✅ 47.8 秒 | （沒有這一檔） | |
+| `gemini-4-hydrogen` | ✅ 5.7 秒 | ✅ 5.0 秒 | ✅ 6.5 秒 | ✅ 8.0 秒 | |
+| `gemini-pro-orchestrator-neon` | | | | | ✅ 10.9 秒 |
+| `gemini-pro-orchestrator` | | | | | ✅ 13.2 秒 |
+| `gemini-pro-orchestrator-argon` | | | | | ✅ 11.2 秒 |
+| `claude-opus-5-5` | ✅ 4.5 秒 | ✅ 4.3 秒 | ✅ 4.7 秒 | （沒有這一檔） | |
+| `claude-sonnet-5-5` | ✅ 4.1 秒 | ✅ 4.6 秒 | ✅ 4.3 秒 | （沒有這一檔） | |
+
+20 筆全部成功。`gemini-4-neon` 經 Gemini API 金鑰會逾時（§14.5），經 antigravity 則四檔都正常。工作目錄沒有留下檔案，log 沒有 antigravity 的警告，審計紀錄 20 筆。
+
+額度（`agy usage`，測試前 → 測試後）：
+
+| 額度 | 測試前 | 測試後 |
+|---|---|---|
+| Gemini 模型，每週 | 剩 51% | 剩 44% |
+| Gemini 模型，每 5 小時 | 剩 100% | 剩 93% |
+| Claude 與 GPT 模型，每週 | 剩 50% | 剩 45% |
+| Claude 與 GPT 模型，每 5 小時 | 剩 100% | 剩 91% |
+
+測試容器的 `.env` 現在的白名單（改之前備份成 `.env.bak_20261204_agy`）：
+
+```text
+LLM_ANTIGRAVITY_MODELS=["gemini-4-neon@low|medium|high|xhigh", "gemini-4-carbon@low|medium|high", "gemini-4-hydrogen@low|medium|high|xhigh", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "claude-opus-5-5@low|medium|high", "claude-sonnet-5-5@low|medium|high"]
+LLM_ANTIGRAVITY_EFFORT=high
+```
+
+完整的結果在正式機的 `/DATA/AppData/FluencyTides-v2/llm-service/logs/matrix-20261204-235413.jsonl`。
+
+**還要注意的事**
+
+- 靜態檢查（`ready`）只看得出執行檔在不在，看不出有沒有登入。沒登入時第一次生成才會失敗。
+- 測試容器的映像現在是 `fluencytides-v2/llm-service:agy`，是用這次還沒 commit 的工作樹建的；commit 之後再用該 commit 重建一次，標籤才會對得上。
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 

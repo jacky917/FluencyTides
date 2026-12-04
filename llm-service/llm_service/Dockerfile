@@ -42,6 +42,16 @@ ENV PATH="/home/apiuser/.local/bin:${PATH}"
 # 停用 CLI 的背景自動更新：版本由映像重建統一管理
 ENV DISABLE_AUTOUPDATER=1
 
+# 6.6 Antigravity CLI（antigravity 端點的執行檔 agy）
+#   - 官方安裝腳本，以 apiuser 裝到 ~/.local/bin/agy（約 290 MB）；官方沒有提供指定版本的方式，裝的是當下的最新版
+#   - 認證：容器裡沒有 D-Bus，agy 會自動改用檔案存登入憑證（2026-12-04 實測 1.5.24）。
+#     服務呼叫 agy 時把 HOME 換成 <LLM_ANTIGRAVITY_WORKDIR>_home，憑證檔也在那裡，
+#     所以 compose 把工作目錄放在掛出去的 /app/state 下，登入一次、重建容器後還在。
+#     登入步驟見 docs/wip/llm_service_extraction_FEAT_2026-12-01.md §14.6
+#   - 停用自動更新：版本由映像重建統一管理（agy 自己升級過一次，旗標行為跟著變）
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+
 # 7. 原始碼，交給非 root 使用者；log 與狀態目錄先建好（沒有掛 volume 時也能寫）
 USER root
 COPY . .
