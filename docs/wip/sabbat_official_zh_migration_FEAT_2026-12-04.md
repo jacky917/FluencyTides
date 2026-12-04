@@ -4,7 +4,7 @@
 |---|---|
 | **創建日期** | 2026-12-04 |
 | **性質** | 範本內容更新＋一次性 Anki 資料遷移（附還原） |
-| **狀態** | ✅ 完成：世界觀範本與新卡設定（`e0c924d`）；既有卡片已遷移（2026-12-04 寫入 Anki） |
+| **狀態** | ✅ 完成：世界觀範本與新卡設定（`e0c924d`）；既有卡片已遷移（2026-12-04 寫入 Anki）；遷移與還原腳本確認無誤後已移除（2026-12-05，見 §9） |
 | **前置** | `docs/wip/official_zh_translation_FEAT_2026-12-02.md`（新產的子卡改用官方中文，先只開千恋＊万花） |
 | **範圍** | `backend/app/templates/prompts/worldviews/サノバウィッチ.j2`、新遷移腳本與還原腳本、`JP_OFFICIAL_ZH_GAMES` 預設值、測試 |
 | **不動** | 其他遊戲的範本、共用提示詞、後端組卡邏輯、Anki 筆記類型與模板、`Summary`／`Conjugation_Explanation`／`Verb_Analysis_JSON` 等 LLM 寫的欄位、`Dialog_JSON` 的說話者與日文 |
@@ -122,10 +122,24 @@ cd backend; python scripts/local_anki/common/migrate_official_zh.py --game Sabba
 ```
 
 - 寫入、讀回核對並同步 12,017 個欄位（Context 6,012、Cloze 6,005），結束碼 0。
-- 備份（計畫檔）：`build/sabbat_official_zh_20261204/plan_20261204_234238.json`；要還原時先乾跑：
+- 備份（計畫檔）：`build/sabbat_official_zh_20261204/plan_20261204_234238.json`；要還原時先取回腳本（見 §9），再乾跑：
 
 ```powershell
 cd backend; python scripts/local_anki/common/restore_official_zh.py --backup ../build/sabbat_official_zh_20261204/plan_20261204_234238.json
 ```
 
 - 抽查（直接從 Anki 讀）：隨機 40 張 Context、40 張 Cloze，加上全部 52 張有手動項目的筆記。Context 92 張共 1,280 句，每句翻譯都等於 `text_zh_hant`（換行換空格；合併塊為相鄰幾句串接）；Cloze 42 張都等於目標句的官方中文。
+
+## 9. 移除遷移腳本（2026-12-05）
+
+- 使用者要求確認遷移沒問題後移除腳本（使用者原話：「確認遷移沒問題的話幫我移除掉」）。
+- 移除前全量核對（直接從 Anki 讀全部 12,017 個欄位）：
+  - 12,017 個欄位都和計畫檔的寫入值相同。
+  - Context 84,262 句全部是官方中文（單句，或合併塊的相鄰幾句串接）；說話者、日文等翻譯以外的內容都沒變。
+  - Cloze 6,005 張都等於目標句的官方中文。
+- 移除的檔案：`backend/scripts/local_anki/common/migrate_official_zh.py`、`official_zh_migration.py`、`restore_official_zh.py`、`backend/tests/test_official_zh_migration.py`。
+- 之後要還原或給其他遊戲用時，從 `9123f37` 取回：
+
+```powershell
+git checkout 9123f37 -- backend/scripts/local_anki/common/migrate_official_zh.py backend/scripts/local_anki/common/official_zh_migration.py backend/scripts/local_anki/common/restore_official_zh.py backend/tests/test_official_zh_migration.py
+```

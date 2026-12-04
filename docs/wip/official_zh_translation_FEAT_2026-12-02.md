@@ -6,7 +6,7 @@
 | **性質** | 產卡流程調整：腳本多送官方中文，後端一律用官方中文組卡，只有缺官方中文的句子才讓 LLM 翻 |
 | **狀態** | 🚧 實作中（分支 `feat/game-decks`）；§8 已決定 |
 | **範圍** | `scripts/common/database/corpus_repository.py`、`scripts/fastapi_client/JP_VerbPair/pipeline_components/context_builder.py`（兩種卡共用）、`app/services/task_handlers/jp_verbs/{verb_pair,core_verb}.py`、`app/services/task_handlers/shared/cloze_positioning.py`、`app/schemas/llm/{jp_verb_pair,jp_core_verb}.py`、`app/templates/prompts/anki/JP_{VerbPair,CoreVerb}_Child.j2`、測試 |
-| **不動** | 資料庫結構、Anki 筆記類型與欄位、卡片模板、故事圖、`Dialog_JSON` 的說話者名稱（維持日文）。魔女的夜宴已產出的卡另由遷移腳本換成官方中文（`sabbat_official_zh_migration_FEAT_2026-12-04.md`） |
+| **不動** | 資料庫結構、Anki 筆記類型與欄位、卡片模板、故事圖、`Dialog_JSON` 的說話者名稱（維持日文）。魔女的夜宴已產出的卡另由一次性遷移腳本換成官方中文（2026-12-04 已完成，腳本之後移除；`sabbat_official_zh_migration_FEAT_2026-12-04.md`） |
 | **前置調查** | 2026-12-02 千恋＊万花試產（`build/senren_trial_20261202/`），使用者選「直接用官方中文」 |
 
 ---
