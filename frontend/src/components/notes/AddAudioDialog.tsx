@@ -178,7 +178,7 @@ export function AvatarOption({ filename, label, selected, disabled, onSelect }: 
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        'flex w-20 flex-col items-center gap-1 rounded-md border p-1 text-xs disabled:opacity-50',
+        'flex w-24 flex-col items-center gap-1 rounded-md border p-1 text-xs disabled:opacity-50',
         selected ? 'border-primary ring-2 ring-primary' : 'hover:bg-accent',
       )}
     >

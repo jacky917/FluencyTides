@@ -1151,8 +1151,8 @@ class NoteService:
                 連結上的位置
 
         Returns:
-            ``{"text", "language", "voices": [{"id", "name", "avatar"}], "default_voice"}``
-            ``{"text", "language", "voices": [{"id", "name", "avatar"}], "default_voice"}``
+            ``{"text", "language", "voices": [{"id", "name", "avatar", "starred"}], "default_voice"}``
+            ``{"text", "language", "voices": [{"id", "name", "avatar", "starred"}], "default_voice"}``
 
         Raises:
             HandlerNotFoundError: if there is no such handler
@@ -1177,7 +1177,12 @@ class NoteService:
             "text": source.text,
             "language": source.language,
             "voices": [
-                {"id": voice.full_id, "name": voice.name, "avatar": tts_service.avatar_for(voice)}
+                {
+                    "id": voice.full_id,
+                    "name": voice.name,
+                    "avatar": tts_service.avatar_for(voice),
+                    "starred": voice.full_id in choice.starred,
+                }
                 for voice in choice.voices
             ],
             "default_voice": choice.default_voice,

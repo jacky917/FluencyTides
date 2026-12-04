@@ -139,8 +139,9 @@ class Settings(BaseSettings):
             LLM 模型名稱
         TTS_ENGINES: the speech engines, ``TTS_ENGINES__<ID>__<FIELD>``
             語音引擎，``TTS_ENGINES__<ID>__<欄位>``
-        TTS_DEFAULT_VOICES: the default voice of each language, ``TTS_DEFAULT_VOICES__<LANG>``
-            各語言的預設角色，``TTS_DEFAULT_VOICES__<語言>``
+        TTS_DEFAULT_VOICES: the starred voices of each language, ``TTS_DEFAULT_VOICES__<LANG>`` (the first is the
+            default)
+            各語言標星號的角色，``TTS_DEFAULT_VOICES__<語言>``（第一個是預設）
     """
 
     model_config = SettingsConfigDict(
@@ -722,7 +723,10 @@ class Settings(BaseSettings):
     )
     TTS_DEFAULT_VOICES: dict[str, Any] | Any = Field(
         default_factory=dict,
-        description="各語言的預設角色：TTS_DEFAULT_VOICES__<ZH|JA|EN>=<引擎 ID>:<角色 ID>，例如 voicepeak:maki",
+        description=(
+            "各語言標星號的角色：TTS_DEFAULT_VOICES__<ZH|JA|EN>=<引擎 ID>:<角色 ID>[,…]，例如 voicepeak:maki,voicepeak:kou；"
+            "第一個是預先選好的預設角色，標星號的排在沒標的右邊"
+        ),
     )
 
     # ====================================================================

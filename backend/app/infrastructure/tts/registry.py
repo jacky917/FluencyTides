@@ -6,7 +6,8 @@ Configuration (plan §4.1):
 
 - ``TTS_ENGINES__<ID>__<FIELD>``: one group per engine. The ID is case-insensitive and becomes lowercase. ``TYPE``
   defaults to the ID, so ``TTS_ENGINES__VOICEPEAK__BASE_URL=…`` uses ``engines/voicepeak.py``.
-- ``TTS_DEFAULT_VOICES__<LANG>=<engine ID>:<voice ID>``: the voice listed first for a language.
+- ``TTS_DEFAULT_VOICES__<LANG>=<engine ID>:<voice ID>[,…]``: the starred voices of a language, in order; the first
+  is the default (pre-selected). Starred voices are listed after the others.
 
 A group whose type has no module, whose module fails to import, whose settings do not validate or whose engine fails
 to build is not enabled; the reason is logged when the registry is built and reported by
@@ -16,7 +17,8 @@ to build is not enabled; the reason is logged when the registry is built and rep
 
 - ``TTS_ENGINES__<ID>__<欄位>``：每個引擎一組。ID 不分大小寫，會轉成小寫。``TYPE`` 預設等於 ID，所以
   ``TTS_ENGINES__VOICEPEAK__BASE_URL=…`` 會用 ``engines/voicepeak.py``。
-- ``TTS_DEFAULT_VOICES__<語言>=<引擎 ID>:<角色 ID>``：某個語言排在第一個的角色。
+- ``TTS_DEFAULT_VOICES__<語言>=<引擎 ID>:<角色 ID>[,…]``：某個語言標星號的角色，依序排列；第一個是預設（預先選好）。
+  標星號的角色排在其他角色後面。
 
 類型找不到模組、模組 import 失敗、設定驗證不過或引擎建立失敗的那一組不會啟用；原因在建立 registry 時記 log，並由
 ``TTSRegistry.statuses`` 回報，其他引擎照常運作。
@@ -214,21 +216,30 @@ class TTSRegistry:
         return EngineStatus(engine_id, engine_type)
 
     @staticmethod
-    def _parse_default_voices(raw: Any) -> dict[Language, VoiceRef]:
-        """Parse ``TTS_DEFAULT_VOICES``; bad entries are logged once and skipped.
+    def _parse_default_voices(raw: Any) -> dict[Language, tuple[VoiceRef, ...]]:
+        """Parse ``TTS_DEFAULT_VOICES`` (a comma-separated list per language); bad entries are logged and skipped.
 
-        解析 ``TTS_DEFAULT_VOICES``；格式錯的項目記一次 log 後略過。
+        解析 ``TTS_DEFAULT_VOICES``（每個語言一串逗號分隔的角色）；格式錯的項目記 log 後略過。
         """
-        defaults: dict[Language, VoiceRef] = {}
+        defaults: dict[Language, tuple[VoiceRef, ...]] = {}
         for raw_lang, raw_value in _as_dict(raw, "TTS_DEFAULT_VOICES").items():
             lang = str(raw_lang).strip().upper()
             if lang not in LANGUAGES:
                 logger.error("TTS_DEFAULT_VOICES__%s：不認得的語言碼，只能是 %s；略過", raw_lang, sorted(LANGUAGES))
                 continue
-            try:
-                defaults[lang] = VoiceRef.parse(str(raw_value))  # type: ignore[index]
-            except ValueError as error:
-                logger.error("TTS_DEFAULT_VOICES__%s：%s；略過", lang, error)
+            refs: list[VoiceRef] = []
+            for item in str(raw_value).split(","):
+                if not item.strip():
+                    continue
+                try:
+                    ref = VoiceRef.parse(item)
+                except ValueError as error:
+                    logger.error("TTS_DEFAULT_VOICES__%s：%s；略過這一個", lang, error)
+                    continue
+                if ref not in refs:
+                    refs.append(ref)
+            if refs:
+                defaults[lang] = tuple(refs)  # type: ignore[index]
         return defaults
 
     @property
@@ -304,8 +315,10 @@ class TTSRegistry:
             else:
                 voices.extend(voice for voice in result if language is None or language in voice.languages)
         if language is not None:
-            default = self.default_voice_id(language, voices)
-            voices.sort(key=lambda voice: voice.full_id != default)
+            starred = self.starred_voice_ids(language, voices)
+            # Unstarred voices first (in the engines' order), then the starred ones in the configured order.
+            # 沒標星號的在前（照引擎給的順序），標星號的在後（照設定的順序）。
+            voices.sort(key=lambda voice: starred.index(voice.full_id) if voice.full_id in starred else -1)
         return voices, failures
 
     async def voices(self, language: Language | None = None) -> list[TTSVoice]:
@@ -314,11 +327,11 @@ class TTSRegistry:
         回傳所有啟用引擎的角色；給了 ``language`` 時只回傳能念它的角色。
 
         An engine whose list cannot be fetched is skipped. When no voice was collected and at least one engine failed,
-        the first failure is raised, so "the service is off" is not mistaken for "no voice reads this language". The
-        default voice of ``language`` comes first.
+        the first failure is raised, so "the service is off" is not mistaken for "no voice reads this language". For a
+        ``language``, the unstarred voices come first and the starred ones last (see :meth:`starred_voice_ids`).
 
         取不到清單的引擎會被略過。一個角色都沒收集到、又至少有一個引擎失敗時，拋出第一個失敗，避免把「服務沒開」誤當成
-        「沒有角色能念這個語言」。``language`` 的預設角色排第一。
+        「沒有角色能念這個語言」。給了 ``language`` 時，沒標星號的角色在前、標星號的在後（見 ``starred_voice_ids``）。
 
         Args:
             language: a language code, or ``None`` for every voice
@@ -337,17 +350,46 @@ class TTSRegistry:
             raise next(iter(failures.values()))
         return voices
 
+    def starred_voice_ids(self, language: Language, voices: Sequence[TTSVoice]) -> list[str]:
+        """Return the starred voices of ``language`` among ``voices``, in the configured order.
+
+        回傳 ``voices`` 之中 ``language`` 標星號的角色，照設定的順序。
+
+        The voices named in ``TTS_DEFAULT_VOICES__<LANG>`` that are in ``voices`` (the engine ID is case-insensitive,
+        the voice ID is not). Only configured voices are starred, so the result does not depend on the order of
+        ``voices``; naming voices that are not listed is logged once per language.
+
+        ``TTS_DEFAULT_VOICES__<語言>`` 寫的角色之中在 ``voices`` 裡的那些（引擎 ID 不分大小寫，角色 ID 要完全相同）。
+        只有設定裡寫的角色才標星號，所以結果和 ``voices`` 的順序無關；寫了清單上沒有的角色時，每個語言只記一次 log。
+
+        Args:
+            language: the language code
+                語言碼
+            voices: the voices to choose from
+                可以選的角色
+
+        Returns:
+            the full voice IDs in the configured order; empty when none is configured or listed
+            完整的角色 ID，照設定的順序；沒有設定或都不在清單上時是空的
+        """
+        readable = [voice for voice in voices if language in voice.languages]
+        configured = self._default_voices.get(language, ())
+        listed = {voice.ref for voice in readable}
+        starred = [str(ref) for ref in configured if ref in listed]
+        missing = [str(ref) for ref in configured if ref not in listed]
+        if missing and readable and language not in self._warned_defaults:
+            self._warned_defaults.add(language)
+            logger.warning("TTS_DEFAULT_VOICES__%s 裡的 %s 不在可用的角色裡，略過", language, "、".join(missing))
+        return starred
+
     def default_voice_id(self, language: Language, voices: Sequence[TTSVoice]) -> str | None:
-        """Return the default voice of ``language`` among ``voices``.
+        """Return the default (pre-selected) voice of ``language`` among ``voices``.
 
-        回傳 ``voices`` 之中 ``language`` 的預設角色。
+        回傳 ``voices`` 之中 ``language`` 的預設（預先選好的）角色。
 
-        ``TTS_DEFAULT_VOICES__<LANG>`` wins when it names one of ``voices`` (the engine ID is case-insensitive, the
-        voice ID is not); otherwise the first voice reading ``language``. A default that names no listed voice is
-        logged once per language.
+        The first starred voice; with no starred voice, the first voice reading ``language`` in the given order.
 
-        ``TTS_DEFAULT_VOICES__<語言>`` 指到 ``voices`` 裡的某個角色時用它（引擎 ID 不分大小寫，角色 ID 要完全相同）；
-        否則用第一個能念 ``language`` 的角色。指到清單上沒有的角色時，每個語言只記一次 log。
+        第一個標星號的角色；沒有星號角色時，照傳入的順序取第一個能念 ``language`` 的角色。
 
         Args:
             language: the language code
@@ -359,14 +401,10 @@ class TTSRegistry:
             the full voice ID, or ``None`` when no voice reads ``language``
             完整的角色 ID；沒有角色能念 ``language`` 時為 ``None``
         """
-        readable = [voice for voice in voices if language in voice.languages]
-        configured = self._default_voices.get(language)
-        if configured is not None and any(voice.ref == configured for voice in readable):
-            return str(configured)
-        if configured is not None and readable and language not in self._warned_defaults:
-            self._warned_defaults.add(language)
-            logger.warning("TTS_DEFAULT_VOICES__%s=%s 不在可用的角色裡，改用第一個角色", language, configured)
-        return readable[0].full_id if readable else None
+        starred = self.starred_voice_ids(language, voices)
+        if starred:
+            return starred[0]
+        return next((voice.full_id for voice in voices if language in voice.languages), None)
 
     async def find_voice(self, full_id: str) -> TTSVoice | None:
         """Return the voice with this full ID, or ``None``.

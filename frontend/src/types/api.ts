@@ -231,13 +231,15 @@ export interface TtsVoice {
   name: string;
   /** 以角色名命名的內建頭像；沒有時是空字串。The voice's built-in avatar, or empty. */
   avatar: string;
+  /** 是否標星號（常用角色，排在右邊）。Whether the voice is starred (shown on the right). */
+  starred: boolean;
 }
 
 /** `GET …/notes/{id}/tts`：這個位置要念什麼、哪些角色能念。What a card position reads and who can read it. */
 export interface TtsChoice {
   text: string;
   language: 'ZH' | 'JA' | 'EN';
-  /** 預設角色排第一；不會是空的。Default first; never empty. */
+  /** 依顯示順序：沒標星號的在前（左）、標星號的在後（右）；不會是空的。In display order; never empty. */
   voices: [TtsVoice, ...TtsVoice[]];
   default_voice: string;
 }
