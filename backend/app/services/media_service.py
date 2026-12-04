@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
 
 from app.core.exceptions import (
     MediaConverterUnavailableError,
@@ -39,6 +39,17 @@ if TYPE_CHECKING:
     from app.services.media_staging import MediaStaging
 
 logger = logging.getLogger(__name__)
+
+
+class StagedMedia(TypedDict):
+    """A file waiting in the staging area, as returned by ``upload`` and ``stage_as_mp3``.
+
+    在暫存區等著的檔案，``upload`` 與 ``stage_as_mp3`` 的回傳值。
+    """
+
+    filename: str
+    kind: MediaKind
+    size: int
 
 #: The longest a conversion may take, in seconds: a 10 MB recording normally converts in a few seconds, so going
 #: over usually means the file is bad; it must also stay shorter than nginx's 180 seconds.
@@ -180,7 +191,7 @@ class MediaService:
         self.staging = staging or media_staging
         self._converter_factory = converter_factory
 
-    async def upload(self, kind: MediaKind, data: bytes) -> dict[str, object]:
+    async def upload(self, kind: MediaKind, data: bytes) -> StagedMedia:
         """Validate the file, convert it if needed, then put it into the staging area (not into Anki).
 
         檢查、必要時轉檔，然後放進暫存區（不寫進 Anki）。
@@ -240,6 +251,47 @@ class MediaService:
         logger.info("網頁上傳媒體，已暫存：%s（%s，%d bytes）", filename, detected, len(data))
         return {"filename": filename, "kind": kind, "size": len(data)}
 
+    async def stage_as_mp3(self, data: bytes, source_format: str) -> StagedMedia:
+        """Convert generated audio to mp3 and put it in the staging area, as an upload would be.
+
+        把產生出來的音訊轉成 mp3，像上傳一樣放進暫存區。
+
+        Used for synthesized speech (a 16-bit 48 kHz mono wav is about six times the size of its 128 kbps mp3). The
+        content is trusted,
+        so its format is not sniffed; the size limit of audio uploads still applies after conversion.
+
+        用於合成出來的語音（16 位元 48 kHz 單聲道的 wav 約是 128 kbps mp3 的六倍大）。內容是可信的，所以不判斷格式；轉檔後仍套用音檔上傳的大小
+        上限。
+
+        Args:
+            data: the audio content; not empty
+                音訊內容，不是空的
+            source_format: its file extension, for example ``"wav"``
+                它的副檔名，例如 ``"wav"``
+
+        Returns:
+            ``{"filename", "kind", "size"}``, the same shape as :meth:`upload`
+            ``{"filename", "kind", "size"}``，和 ``upload`` 相同
+
+        Raises:
+            MediaConvertFailedError: if converting to mp3 fails, times out, or produces nothing
+                若轉 mp3 失敗、逾時或轉出空的
+            MediaConverterUnavailableError: if the backend cannot find or start ffmpeg
+                若後端找不到或無法啟動 ffmpeg
+            MediaTooLargeError: if the mp3 exceeds the audio size limit
+                若 mp3 超過音檔的大小上限
+            OSError: if the staging directory cannot be written
+                若暫存目錄寫不進去
+        """
+        mp3 = await self._to_mp3(data, source_format, purpose="tts")
+        limit = MAX_MEDIA_BYTES["audio"]
+        if len(mp3) > limit:
+            raise MediaTooLargeError(f"音檔轉成 mp3 後是 {_megabytes(len(mp3))}，超過上限 {limit // (1024 * 1024)} MB")
+        filename = new_media_name("audio", "mp3")
+        self.staging.put(filename, mp3)
+        logger.info("合成語音已暫存：%s（%s 轉 mp3，%d bytes）", filename, source_format, len(mp3))
+        return {"filename": filename, "kind": "audio", "size": len(mp3)}
+
     def read_staged(self, filename: str) -> bytes:
         """Read a staged file (for the web page to preview an upload not yet submitted).
 
@@ -263,16 +315,19 @@ class MediaService:
             raise MediaFileNotFoundError(f"暫存區裡沒有 {filename}：可能已經用掉、超過一天，或後端重新部署過")
         return data
 
-    async def _to_mp3(self, data: bytes, detected: str) -> bytes:
-        """Convert webm or m4a to mp3 (D2 step 3).
+    async def _to_mp3(self, data: bytes, detected: str, *, purpose: Literal["upload", "tts"] = "upload") -> bytes:
+        """Convert an uploaded webm or m4a (D2 step 3), or synthesized speech, to mp3.
 
-        把 webm、m4a 轉成 mp3（D2 第 3 步）。
+        把上傳的 webm、m4a（D2 第 3 步）或合成出來的語音轉成 mp3。
 
         Args:
             data: the file content
                 檔案內容
             detected: the detected format, used as the temporary file's extension and in messages
                 判斷出的格式，作為暫存檔的副檔名與訊息用
+            purpose: where the audio comes from; decides the wording of logs and messages (an uploader can try another
+                file, synthesized speech cannot)
+                音檔的來源；決定 log 與訊息的措辭（上傳的人可以換檔案，合成的語音不行）
 
         Returns:
             the mp3 content
@@ -286,37 +341,44 @@ class MediaService:
                 file will not help)
                 若後端找不到或無法啟動 ffmpeg（伺服器的問題，換檔案沒有用）
         """
+        origin = "網頁上傳的" if purpose == "upload" else "AI 語音的"
+        # An uploader can send another format; synthesized speech has no other format to send.
+        # 上傳的人可以改傳別的格式；合成的語音沒有別的格式可以改。
+        no_ffmpeg = "請改上傳 mp3、ogg 或 wav" if purpose == "upload" else "AI 語音暫時不能用，請通知管理者"
         try:
             converter = (self._converter_factory or FfmpegClient)()
         except FileNotFoundError as exc:
-            logger.error("網頁上傳的 %s 需要轉檔，但後端找不到 ffmpeg：%s", detected, exc)
+            logger.error("%s %s 需要轉檔，但後端找不到 ffmpeg：%s", origin, detected, exc)
             raise MediaConverterUnavailableError(
-                f"後端沒有 ffmpeg，暫時無法把 {detected} 轉成 mp3；請改上傳 mp3、ogg 或 wav"
+                f"後端沒有 ffmpeg，暫時無法把 {detected} 轉成 mp3；{no_ffmpeg}"
             ) from exc
+        what = f"這個 {detected}" if purpose == "upload" else "合成的語音"
+        cause = "檔案可能損壞或太長" if purpose == "upload" else "請重新生成"
         try:
             with tempfile.TemporaryDirectory(prefix="ft_media_") as folder:
                 source = Path(folder) / f"upload.{detected}"
                 source.write_bytes(data)
                 converted = await converter.convert_file_to_mp3(source, timeout=CONVERT_TIMEOUT_SECONDS)
         except FfmpegTimeoutError as exc:
-            logger.warning("網頁上傳的 %s（%s）轉 mp3 逾時：%s", detected, _megabytes(len(data)), exc)
+            logger.warning("%s %s（%s）轉 mp3 逾時：%s", origin, detected, _megabytes(len(data)), exc)
             raise MediaConvertFailedError(
-                f"把這個 {detected} 轉成 mp3 超過 {CONVERT_TIMEOUT_SECONDS} 秒：檔案可能損壞或太長"
+                f"把{what}轉成 mp3 超過 {CONVERT_TIMEOUT_SECONDS} 秒：{cause}"
             ) from exc
         except FfmpegError as exc:
             if exc.return_code is None:
                 # 子程序根本沒啟動（權限、資源、執行檔壞掉）：不是檔案的問題
-                logger.error("網頁上傳的 %s 轉檔時 ffmpeg 無法啟動：%s", detected, exc)
+                logger.error("%s %s 轉檔時 ffmpeg 無法啟動：%s", origin, detected, exc)
                 raise MediaConverterUnavailableError(
-                    f"後端無法執行 ffmpeg，暫時無法把 {detected} 轉成 mp3；請改上傳 mp3、ogg 或 wav"
+                    f"後端無法執行 ffmpeg，暫時無法把 {detected} 轉成 mp3；{no_ffmpeg}"
                 ) from exc
             logger.warning(
-                "網頁上傳的 %s（%s）轉 mp3 失敗（exit %s）：%s",
-                detected, _megabytes(len(data)), exc.return_code, exc.stderr_output[-500:],
+                "%s %s（%s）轉 mp3 失敗（exit %s）：%s",
+                origin, detected, _megabytes(len(data)), exc.return_code, exc.stderr_output[-500:],
             )
-            raise MediaConvertFailedError(f"無法把這個 {detected} 轉成 mp3：檔案可能損壞，或裡面沒有聲音") from exc
+            reason = "檔案可能損壞，或裡面沒有聲音" if purpose == "upload" else "請重新生成"
+            raise MediaConvertFailedError(f"無法把{what}轉成 mp3：{reason}") from exc
         if not converted:
-            logger.warning("網頁上傳的 %s（%s）轉 mp3 後是空的", detected, _megabytes(len(data)))
-            raise MediaConvertFailedError(f"把這個 {detected} 轉成 mp3 後是空的：裡面可能沒有聲音")
+            logger.warning("%s %s（%s）轉 mp3 後是空的", origin, detected, _megabytes(len(data)))
+            raise MediaConvertFailedError(f"把{what}轉成 mp3 後是空的：裡面可能沒有聲音")
         logger.info("%s 轉 mp3：%s → %s", detected, _megabytes(len(data)), _megabytes(len(converted)))
         return converted

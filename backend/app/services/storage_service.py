@@ -17,11 +17,9 @@ Current role (Phase 2):
     - 尚未與卡片生成流程整合（音檔生成 → MinIO 上傳 → Anki 引用）。
 
 Future ideas:
-    - Upload speech synthesis results (VOICEPEAK .wav) to MinIO and put the permanent link in the note.
     - Audio sent to the Telegram Bot → convert → upload to MinIO.
 
 未來設想：
-    - 語音合成結果（VOICEPEAK .wav）上傳至 MinIO，將永久鏈接放入筆記。
     - Telegram Bot 傳入音檔 → 轉換 → 上傳至 MinIO。
 
 Design principles:

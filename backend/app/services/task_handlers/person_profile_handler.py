@@ -38,6 +38,8 @@ from app.schemas.person_profile import (
     HISTORY_PERIOD_KEYS,
     PERSON_CARD_SECTIONS,
     ITEM_EDIT_KEYS,
+    ITEM_TIME_KEYS,
+    LIST_SEGMENTS,
     PERSON_HISTORY_FIELDS,
     PERSON_JSON_ITEMS,
     PERSON_NOTE_TYPE,
@@ -52,7 +54,9 @@ from app.schemas.person_profile import (
     history_from_text,
     is_active,
     item_fingerprint,
+    item_segment,
     merged_note,
+    segment_indices,
 )
 from app.services.card_service import CardService
 from app.services.relation_service import RelationService
@@ -110,6 +114,7 @@ ACTIONS = (
     "edit_item",
     "set_hidden",
     "remove_item",
+    "move_item",
     "set_photo",
     SET_TOGGLE,
 )
@@ -343,6 +348,32 @@ class _RemoveItem(_ActionParams):
     fingerprint: str | None = None
 
 
+class _MoveItem(_ActionParams):
+    """The parameters for moving one item within its card-face segment (person_list_reorder plan D1).
+
+    在卡面的同一段裡移動一筆（person_list_reorder 計畫書 D1）。
+
+    - ``to`` is the item's position within its segment after the move (0-based), not a number of steps: sending
+      the same request again after the response was lost finds the item already there and writes nothing, and a
+      move across segments cannot be expressed. Both rely on finding the same item by fingerprint
+      (:func:`resolve_index`), so the fingerprint is required.
+    - ``segment`` is the segment the caller saw the item in. The fingerprint leaves out the struck-out date and a
+      follow-up's status, so an item struck out or marked done elsewhere still matches; without this check ``to``
+      would be applied within its new segment.
+
+    - ``to`` 是移動後那一筆在它那一段裡的位置（0 起算），不是「移幾格」：回應沒送到又重送時，那一筆已經在那裡，
+      就不再寫入；也表達不出跨段的移動。兩者都靠指紋找到同一筆（``resolve_index``），所以指紋必填。
+    - ``segment`` 是呼叫端看到那一筆時它所在的段。指紋不含劃掉日與待追蹤的狀態，那一筆在別處被劃掉或標成完成後
+      指紋照樣對得上；不比對的話，``to`` 會被套用在它新的那一段裡。
+    """
+
+    field: str
+    index: int = Field(ge=0)
+    fingerprint: str
+    segment: str
+    to: int = Field(ge=0)
+
+
 class _SetPhoto(_ActionParams):
     filename: str = ""
 
@@ -364,8 +395,9 @@ class PersonProfileHandler(BaseHandler):
       and defaults to today), add an entry to a history field (``add_history``) or strike it out or restore
       it (``set_history_status``; striking out a position means leaving, and the end month is added
       separately), edit one item of any list (``edit_item``: content, times, and note), hide or show an item
-      on the card (``set_hidden``), delete an item, and set the photo. Items are validated with the models of
-      §3.3; delete, status changes, and hiding confirm by fingerprint that they touch the same item. Every
+      on the card (``set_hidden``), delete an item, move an item within its card-face segment (``move_item``,
+      person_list_reorder plan D1), and set the photo. Items are validated with the models of
+      §3.3; delete, status changes, hiding, and moving confirm by fingerprint that they touch the same item. Every
       write updates ``Updated_At``. The legacy actions ``edit_position`` and ``edit_history_period`` (times
       and note only) are kept for old callers; TG has switched to ``edit_item``.
     - History fields: on create, text is turned into a list (recorded date = today); the system fills in
@@ -387,7 +419,8 @@ class PersonProfileHandler(BaseHandler):
       在會變的欄位新增一筆（``add_history``）或劃掉／取消劃掉
       （``set_history_status``；職位的劃掉＝離職，另外補上離職年月）、修改任何清單的一筆
       （``edit_item``：內容、時間與說明）、在卡面隱藏或顯示一筆
-      （``set_hidden``）、刪除一筆、設定照片。項目以 §3.3 的模型驗證；刪除、改狀態與隱藏以指紋確認
+      （``set_hidden``）、刪除一筆、在卡面的同一段裡移動一筆（``move_item``，person_list_reorder 計畫書 D1）、
+      設定照片。項目以 §3.3 的模型驗證；刪除、改狀態、隱藏與移動以指紋確認
       要動的是同一筆。每次寫入都更新 ``Updated_At``。舊動作 ``edit_position``、``edit_history_period``（只改
       時間與說明）保留給舊的呼叫端，TG 已改用 ``edit_item``。
     - 會變的欄位：建立時把文字轉成清單（登錄日＝今天）；新增時登錄日、劃掉時失效日都由系統填今天；
@@ -418,6 +451,7 @@ class PersonProfileHandler(BaseHandler):
         "edit_item": _EditItem,
         "set_hidden": _SetHidden,
         "remove_item": _RemoveItem,
+        "move_item": _MoveItem,
         "set_photo": _SetPhoto,
         SET_TOGGLE: SetToggleParams,
     }
@@ -427,9 +461,21 @@ class PersonProfileHandler(BaseHandler):
     CARD_TOGGLES = PERSON_CARD_TOGGLES
     CARD_SECTIONS = PERSON_CARD_SECTIONS
     JSON_FIELDS = (*PERSON_JSON_ITEMS, *HISTORY_FIELDS)
+    #: Lists the card face shows in segments are reordered with ``move_item``; the others are ordered by time on
+    #: the card face (person_list_reorder plan D2, D3).
+    #: 卡面分段顯示的清單用 ``move_item`` 調順序；其他的卡面依時間排（person_list_reorder 計畫書 D2、D3）。
     JSON_FIELD_SPECS = {
-        **{name: JsonFieldSpec(item=model, title=title) for name, (model, title) in PERSON_JSON_ITEMS.items()},
-        **{name: JsonFieldSpec(item=spec.model, title=spec.title) for name, spec in PERSON_HISTORY_FIELDS.items()},
+        name: JsonFieldSpec(
+            item=model,
+            title=title,
+            reorder="segmented" if name in LIST_SEGMENTS else "fixed",
+            segments=LIST_SEGMENTS.get(name, ()),
+            time_keys=ITEM_TIME_KEYS.get(name, ()),
+        )
+        for name, (model, title) in (
+            *PERSON_JSON_ITEMS.items(),
+            *((name, (spec.model, spec.title)) for name, spec in PERSON_HISTORY_FIELDS.items()),
+        )
     }
     MEDIA_FIELDS = {"Photo": "image"}
     #: The web field-search buttons: "name" combines the names in each language, and related fields are grouped.
@@ -658,6 +704,27 @@ class PersonProfileHandler(BaseHandler):
             index = resolve_index(items, params.index, params.fingerprint)
             items.pop(index)
             await _write(card_service, note_id, {params.field: _serialize(params.field, items)})
+        elif action == "move_item":
+            params = _parse(_MoveItem, parameters)
+            if params.field not in LIST_SEGMENTS:
+                spec = self.JSON_FIELD_SPECS.get(params.field)
+                raise ActionContractError(
+                    f"「{spec.title}」卡面依時間排，不能手動調整順序" if spec else f"{params.field} 不是人脈卡的清單"
+                )
+            if params.segment not in LIST_SEGMENTS[params.field]:
+                raise ActionContractError(f"{params.field} 沒有「{params.segment}」這一段")
+            items = _list(await _read(card_service, note_id), params.field)
+            index = resolve_index(items, params.index, params.fingerprint)
+            if item_segment(params.field, items[index]) not in (params.segment, None):
+                # 在別處被劃掉、標成完成或恢復了：to 是舊那一段裡的位置，不能拿來排新的那一段
+                raise JsonItemChangedError(f"這一筆已經不在「{params.segment}」這一段了（可能在別處劃掉或改了狀態），"
+                                           "請照最新的清單再移一次。")
+            moved = move_item(params.field, items, index, params.to)
+            if moved is None:
+                logger.info("人脈卡 note %s：%s #%s 已經在那一段的第 %s 筆（重送），不再寫入", note_id, params.field,
+                            index + 1, params.to + 1)
+                return
+            await _write(card_service, note_id, {params.field: _serialize(params.field, moved)})
         elif action == "set_photo":
             # TG 的頭像流程（avatar_…）與網頁的具名動作 API（web_image_…，種類由 ACTION_MEDIA 在服務層檢查）都用；
             # 這裡只擋不安全的字元，不套用網頁 update_fields 的「只收 POST /media 命名格式」（media_names.media_field_text）
@@ -668,6 +735,26 @@ class PersonProfileHandler(BaseHandler):
             await _write(card_service, note_id, {"Photo": photo})
         else:
             await super().execute_update(card_service, relation_service, note_id, parameters)
+
+    @override
+    def item_segments(self, field_name: str, items: list[object]) -> list[str | None] | None:
+        """Return each item's card-face segment for a list whose order can be changed by hand.
+
+        回傳能手動調順序的清單每一筆在卡面上屬於哪一段。
+
+        Args:
+            field_name: the JSON field
+                JSON 欄位
+            items: the parsed list
+                解析好的清單
+
+        Returns:
+            one segment name per item (:func:`item_segment`), or ``None`` for a list ordered by the card face
+            每一筆的段名（``item_segment``）；卡面自己排的清單為 ``None``
+        """
+        if field_name not in LIST_SEGMENTS:
+            return None
+        return [item_segment(field_name, item) for item in items]
 
     @override
     async def after_json_update(
@@ -1441,6 +1528,60 @@ def _reject_duplicate_past(items: list[object], new: list[dict[str, object]]) ->
     if duplicates:
         names = "、".join(entry_detail("Company", entry) for entry in duplicates)
         raise InvalidNoteFieldsError(f"已經有這份以前的工作（{names}），沒有新增。")
+
+
+def move_item(field: str, items: list[object], index: int, to: int) -> list[object] | None:
+    """Move one item to position ``to`` within its card-face segment (person_list_reorder plan D1).
+
+    把一筆移到它那一段裡的第 ``to`` 個位置（person_list_reorder 計畫書 D1）。
+
+    Moving up puts it before the segment's item now at ``to``, moving down after it. Every other item keeps its
+    place relative to the rest, including items of other segments in between (the card face shows each segment
+    in list order, so only this segment's order changes).
+
+    往上移時放到段內第 ``to`` 筆的前面，往下移時放到它的後面。其他每一筆的相對順序都不變，夾在中間的別段項目
+    也是（卡面每段照清單順序顯示，所以只有這一段的順序變了）。
+
+    Args:
+        field: the list name; must be in :data:`LIST_SEGMENTS`
+            清單名稱；要在 :data:`LIST_SEGMENTS` 裡
+        items: the current list (not changed)
+            目前的清單（不會被改）
+        index: the index of the item to move (from :func:`resolve_index`)
+            要移動的那一筆的序號（``resolve_index`` 找到的）
+        to: the position within the segment after the move (0-based)
+            移動後在那一段裡的位置（0 起算）
+
+    Returns:
+        the new list, or ``None`` when the item is already at ``to`` (nothing to write)
+        新的清單；那一筆已經在 ``to`` 時為 ``None``（不必寫入）
+
+    Raises:
+        InvalidNoteFieldsError: if the item belongs to no segment (malformed; the card face lists it apart)
+            若那一筆不屬於任何一段（格式不對，卡面另外列出）
+        JsonItemChangedError: if ``to`` is outside the segment (the list probably changed elsewhere)
+            若 ``to`` 超出那一段（清單多半在別處改過）
+    """
+    segment = item_segment(field, items[index])
+    if segment is None:
+        raise InvalidNoteFieldsError("這一筆的格式不對，不屬於卡面的任何一段，不能調整順序，請在網頁修正。")
+    peers = segment_indices(field, items, segment)
+    position = peers.index(index)
+    if not 0 <= to < len(peers):
+        raise JsonItemChangedError(
+            f"「{segment}」這一段現在只有 {len(peers)} 筆，移不到第 {to + 1} 筆，清單可能在別處改過；"
+            "請照最新的清單再移一次。"
+        )
+    if to == position:
+        return None
+    anchor = peers[to]
+    result = list(items)
+    moved = result.pop(index)
+    if anchor > index:
+        # 拿掉之後，原本在它後面的序號都少一
+        anchor -= 1
+    result.insert(anchor if to < position else anchor + 1, moved)
+    return result
 
 
 def _serialize(field: str, items: list[object]) -> str:

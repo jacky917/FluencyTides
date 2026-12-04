@@ -38,6 +38,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.infrastructure.tts.registry import close_registry as close_tts_registry
+from app.infrastructure.tts.registry import get_registry as get_tts_registry
 from app.api import handlers
 from app.api.health import router as health_router
 from app.api.relations import router as relations_router
@@ -55,6 +57,7 @@ from app.api.media import router as media_router
 from app.api.avatars import router as avatars_router
 from app.api.drafts import router as drafts_router
 from app.api.story import router as story_router
+from app.api.tts import router as tts_router
 from app.api.jp_verb_readings import router as jp_verb_readings_router
 from app.bot.dispatcher import create_bot, setup_dispatcher
 from app.core.config import settings
@@ -141,6 +144,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.anki_client = AnkiClient()
     logger.info("✅ AnkiClient Singleton 已初始化。")
 
+    # AI 語音的引擎在啟動時建立：設定錯誤當場記進 log，不必等第一次有人按「AI 語音」（不送任何請求）
+    tts_statuses = get_tts_registry().statuses
+    if tts_statuses:
+        logger.info(
+            "AI 語音引擎：%s",
+            "、".join(f"{s.engine_id}（{'可用' if s.available else s.reason}）" for s in tts_statuses),
+        )
+    else:
+        logger.info("AI 語音引擎：沒有設定（TTS_ENGINES__<ID>__*），卡面的 AI 語音按鈕會回「還不支援」")
+
     # 語料庫裡網站自己的設定表（已存在就略過；失敗只記 ERROR，能力路由退回 .env）
     if await ensure_site_tables():
         logger.info("✅ 資料庫初始化完成。")
@@ -224,6 +237,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     
     # 停止 Telegram Bot
     if bot:
+        # 試聽音檔的流程只在記憶體裡、跟著關閉一起結束：先撤回，免得留在聊天室和之後的音檔接著播
+        from app.bot.utils.audio_previews import audio_previews
+
+        await audio_previews.shutdown()
         if settings.tg_webhook_url:
             logger.info("刪除 Telegram Webhook...")
             await bot.delete_webhook(drop_pending_updates=True)
@@ -238,6 +255,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await app.state.anki_client.close()
     logger.info("✅ AnkiClient 連線池已釋放。")
+
+    await close_tts_registry()
     
     await dispose_corpus_engine()
     
@@ -370,14 +389,8 @@ async def global_crash_middleware(request: Request, call_next) -> Response:
         logger.exception(f"系統發生未預期崩潰: {request.url.path}")
         
         # 觸發 TG 警報 (非同步背景執行，不阻塞當前回應)
-        from app.bot.alerts import send_crash_alert
-        asyncio.create_task(
-            send_crash_alert(
-                url=str(request.url),
-                method=request.method,
-                error_msg=repr(exc)
-            )
-        )
+        from app.bot.alerts import spawn_crash_alert
+        spawn_crash_alert(url=str(request.url), method=request.method, error_msg=repr(exc))
         
         # 回傳給前端，絕對不可暴露 Traceback
         error_response = ErrorResponse(
@@ -427,6 +440,7 @@ app.include_router(media_router, prefix="/api/v1")
 app.include_router(avatars_router, prefix="/api/v1")
 app.include_router(drafts_router, prefix="/api/v1")
 app.include_router(story_router, prefix="/api/v1")
+app.include_router(tts_router, prefix="/api/v1")
 
 # 註冊 Webhook Router路由 (不受 prefix 限制，完全依照 TG_WEBHOOK_PATH 設定)
 app.include_router(webhook_router)

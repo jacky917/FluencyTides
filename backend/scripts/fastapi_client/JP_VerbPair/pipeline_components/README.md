@@ -9,6 +9,7 @@
 - **`init_db.py`**（`scripts/common/database/init_db.py`）: 依 `schema.sql` 建立語料庫的 `card_gen_log` 去重表與 `nlp_line_readings`。
 - **`log_repository.py`**（`scripts/common/database/log_repository.py`）: 負責 `card_gen_log` 的 CRUD 查詢與軟刪除機制，並在同一個交易裡維護卡片關聯 `rel_links`。
 - **`context_builder.py`**: 負責從語料庫的 `game_lines`（經 `scripts/common/database/corpus_repository.py`）抓取前後文，並合併 Visual Novel 特有的未閉合引號台詞；目標台詞不在語料庫、或語音檔不存在時記 WARNING。
+- **`official_zh.py`**: 依 `JP_OFFICIAL_ZH_GAMES` 判斷這款遊戲的子卡台詞是否改用官方繁體中文；設定裡有 `game_profiles` 沒有的代號時記 WARNING。
 - **`dedup_manager.py`**: 作為領域邏輯對外的統一窗口，統整去重檢查 (`log_repository`) 與資料準備 (`context_builder`)。
 - **`backend_api_client.py`**: 封裝發往 FastAPI 後端的 HTTP 請求，內建 `tenacity` 處理因為 LLM 導致的 Timeout/502 等超時重試機制。
 - **`anki_media_uploader.py`**: 解析後端回傳的 `kept_dialog`，讀取本地圖檔與音檔並上傳至 AnkiConnect，內建防重複上傳與失敗重試。

@@ -249,7 +249,7 @@
                     avatarRow.className = 'avatar-row';
 
                     for (var j = 0; j < refAudios.length; j++) {
-                        avatarRow.appendChild(typeof scCreateAvatarBtn === 'function' ? scCreateAvatarBtn(refAudios[j], j) : null);
+                        avatarRow.appendChild(typeof scCreateAvatarBtn === 'function' ? scCreateAvatarBtn(refAudios[j], j, 'References', i + '_' + j) : null);
                     }
 
                     if (typeof scCreateTgBtn === 'function') {

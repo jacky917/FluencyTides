@@ -40,7 +40,11 @@ from app.infrastructure.llm.routing import route
 from app.schemas.llm.expression import LLMExpressionCorrectionResult
 from app.core.config import settings
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
+from app.services.task_handlers.shared import audio_actions
+from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, DeleteAudioParams
 from app.services.task_handlers.shared.anki_transaction import AnkiNoteTransaction
+from app.services.task_handlers.shared.field_language import guess_locale
+from app.services.task_handlers.shared.tts_source import field_plain_text, require_text
 
 if TYPE_CHECKING:
     from app.services.card_service import CardService
@@ -255,6 +259,31 @@ class _AddAudio(ActionParams):
     avatar: str | None = Field(default=None, description="不使用")
 
 
+class _DeleteAudio(DeleteAudioParams):
+    """``delete_audio`` on an expression card: a clip of the master's or the micro card's audio list.
+
+    表達卡的 ``delete_audio``：母卡或子卡音檔清單裡的一段語音。
+    """
+
+    field_name: Literal["Answer_Audios", "Phrase_Audios"] = Field(description="母卡是 Answer_Audios，子卡是 Phrase_Audios")
+
+
+#: The audio field of each card, and the field whose text it reads (the master falls back to ``Correct_Answer``).
+#: 每種卡的音檔欄位，以及它念的是哪個欄位的文字（母卡空的時候退回 ``Correct_Answer``）。
+_SPOKEN_FIELD = {"Answer_Audios": "Reorganized_Expression", "Phrase_Audios": "Target_Phrase"}
+
+
+def _spoken_text(fields: Mapping[str, object], audio_field: str) -> str:
+    """Return the plain text an audio field of an expression card speaks; blank when there is none.
+
+    回傳表達卡某個音檔欄位念的純文字；沒有時是空字串。
+    """
+    text = field_plain_text(fields, _SPOKEN_FIELD[audio_field])
+    if not text and audio_field == "Answer_Audios":
+        text = field_plain_text(fields, "Correct_Answer")
+    return text
+
+
 @register_handler
 class ExpressionCorrectionHandler(BaseHandler):
     """Handler for foreign-language correction and atomic knowledge points.
@@ -269,11 +298,48 @@ class ExpressionCorrectionHandler(BaseHandler):
     CAPABILITIES = HandlerCapabilities(
         update_fields=Operation(reason="目前只支援新增音檔"),
         delete=Operation(reason="外語糾錯的母子卡刪除尚未開放"),
-        actions=("add_audio",),
+        actions=("add_audio", DELETE_AUDIO),
         graph=GraphCapability(reason="尚未實作"),
     )
-    ACTION_PARAMS = {"add_audio": _AddAudio}
+    ACTION_PARAMS = {"add_audio": _AddAudio, DELETE_AUDIO: _DeleteAudio}
     ACTION_MEDIA = {"add_audio": {"audio": "audio"}}
+    #: The audio lists: written only through the named actions, and read back parsed for the web (which needs the
+    #: clip it deletes).
+    #: 音檔清單：只經具名動作寫入，網頁讀到的是解析好的內容（刪除時要送回看到的那段）。
+    JSON_FIELDS = ("Answer_Audios", "Phrase_Audios")
+    WEB_REQUIRED_PARAMS = {DELETE_AUDIO: ("expected",)}
+
+    @override
+    def field_language(self, field_name: str, fields: Mapping[str, object]) -> str | None:
+        """Guess the language of the answer or phrase from its text: the note does not record it.
+
+        從文字判斷答案或片語的語言：筆記沒有記錄語言。
+
+        ``target_language`` only goes into the generation prompt and is not stored, so the text is judged (plan D4).
+        The audio field and the field it speaks give the same answer.
+
+        ``target_language`` 只送進生成的提示詞、沒有存下來，所以看文字判斷（計畫書 D4）。音檔欄位和它念的欄位答案相同。
+        """
+        if field_name in ("Answer_Audios", "Reorganized_Expression", "Correct_Answer"):
+            return guess_locale(_spoken_text(fields, "Answer_Audios"))
+        if field_name in ("Phrase_Audios", "Target_Phrase"):
+            return guess_locale(_spoken_text(fields, "Phrase_Audios"))
+        return None
+
+    @override
+    def tts_text(self, field_name: str, index: str, fields: Mapping[str, object]) -> str | None:
+        """Read ``Reorganized_Expression`` on the master (or ``Correct_Answer``), ``Target_Phrase`` on the micro card.
+
+        母卡念 ``Reorganized_Expression``（空的時候退回 ``Correct_Answer``），子卡念 ``Target_Phrase``。
+
+        The master's button sits in the ``Reorganized_Expression`` box (plan D5). ``index`` is always ``none``.
+
+        母卡的按鈕就在 ``Reorganized_Expression`` 的框裡（計畫書 D5）。``index`` 一律是 ``none``。
+        """
+        if field_name not in _SPOKEN_FIELD:
+            return None
+        what = "改寫後的說法" if field_name == "Answer_Audios" else "目標片語"
+        return require_text(_spoken_text(fields, field_name), what)
 
     @property
     @override
@@ -350,6 +416,12 @@ class ExpressionCorrectionHandler(BaseHandler):
 
             await AnkiJsonFieldManager.update_field(card_service, note_id, field_name, items)
             logger.info("已新增音檔 %s 到 %s", audio_filename, field_name)
+            return
+
+        if action == DELETE_AUDIO:
+            clip = self.parse_action(parameters)
+            await audio_actions.delete_audio(card_service, note_id, clip)
+            logger.info("已刪除表達卡 %d 的 %s 第 %d 段語音", note_id, clip.field_name, clip.index)
             return
 
         raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{action}")

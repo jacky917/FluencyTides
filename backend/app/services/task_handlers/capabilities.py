@@ -273,24 +273,66 @@ class CreatorCapabilities:
 
 @dataclass(frozen=True)
 class JsonFieldSpec:
-    """The format of one JSON field: the Pydantic model of each item and a title (json_field_editor plan D1).
+    """The format of one JSON field: each item's Pydantic model, a title, the ordering, and the time keys.
 
-    一個 JSON 欄位的格式：每一筆資料的 Pydantic 模型與標題（json_field_editor 計畫 D1）。
+    一個 JSON 欄位的格式：每一筆資料的 Pydantic 模型、標題、排序方式與時間欄位（json_field_editor 計畫 D1、
+    person_list_reorder 計畫書 D3）。
 
     The model should set ``extra="allow"``, so that keys in existing data that the model does not list are kept
     as they are when saved through the web.
 
     模型建議設 ``extra="allow"``：既有資料有模型沒列出的鍵時，經網頁儲存也原樣保留。
 
+    How the order is changed (``reorder``, person_list_reorder plan D3):
+
+    - ``manual`` (default): the web editor's move up and move down, saved with the whole field.
+    - ``segmented``: the card face shows the list in segments (for example valid entries above struck-out ones);
+      an item moves only within its segment, one write per move (the handler's ``move_item`` action and
+      :meth:`~app.services.task_handlers.base.BaseHandler.item_segments`).
+    - ``fixed``: the card face orders the list itself (for example by time), so it cannot be changed by hand.
+
+    怎麼調順序（``reorder``，person_list_reorder 計畫書 D3）：
+
+    - ``manual``（預設）：網頁編輯器的上移、下移，和整欄一起儲存。
+    - ``segmented``：卡面分段顯示（例如有效的在上、劃掉的在下），一筆只能在自己那一段裡移動，每移一次寫一次
+      （handler 的 ``move_item`` 動作與 ``BaseHandler.item_segments``）。
+    - ``fixed``：卡面自己排（例如依時間），不能手動調。
+
     Attributes:
         item: the Pydantic model of each item
             每一筆資料的 Pydantic 模型
         title: the field's display title
             欄位的顯示標題
+        reorder: how the order is changed (see above)
+            怎麼調順序（見上）
+        segments: the segment names in card-face order; required exactly when ``reorder`` is ``segmented``
+            段名，依卡面的順序；``reorder`` 是 ``segmented`` 時才有、也一定要有
+        time_keys: the item keys holding the item's time, for "change the time"; empty when it has none
+            記那一筆時間的鍵，「改時間」用；沒有時為空
     """
 
     item: type[BaseModel]
     title: str
+    reorder: Literal["manual", "segmented", "fixed"] = "manual"
+    segments: tuple[str, ...] = ()
+    time_keys: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Check that segments go with ``segmented``, are not repeated, and that the time keys are item keys.
+
+        檢查段名和 ``segmented`` 一起出現、不重複，時間的鍵是項目的鍵。
+
+        Raises:
+            ValueError: if the declaration is inconsistent
+                若宣告不一致
+        """
+        if (self.reorder == "segmented") != bool(self.segments):
+            raise ValueError(f"{self.title}：segments 要和 reorder='segmented' 一起宣告")
+        if len(set(self.segments)) != len(self.segments):
+            raise ValueError(f"{self.title}：段名重複")
+        missing = [key for key in self.time_keys if key not in self.item.model_fields]
+        if missing:
+            raise ValueError(f"{self.title}：time_keys 有項目沒有的鍵 {missing}")
 
 
 @dataclass(frozen=True)

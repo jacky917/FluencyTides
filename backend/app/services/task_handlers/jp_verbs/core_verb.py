@@ -26,6 +26,8 @@ import logging
 import re
 from typing import override, TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from app.services.task_handlers.base import BaseHandler
 from app.services.task_handlers.capabilities import (
     CreateCapability,
@@ -36,15 +38,18 @@ from app.services.task_handlers.capabilities import (
 )
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
-from app.services.task_handlers.shared.cloze_positioning import (
-    assemble_dialog_turns,
-    position_cloze,
-)
+from app.services.task_handlers.shared.cloze_positioning import position_cloze
 from app.infrastructure.utils.id_generator import generate_unique_card_id
 from app.core.dependencies import get_template_engine
 from app.infrastructure.llm.routing import route
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.services.task_handlers.shared.anki_transaction import AnkiNoteTransaction
+from app.services.task_handlers.shared.official_translation import (
+    assemble_child_translations,
+    format_context_line,
+    prompt_flags,
+)
+from app.infrastructure.utils.llm_logger import log_llm_failure
 from app.schemas.relation import CardRelationCreate
 
 if TYPE_CHECKING:
@@ -232,11 +237,10 @@ class JPCoreVerbCreator(BaseCreator):
 
         clean_lines = []
         for i, block in enumerate(context_dialogue):
-            speaker = block.get("speaker", "-")
             text = block.get("text", "")
             is_target = block.get("is_target", False)
 
-            clean_lines.append(f"[{i}] {speaker}: {text}")
+            clean_lines.append(format_context_line(i, block))
 
             if is_target:
                 target_sentence = text
@@ -259,9 +263,13 @@ class JPCoreVerbCreator(BaseCreator):
             raise ValueError(f"找不到指定的母卡片 ID: {master_note_id}") from e
 
         # 3. Jinja2 渲染與 LLM 呼叫
+        # Blocks without an official Chinese translation are the only ones the LLM translates.
+        # 只有沒有官方中文的塊才請 LLM 翻譯。
+        flags = prompt_flags(context_dialogue)
         template_engine = get_template_engine()
         prompt_text = template_engine.render(
             "prompts/anki/JP_CoreVerb_Child.j2",
+            **flags,
             target_verb=target_verb,
             source_game=source_game,
             context_text=clean_context_text,
@@ -277,14 +285,34 @@ class JPCoreVerbCreator(BaseCreator):
                 user_prompt=prompt_text,
                 response_schema=schema
             )
-            llm_result = CoreVerbCardGenerationResult.model_validate(raw_result.parsed_data)
         except Exception as e:
+            raise ValueError(f"LLM 產出失敗: {e}") from e
+        try:
+            llm_result = CoreVerbCardGenerationResult.model_validate(raw_result.parsed_data)
+        except ValidationError as e:
+            # Keep the raw response, otherwise a missing or malformed field is hard to trace.
+            # 留下原始回應，否則很難追查是哪個欄位漏掉或格式不符。
+            log_llm_failure(
+                task_name="JP_CoreVerb_Child",
+                model_name=raw_result.model_name,
+                prompt=prompt_text,
+                raw_response=raw_result.raw_content,
+                error_detail=f"回應不符合 schema: {e}",
+            )
             raise ValueError(f"LLM 產出失敗: {e}") from e
 
         # 4. 在 Python 中組裝確定性的對話結構 (Deterministic Dialog)
-        # 將 LLM 翻譯映射為 id -> translation，再交由共用模組組裝
-        translation_map = {item.id: item.translation for item in llm_result.context.dialog_translations}
-        dialog_turns = assemble_dialog_turns(context_dialogue, translation_map)
+        # Official translations always win; the LLM only fills the blocks that have none, and
+        # kept_range decides which lines stay on the card.
+        # 官方中文一律優先，LLM 只補沒有官方中文的塊；卡片保留哪幾句由 kept_range 決定。
+        kept = llm_result.context.kept_range
+        translations = assemble_child_translations(
+            context_dialogue,
+            [(item.id, item.translation) for item in llm_result.context.dialog_translations],
+            (kept.start_id, kept.end_id),
+            llm_result.cloze.translation,
+        )
+        dialog_turns = translations.dialog_turns
 
         # 5. 處理 Cloze 挖空定位（在建立任何卡片之前先驗證）
         # 採用 fail-fast 策略：先確認挖空定位成功，再建立 Context 與 Cloze 卡片。
@@ -380,7 +408,7 @@ class JPCoreVerbCreator(BaseCreator):
             cloze_fields = {
                 "Cloze_Sentence": cloze_sentence,
                 "Full_Sentence_HTML": full_sentence_html,
-                "Translation": llm_result.cloze.translation.replace("\n", " "),
+                "Translation": translations.cloze_translation,
                 "Verb_Analysis_JSON": json.dumps(verb_analysis_data, ensure_ascii=False),
                 "Audio": target_audio_filename,
                 "Speaker": target_speaker,

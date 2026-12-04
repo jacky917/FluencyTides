@@ -1,1378 +1,2066 @@
 [
   {
     "word": "見[み]る",
-    "note_id": 1784082812946
+    "note_ids": {
+      "SabbatOfTheWitch": 1784082812946
+    }
   },
   {
     "word": "見[み]える",
-    "note_id": 1784188230513
+    "note_ids": {
+      "SabbatOfTheWitch": 1784188230513
+    }
   },
   {
     "word": "見[み]せる",
-    "note_id": 1784188230536
+    "note_ids": {
+      "SabbatOfTheWitch": 1784188230536
+    }
   },
   {
     "word": "見[み]つめる",
-    "note_id": 1788443660265
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660265
+    }
   },
   {
     "word": "見[み]上[あ]げる",
-    "note_id": 1788443660288
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660288
+    }
   },
   {
     "word": "見[み]下[お]ろす",
-    "note_id": 1788443660312
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660312
+    }
   },
   {
     "word": "見[み]回[まわ]す",
-    "note_id": 1788443660339
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660339
+    }
   },
   {
     "word": "見[み]渡[わた]す",
-    "note_id": 1788443660364
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660364
+    }
   },
   {
     "word": "見[み]送[おく]る",
-    "note_id": 1788443660390
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660390
+    }
   },
   {
     "word": "見[み]守[まも]る",
-    "note_id": 1788443660416
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660416
+    }
   },
   {
     "word": "見[み]逃[のが]す",
-    "note_id": 1788443660442
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660442
+    }
   },
   {
     "word": "見[み]直[なお]す",
-    "note_id": 1788443660469
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660469
+    }
   },
   {
     "word": "見[み]返[かえ]す",
-    "note_id": 1788443660494
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660494
+    }
   },
   {
     "word": "見[み]慣[な]れる",
-    "note_id": 1788443660518
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660518
+    }
   },
   {
     "word": "見[み]比[くら]べる",
-    "note_id": 1788443660544
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660544
+    }
   },
   {
     "word": "眺[なが]める",
-    "note_id": 1788443660573
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660573
+    }
   },
   {
     "word": "覗[のぞ]く",
-    "note_id": 1788443660595
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660595
+    }
   },
   {
     "word": "睨[にら]む",
-    "note_id": 1788443660619
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660619
+    }
   },
   {
     "word": "聞[き]く",
-    "note_id": 1788443660646
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660646
+    }
   },
   {
     "word": "聞[き]こえる",
-    "note_id": 1788443660673
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660673
+    }
   },
   {
     "word": "聞[き]き 返[かえ]す",
-    "note_id": 1788443660697
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660697
+    }
   },
   {
     "word": "聞[き]き 取[と]る",
-    "note_id": 1788443660719
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660719
+    }
   },
   {
     "word": "聞[き]き 流[なが]す",
-    "note_id": 1788443660744
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660744
+    }
   },
   {
     "word": "聞[き]き 出[だ]す",
-    "note_id": 1788443660768
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660768
+    }
   },
   {
     "word": "尋[たず]ねる",
-    "note_id": 1788443660794
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660794
+    }
   },
   {
     "word": "答[こた]える",
-    "note_id": 1788443660818
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660818
+    }
   },
   {
     "word": "知[し]らせる",
-    "note_id": 1788443660843
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660843
+    }
   },
   {
     "word": "言[い]う",
-    "note_id": 1788443660869
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660869
+    }
   },
   {
     "word": "言[い]い 出[だ]す",
-    "note_id": 1788443660894
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660894
+    }
   },
   {
     "word": "言[い]い 返[かえ]す",
-    "note_id": 1788443660919
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660919
+    }
   },
   {
     "word": "言[い]い 切[き]る",
-    "note_id": 1788443660945
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660945
+    }
   },
   {
     "word": "言[い]い 直[なお]す",
-    "note_id": 1788443660968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660968
+    }
   },
   {
     "word": "話[はな]す",
-    "note_id": 1788443660998
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443660998
+    }
   },
   {
     "word": "話[はな]しかける",
-    "note_id": 1788443661048
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661048
+    }
   },
   {
     "word": "話[はな]し 合[あ]う",
-    "note_id": 1788443661074
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661074
+    }
   },
   {
     "word": "話[はな]し 込[こ]む",
-    "note_id": 1788443661097
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661097
+    }
   },
   {
     "word": "語[かた]る",
-    "note_id": 1788443661118
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661118
+    }
   },
   {
     "word": "喋[しゃべ]る",
-    "note_id": 1788443661144
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661144
+    }
   },
   {
     "word": "呟[つぶや]く",
-    "note_id": 1788443661169
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661169
+    }
   },
   {
     "word": "囁[ささや]く",
-    "note_id": 1788443661197
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661197
+    }
   },
   {
     "word": "叫[さけ]ぶ",
-    "note_id": 1788443661221
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661221
+    }
   },
   {
     "word": "怒鳴[どな]る",
-    "note_id": 1788443661269
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661269
+    }
   },
   {
     "word": "黙[だま]る",
-    "note_id": 1788443661294
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661294
+    }
   },
   {
     "word": "呼[よ]ぶ",
-    "note_id": 1788443661318
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661318
+    }
   },
   {
     "word": "呼[よ]びかける",
-    "note_id": 1788443661348
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661348
+    }
   },
   {
     "word": "呼[よ]び 出[だ]す",
-    "note_id": 1788443661396
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661396
+    }
   },
   {
     "word": "呼[よ]び 止[と]める",
-    "note_id": 1788443661419
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661419
+    }
   },
   {
     "word": "呼[よ]び 戻[もど]す",
-    "note_id": 1788443661473
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661473
+    }
   },
   {
     "word": "頼[たの]む",
-    "note_id": 1788443661495
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661495
+    }
   },
   {
     "word": "頼[たよ]る",
-    "note_id": 1788443661519
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661519
+    }
   },
   {
     "word": "任[まか]せる",
-    "note_id": 1788443661544
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661544
+    }
   },
   {
     "word": "願[ねが]う",
-    "note_id": 1788443661569
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661569
+    }
   },
   {
     "word": "祈[いの]る",
-    "note_id": 1788443661594
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661594
+    }
   },
   {
     "word": "誘[さそ]う",
-    "note_id": 1788443661619
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661619
+    }
   },
   {
     "word": "勧[すす]める",
-    "note_id": 1788443661644
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661644
+    }
   },
   {
     "word": "断[ことわ]る",
-    "note_id": 1788443661668
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661668
+    }
   },
   {
     "word": "謝[あやま]る",
-    "note_id": 1788443661693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661693
+    }
   },
   {
     "word": "褒[ほ]める",
-    "note_id": 1788443661723
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661723
+    }
   },
   {
     "word": "叱[しか]る",
-    "note_id": 1788443661752
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661752
+    }
   },
   {
     "word": "責[せ]める",
-    "note_id": 1788443661768
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661768
+    }
   },
   {
     "word": "騙[だま]す",
-    "note_id": 1788443661794
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661794
+    }
   },
   {
     "word": "誤魔化[ごまか]す",
-    "note_id": 1788443661819
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661819
+    }
   },
   {
     "word": "許[ゆる]す",
-    "note_id": 1788443661845
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661845
+    }
   },
   {
     "word": "認[みと]める",
-    "note_id": 1788443661873
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661873
+    }
   },
   {
     "word": "求[もと]める",
-    "note_id": 1788443661896
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661896
+    }
   },
   {
     "word": "構[かま]う",
-    "note_id": 1788443661919
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661919
+    }
   },
   {
     "word": "思[おも]う",
-    "note_id": 1788443661946
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661946
+    }
   },
   {
     "word": "思[おも]い 出[だ]す",
-    "note_id": 1788443661968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661968
+    }
   },
   {
     "word": "思[おも]いつく",
-    "note_id": 1788443661994
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443661994
+    }
   },
   {
     "word": "思[おも]い 込[こ]む",
-    "note_id": 1788443662018
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662018
+    }
   },
   {
     "word": "思[おも]い 切[き]る",
-    "note_id": 1788443662044
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662044
+    }
   },
   {
     "word": "思[おも]い 浮[う]かべる",
-    "note_id": 1788443662069
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662069
+    }
   },
   {
     "word": "考[かんが]える",
-    "note_id": 1788443662094
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662094
+    }
   },
   {
     "word": "感[かん]じる",
-    "note_id": 1788443662119
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662119
+    }
   },
   {
     "word": "信[しん]じる",
-    "note_id": 1788443662173
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662173
+    }
   },
   {
     "word": "疑[うたが]う",
-    "note_id": 1788443662196
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662196
+    }
   },
   {
     "word": "気[き]に 入[い]る",
-    "note_id": 1788443662223
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662223
+    }
   },
   {
     "word": "迷[まよ]う",
-    "note_id": 1788443662243
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662243
+    }
   },
   {
     "word": "選[えら]ぶ",
-    "note_id": 1788443662273
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662273
+    }
   },
   {
     "word": "諦[あきら]める",
-    "note_id": 1788443662301
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662301
+    }
   },
   {
     "word": "頑張[がんば]る",
-    "note_id": 1788443662325
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662325
+    }
   },
   {
     "word": "忘[わす]れる",
-    "note_id": 1788443662347
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662347
+    }
   },
   {
     "word": "覚[おぼ]える",
-    "note_id": 1788443662368
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662368
+    }
   },
   {
     "word": "気[き]づく",
-    "note_id": 1788443662394
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662394
+    }
   },
   {
     "word": "確[たし]かめる",
-    "note_id": 1788443662423
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662423
+    }
   },
   {
     "word": "調[しら]べる",
-    "note_id": 1788443662443
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662443
+    }
   },
   {
     "word": "試[ため]す",
-    "note_id": 1788443662472
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662472
+    }
   },
   {
     "word": "比[くら]べる",
-    "note_id": 1788443662494
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662494
+    }
   },
   {
     "word": "数[かぞ]える",
-    "note_id": 1788443662519
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662519
+    }
   },
   {
     "word": "喜[よろこ]ぶ",
-    "note_id": 1788443662548
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662548
+    }
   },
   {
     "word": "楽[たの]しむ",
-    "note_id": 1788443662569
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662569
+    }
   },
   {
     "word": "笑[わら]う",
-    "note_id": 1788443662594
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662594
+    }
   },
   {
     "word": "笑[わら]い 出[だ]す",
-    "note_id": 1788443662619
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662619
+    }
   },
   {
     "word": "微笑[ほほえ]む",
-    "note_id": 1788443662644
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662644
+    }
   },
   {
     "word": "泣[な]く",
-    "note_id": 1788443662668
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662668
+    }
   },
   {
     "word": "泣[な]き 出[だ]す",
-    "note_id": 1788443662694
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662694
+    }
   },
   {
     "word": "泣[な]き 止[や]む",
-    "note_id": 1788443662719
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662719
+    }
   },
   {
     "word": "怒[おこ]る",
-    "note_id": 1788443662743
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662743
+    }
   },
   {
     "word": "怒[おこ]り 出[だ]す",
-    "note_id": 1788443662769
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662769
+    }
   },
   {
     "word": "悲[かな]しむ",
-    "note_id": 1788443662794
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662794
+    }
   },
   {
     "word": "落[お]ち 込[こ]む",
-    "note_id": 1788443662819
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662819
+    }
   },
   {
     "word": "慌[あわ]てる",
-    "note_id": 1788443662844
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662844
+    }
   },
   {
     "word": "焦[あせ]る",
-    "note_id": 1788443662867
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662867
+    }
   },
   {
     "word": "困[こま]る",
-    "note_id": 1788443662893
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662893
+    }
   },
   {
     "word": "戸惑[とまど]う",
-    "note_id": 1788443662918
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662918
+    }
   },
   {
     "word": "怖[こわ]がる",
-    "note_id": 1788443662943
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662943
+    }
   },
   {
     "word": "怯[おび]える",
-    "note_id": 1788443662968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662968
+    }
   },
   {
     "word": "照[て]れる",
-    "note_id": 1788443662994
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443662994
+    }
   },
   {
     "word": "恥[は]ずかしがる",
-    "note_id": 1788443663018
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663018
+    }
   },
   {
     "word": "憧[あこが]れる",
-    "note_id": 1788443663043
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663043
+    }
   },
   {
     "word": "嫌[きら]う",
-    "note_id": 1788443663068
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663068
+    }
   },
   {
     "word": "嫌[いや]がる",
-    "note_id": 1788443663093
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663093
+    }
   },
   {
     "word": "欲[ほ]しがる",
-    "note_id": 1788443663118
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663118
+    }
   },
   {
     "word": "呆[あき]れる",
-    "note_id": 1788443663144
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663144
+    }
   },
   {
     "word": "拗[す]ねる",
-    "note_id": 1788443663173
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663173
+    }
   },
   {
     "word": "甘[あま]える",
-    "note_id": 1788443663194
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663194
+    }
   },
   {
     "word": "可愛[かわい]がる",
-    "note_id": 1788443663218
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663218
+    }
   },
   {
     "word": "惚[ほ]れる",
-    "note_id": 1788443663244
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663244
+    }
   },
   {
     "word": "いじめる",
-    "note_id": 1788443663269
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663269
+    }
   },
   {
     "word": "からかう",
-    "note_id": 1788443663295
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663295
+    }
   },
   {
     "word": "ふざける",
-    "note_id": 1788443663318
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663318
+    }
   },
   {
     "word": "くすぐる",
-    "note_id": 1788443663344
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663344
+    }
   },
   {
     "word": "ムカつく",
-    "note_id": 1788443663369
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663369
+    }
   },
   {
     "word": "ビビる",
-    "note_id": 1788443663394
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663394
+    }
   },
   {
     "word": "疲[つか]れる",
-    "note_id": 1788443663420
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663420
+    }
   },
   {
     "word": "耐[た]える",
-    "note_id": 1788443663445
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663445
+    }
   },
   {
     "word": "落[お]ち 着[つ]く",
-    "note_id": 1788443663474
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663474
+    }
   },
   {
     "word": "ある",
-    "note_id": 1788443663497
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663497
+    }
   },
   {
     "word": "いる",
-    "note_id": 1788443663519
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663519
+    }
   },
   {
     "word": "行[い]く",
-    "note_id": 1788443663544
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663544
+    }
   },
   {
     "word": "来[く]る",
-    "note_id": 1788443663573
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663573
+    }
   },
   {
     "word": "通[かよ]う",
-    "note_id": 1788443663598
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663598
+    }
   },
   {
     "word": "出[で]かける",
-    "note_id": 1788443663619
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663619
+    }
   },
   {
     "word": "着[つ]く",
-    "note_id": 1788443663644
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663644
+    }
   },
   {
     "word": "走[はし]る",
-    "note_id": 1788443663669
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663669
+    }
   },
   {
     "word": "走[はし]り 出[だ]す",
-    "note_id": 1788443663693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663693
+    }
   },
   {
     "word": "走[はし]り 回[まわ]る",
-    "note_id": 1788443663718
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663718
+    }
   },
   {
     "word": "歩[ある]く",
-    "note_id": 1788443663744
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663744
+    }
   },
   {
     "word": "歩[ある]き 回[まわ]る",
-    "note_id": 1788443663771
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663771
+    }
   },
   {
     "word": "急[いそ]ぐ",
-    "note_id": 1788443663794
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663794
+    }
   },
   {
     "word": "登[のぼ]る",
-    "note_id": 1788443663819
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663819
+    }
   },
   {
     "word": "近[ちか]づく",
-    "note_id": 1788443663844
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663844
+    }
   },
   {
     "word": "近寄[ちかよ]る",
-    "note_id": 1788443663869
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663869
+    }
   },
   {
     "word": "追[お]う",
-    "note_id": 1788443663923
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663923
+    }
   },
   {
     "word": "追[お]いかける",
-    "note_id": 1788443663944
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663944
+    }
   },
   {
     "word": "追[お]いつく",
-    "note_id": 1788443663969
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663969
+    }
   },
   {
     "word": "追[お]い 越[こ]す",
-    "note_id": 1788443663994
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443663994
+    }
   },
   {
     "word": "追[お]い 出[だ]す",
-    "note_id": 1788443664019
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664019
+    }
   },
   {
     "word": "追[お]い 払[はら]う",
-    "note_id": 1788443664043
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664043
+    }
   },
   {
     "word": "通[とお]り 過[す]ぎる",
-    "note_id": 1788443664094
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664094
+    }
   },
   {
     "word": "乗[の]り 換[か]える",
-    "note_id": 1788443664119
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664119
+    }
   },
   {
     "word": "乗[の]り 遅[おく]れる",
-    "note_id": 1788443664144
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664144
+    }
   },
   {
     "word": "引[ひ]っ 越[こ]す",
-    "note_id": 1788443664169
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664169
+    }
   },
   {
     "word": "住[す]む",
-    "note_id": 1788443664194
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664194
+    }
   },
   {
     "word": "連[つ]れる",
-    "note_id": 1788443664219
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664219
+    }
   },
   {
     "word": "迎[むか]える",
-    "note_id": 1788443664244
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664244
+    }
   },
   {
     "word": "出迎[でむか]える",
-    "note_id": 1788443664269
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664269
+    }
   },
   {
     "word": "送[おく]る",
-    "note_id": 1788443664294
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664294
+    }
   },
   {
     "word": "会[あ]う",
-    "note_id": 1788443664319
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664319
+    }
   },
   {
     "word": "出会[であ]う",
-    "note_id": 1788443664344
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664344
+    }
   },
   {
     "word": "待[ま]つ",
-    "note_id": 1788443664369
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664369
+    }
   },
   {
     "word": "訪[たず]ねる",
-    "note_id": 1788443664393
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664393
+    }
   },
   {
     "word": "付[つ]き 合[あ]う",
-    "note_id": 1788443664418
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664418
+    }
   },
   {
     "word": "別[わか]れる",
-    "note_id": 1788443664468
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664468
+    }
   },
   {
     "word": "泳[およ]ぐ",
-    "note_id": 1788443664493
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664493
+    }
   },
   {
     "word": "駆[か]け 出[だ]す",
-    "note_id": 1788443664518
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664518
+    }
   },
   {
     "word": "駆[か]け 寄[よ]る",
-    "note_id": 1788443664544
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664544
+    }
   },
   {
     "word": "駆[か]けつける",
-    "note_id": 1788443664593
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664593
+    }
   },
   {
     "word": "駆[か]け 込[こ]む",
-    "note_id": 1788443664619
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664619
+    }
   },
   {
     "word": "飛[と]び 出[だ]す",
-    "note_id": 1788443664644
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664644
+    }
   },
   {
     "word": "飛[と]び 込[こ]む",
-    "note_id": 1788443664669
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664669
+    }
   },
   {
     "word": "飛[と]び 降[お]りる",
-    "note_id": 1788443664693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664693
+    }
   },
   {
     "word": "飛[と]び 上[あ]がる",
-    "note_id": 1788443664719
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664719
+    }
   },
   {
     "word": "立[た]ち 上[あ]がる",
-    "note_id": 1788443664743
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664743
+    }
   },
   {
     "word": "立[た]ち 止[ど]まる",
-    "note_id": 1788443664767
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664767
+    }
   },
   {
     "word": "立[た]ち 去[さ]る",
-    "note_id": 1788443664793
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664793
+    }
   },
   {
     "word": "立[た]ち 直[なお]る",
-    "note_id": 1788443664818
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664818
+    }
   },
   {
     "word": "立[た]ち 寄[よ]る",
-    "note_id": 1788443664844
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664844
+    }
   },
   {
     "word": "座[すわ]り 込[こ]む",
-    "note_id": 1788443664868
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664868
+    }
   },
   {
     "word": "寝転[ねころ]ぶ",
-    "note_id": 1788443664893
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664893
+    }
   },
   {
     "word": "しゃがむ",
-    "note_id": 1788443664918
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664918
+    }
   },
   {
     "word": "屈[かが]む",
-    "note_id": 1788443664943
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664943
+    }
   },
   {
     "word": "転[ころ]ぶ",
-    "note_id": 1788443664968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664968
+    }
   },
   {
     "word": "滑[すべ]る",
-    "note_id": 1788443664993
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443664993
+    }
   },
   {
     "word": "振[ふ]る",
-    "note_id": 1788443665018
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665018
+    }
   },
   {
     "word": "振[ふ]り 向[む]く",
-    "note_id": 1788443665043
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665043
+    }
   },
   {
     "word": "振[ふ]り 返[かえ]る",
-    "note_id": 1788443665068
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665068
+    }
   },
   {
     "word": "頷[うなず]く",
-    "note_id": 1788443665093
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665093
+    }
   },
   {
     "word": "掻[か]く",
-    "note_id": 1788443665118
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665118
+    }
   },
   {
     "word": "食[た]べる",
-    "note_id": 1788443665143
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665143
+    }
   },
   {
     "word": "食[た]べ 過[す]ぎる",
-    "note_id": 1788443665168
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665168
+    }
   },
   {
     "word": "食[た]べ 切[き]る",
-    "note_id": 1788443665193
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665193
+    }
   },
   {
     "word": "飲[の]む",
-    "note_id": 1788443665218
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665218
+    }
   },
   {
     "word": "飲[の]み 込[こ]む",
-    "note_id": 1788443665244
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665244
+    }
   },
   {
     "word": "飲[の]み 過[す]ぎる",
-    "note_id": 1788443665268
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665268
+    }
   },
   {
     "word": "飲[の]み 干[ほ]す",
-    "note_id": 1788443665294
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665294
+    }
   },
   {
     "word": "噛[か]む",
-    "note_id": 1788443665318
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665318
+    }
   },
   {
     "word": "吐[は]く",
-    "note_id": 1788443665343
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665343
+    }
   },
   {
     "word": "味[あじ]わう",
-    "note_id": 1788443665368
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665368
+    }
   },
   {
     "word": "吸[す]う",
-    "note_id": 1788443665393
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665393
+    }
   },
   {
     "word": "舐[な]める",
-    "note_id": 1788443665418
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665418
+    }
   },
   {
     "word": "嗅[か]ぐ",
-    "note_id": 1788443665444
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665444
+    }
   },
   {
     "word": "酔[よ]う",
-    "note_id": 1788443665468
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665468
+    }
   },
   {
     "word": "酔[よ]っ 払[ぱら]う",
-    "note_id": 1788443665493
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665493
+    }
   },
   {
     "word": "作[つく]る",
-    "note_id": 1788443665518
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665518
+    }
   },
   {
     "word": "作[つく]り 直[なお]す",
-    "note_id": 1788443665544
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665544
+    }
   },
   {
     "word": "やり 直[なお]す",
-    "note_id": 1788443665568
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665568
+    }
   },
   {
     "word": "繰[く]り 返[かえ]す",
-    "note_id": 1788443665593
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665593
+    }
   },
   {
     "word": "洗[あら]う",
-    "note_id": 1788443665618
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665618
+    }
   },
   {
     "word": "拭[ふ]く",
-    "note_id": 1788443665643
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665643
+    }
   },
   {
     "word": "磨[みが]く",
-    "note_id": 1788443665668
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665668
+    }
   },
   {
     "word": "畳[たた]む",
-    "note_id": 1788443665693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665693
+    }
   },
   {
     "word": "着[き]る",
-    "note_id": 1788443665718
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665718
+    }
   },
   {
     "word": "履[は]く",
-    "note_id": 1788443665743
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665743
+    }
   },
   {
     "word": "着替[きが]える",
-    "note_id": 1788443665769
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665769
+    }
   },
   {
     "word": "塗[ぬ]る",
-    "note_id": 1788443665794
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665794
+    }
   },
   {
     "word": "飾[かざ]る",
-    "note_id": 1788443665818
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665818
+    }
   },
   {
     "word": "閉[と]じる",
-    "note_id": 1788443665843
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665843
+    }
   },
   {
     "word": "結[むす]ぶ",
-    "note_id": 1788443665868
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665868
+    }
   },
   {
     "word": "休[やす]む",
-    "note_id": 1788443665893
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665893
+    }
   },
   {
     "word": "眠[ねむ]る",
-    "note_id": 1788443665918
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665918
+    }
   },
   {
     "word": "働[はたら]く",
-    "note_id": 1788443665943
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665943
+    }
   },
   {
     "word": "手伝[てつだ]う",
-    "note_id": 1788443665968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665968
+    }
   },
   {
     "word": "辞[や]める",
-    "note_id": 1788443665993
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443665993
+    }
   },
   {
     "word": "サボる",
-    "note_id": 1788443666018
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666018
+    }
   },
   {
     "word": "稼[かせ]ぐ",
-    "note_id": 1788443666043
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666043
+    }
   },
   {
     "word": "習[なら]う",
-    "note_id": 1788443666068
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666068
+    }
   },
   {
     "word": "教[おし]える",
-    "note_id": 1788443666092
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666092
+    }
   },
   {
     "word": "書[か]く",
-    "note_id": 1788443666118
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666118
+    }
   },
   {
     "word": "書[か]き 込[こ]む",
-    "note_id": 1788443666143
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666143
+    }
   },
   {
     "word": "書[か]き 直[なお]す",
-    "note_id": 1788443666168
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666168
+    }
   },
   {
     "word": "読[よ]む",
-    "note_id": 1788443666193
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666193
+    }
   },
   {
     "word": "読[よ]み 上[あ]げる",
-    "note_id": 1788443666218
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666218
+    }
   },
   {
     "word": "読[よ]み 返[かえ]す",
-    "note_id": 1788443666243
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666243
+    }
   },
   {
     "word": "読[よ]み 取[と]る",
-    "note_id": 1788443666272
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666272
+    }
   },
   {
     "word": "描[か]く",
-    "note_id": 1788443666293
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666293
+    }
   },
   {
     "word": "撮[と]る",
-    "note_id": 1788443666318
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666318
+    }
   },
   {
     "word": "歌[うた]う",
-    "note_id": 1788443666343
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666343
+    }
   },
   {
     "word": "踊[おど]る",
-    "note_id": 1788443666368
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666368
+    }
   },
   {
     "word": "騒[さわ]ぐ",
-    "note_id": 1788443666393
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666393
+    }
   },
   {
     "word": "暴[あば]れる",
-    "note_id": 1788443666443
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666443
+    }
   },
   {
     "word": "買[か]う",
-    "note_id": 1788443666468
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666468
+    }
   },
   {
     "word": "買[か]い 替[か]える",
-    "note_id": 1788443666494
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666494
+    }
   },
   {
     "word": "払[はら]う",
-    "note_id": 1788443666518
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666518
+    }
   },
   {
     "word": "奢[おご]る",
-    "note_id": 1788443666543
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666543
+    }
   },
   {
     "word": "貸[か]す",
-    "note_id": 1788443666568
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666568
+    }
   },
   {
     "word": "借[か]りる",
-    "note_id": 1788443666593
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666593
+    }
   },
   {
     "word": "貰[もら]う",
-    "note_id": 1788443666618
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666618
+    }
   },
   {
     "word": "いただく",
-    "note_id": 1788443666643
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666643
+    }
   },
   {
     "word": "くれる",
-    "note_id": 1788443666668
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666668
+    }
   },
   {
     "word": "あげる",
-    "note_id": 1788443666693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666693
+    }
   },
   {
     "word": "やる",
-    "note_id": 1788443666718
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666718
+    }
   },
   {
     "word": "与[あた]える",
-    "note_id": 1788443666743
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666743
+    }
   },
   {
     "word": "配[くば]る",
-    "note_id": 1788443666768
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666768
+    }
   },
   {
     "word": "受[う]け 取[と]る",
-    "note_id": 1788443666794
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666794
+    }
   },
   {
     "word": "受[う]け 止[と]める",
-    "note_id": 1788443666818
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666818
+    }
   },
   {
     "word": "受[う]け 入[い]れる",
-    "note_id": 1788443666843
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666843
+    }
   },
   {
     "word": "受[う]け 流[なが]す",
-    "note_id": 1788443666868
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666868
+    }
   },
   {
     "word": "使[つか]う",
-    "note_id": 1788443666893
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666893
+    }
   },
   {
     "word": "申[もう]し 込[こ]む",
-    "note_id": 1788443666918
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666918
+    }
   },
   {
     "word": "要[い]る",
-    "note_id": 1788443666943
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666943
+    }
   },
   {
     "word": "足[た]りる",
-    "note_id": 1788443666968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443666968
+    }
   },
   {
     "word": "持[も]つ",
-    "note_id": 1788443667018
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667018
+    }
   },
   {
     "word": "持[も]ち 上[あ]げる",
-    "note_id": 1788443667043
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667043
+    }
   },
   {
     "word": "持[も]ち 帰[かえ]る",
-    "note_id": 1788443667068
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667068
+    }
   },
   {
     "word": "持[も]ち 込[こ]む",
-    "note_id": 1788443667093
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667093
+    }
   },
   {
     "word": "持[も]ち 出[だ]す",
-    "note_id": 1788443667118
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667118
+    }
   },
   {
     "word": "持[も]ち 歩[ある]く",
-    "note_id": 1788443667142
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667142
+    }
   },
   {
     "word": "運[はこ]ぶ",
-    "note_id": 1788443667193
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667193
+    }
   },
   {
     "word": "置[お]く",
-    "note_id": 1788443667243
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667243
+    }
   },
   {
     "word": "拾[ひろ]う",
-    "note_id": 1788443667268
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667268
+    }
   },
   {
     "word": "探[さが]す",
-    "note_id": 1788443667293
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667293
+    }
   },
   {
     "word": "捨[す]てる",
-    "note_id": 1788443667317
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667317
+    }
   },
   {
     "word": "失[うしな]う",
-    "note_id": 1788443667343
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667343
+    }
   },
   {
     "word": "盗[ぬす]む",
-    "note_id": 1788443667367
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667367
+    }
   },
   {
     "word": "奪[うば]う",
-    "note_id": 1788443667394
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667394
+    }
   },
   {
     "word": "取[と]り 出[だ]す",
-    "note_id": 1788443667444
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667444
+    }
   },
   {
     "word": "取[と]り 消[け]す",
-    "note_id": 1788443667468
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667468
+    }
   },
   {
     "word": "取[と]り 戻[もど]す",
-    "note_id": 1788443667493
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667493
+    }
   },
   {
     "word": "取[と]り 上[あ]げる",
-    "note_id": 1788443667518
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667518
+    }
   },
   {
     "word": "取[と]り 替[か]える",
-    "note_id": 1788443667543
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667543
+    }
   },
   {
     "word": "引[ひ]き 出[だ]す",
-    "note_id": 1788443667568
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667568
+    }
   },
   {
     "word": "引[ひ]き 受[う]ける",
-    "note_id": 1788443667593
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667593
+    }
   },
   {
     "word": "引[ひ]き 返[かえ]す",
-    "note_id": 1788443667618
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667618
+    }
   },
   {
     "word": "引[ひ]き 止[と]める",
-    "note_id": 1788443667643
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667643
+    }
   },
   {
     "word": "引[ひ]き 寄[よ]せる",
-    "note_id": 1788443667668
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667668
+    }
   },
   {
     "word": "押[お]す",
-    "note_id": 1788443667693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667693
+    }
   },
   {
     "word": "押[お]し 込[こ]む",
-    "note_id": 1788443667718
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667718
+    }
   },
   {
     "word": "押[お]し 倒[たお]す",
-    "note_id": 1788443667743
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667743
+    }
   },
   {
     "word": "押[お]しつける",
-    "note_id": 1788443667768
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667768
+    }
   },
   {
     "word": "押[お]し 返[かえ]す",
-    "note_id": 1788443667793
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667793
+    }
   },
   {
     "word": "押[お]さえる",
-    "note_id": 1788443667818
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667818
+    }
   },
   {
     "word": "引[ひ]く",
-    "note_id": 1788443667843
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667843
+    }
   },
   {
     "word": "引[ひ]っ 張[ぱ]る",
-    "note_id": 1788443667868
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667868
+    }
   },
   {
     "word": "引[ひ]きずる",
-    "note_id": 1788443667893
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667893
+    }
   },
   {
     "word": "突[つ]っ 込[こ]む",
-    "note_id": 1788443667918
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667918
+    }
   },
   {
     "word": "叩[たた]く",
-    "note_id": 1788443667943
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667943
+    }
   },
   {
     "word": "殴[なぐ]る",
-    "note_id": 1788443667968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667968
+    }
   },
   {
     "word": "蹴[け]る",
-    "note_id": 1788443667993
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443667993
+    }
   },
   {
     "word": "打[う]つ",
-    "note_id": 1788443668018
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668018
+    }
   },
   {
     "word": "打[う]ち 明[あ]ける",
-    "note_id": 1788443668042
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668042
+    }
   },
   {
     "word": "打[う]ち 消[け]す",
-    "note_id": 1788443668068
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668068
+    }
   },
   {
     "word": "撃[う]つ",
-    "note_id": 1788443668094
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668094
+    }
   },
   {
     "word": "投[な]げる",
-    "note_id": 1788443668118
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668118
+    }
   },
   {
     "word": "投[な]げ 出[だ]す",
-    "note_id": 1788443668143
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668143
+    }
   },
   {
     "word": "投[な]げ 捨[す]てる",
-    "note_id": 1788443668168
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668168
+    }
   },
   {
     "word": "投[な]げつける",
-    "note_id": 1788443668194
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668194
+    }
   },
   {
     "word": "触[さわ]る",
-    "note_id": 1788443668217
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668217
+    }
   },
   {
     "word": "触[ふ]れる",
-    "note_id": 1788443668267
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668267
+    }
   },
   {
     "word": "握[にぎ]る",
-    "note_id": 1788443668293
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668293
+    }
   },
   {
     "word": "掴[つか]む",
-    "note_id": 1788443668318
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668318
+    }
   },
   {
     "word": "抱[だ]く",
-    "note_id": 1788443668343
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668343
+    }
   },
   {
     "word": "抱[だ]きしめる",
-    "note_id": 1788443668368
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668368
+    }
   },
   {
     "word": "抱[かか]える",
-    "note_id": 1788443668393
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668393
+    }
   },
   {
     "word": "撫[な]でる",
-    "note_id": 1788443668418
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668418
+    }
   },
   {
     "word": "支[ささ]える",
-    "note_id": 1788443668468
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668468
+    }
   },
   {
     "word": "守[まも]る",
-    "note_id": 1788443668493
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668493
+    }
   },
   {
     "word": "避[さ]ける",
-    "note_id": 1788443668518
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668518
+    }
   },
   {
     "word": "防[ふせ]ぐ",
-    "note_id": 1788443668543
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668543
+    }
   },
   {
     "word": "救[すく]う",
-    "note_id": 1788443668568
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668568
+    }
   },
   {
     "word": "攻[せ]める",
-    "note_id": 1788443668593
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668593
+    }
   },
   {
     "word": "戦[たたか]う",
-    "note_id": 1788443668618
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668618
+    }
   },
   {
     "word": "勝[か]つ",
-    "note_id": 1788443668644
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668644
+    }
   },
   {
     "word": "殺[ころ]す",
-    "note_id": 1788443668668
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668668
+    }
   },
   {
     "word": "死[し]ぬ",
-    "note_id": 1788443668693
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668693
+    }
   },
   {
     "word": "亡[な]くなる",
-    "note_id": 1788443668718
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668718
+    }
   },
   {
     "word": "効[き]く",
-    "note_id": 1788443668743
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668743
+    }
   },
   {
     "word": "ばれる",
-    "note_id": 1788443668768
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668768
+    }
   },
   {
     "word": "する",
-    "note_id": 1788443668818
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668818
+    }
   },
   {
     "word": "できる",
-    "note_id": 1788443668843
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668843
+    }
   },
   {
     "word": "似[に]る",
-    "note_id": 1788443668867
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668867
+    }
   },
   {
     "word": "似合[にあ]う",
-    "note_id": 1788443668894
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668894
+    }
   },
   {
     "word": "違[ちが]う",
-    "note_id": 1788443668918
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668918
+    }
   },
   {
     "word": "合[あ]う",
-    "note_id": 1788443668943
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668943
+    }
   },
   {
     "word": "間[ま]に 合[あ]う",
-    "note_id": 1788443668968
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668968
+    }
   },
   {
     "word": "吹[ふ]く",
-    "note_id": 1788443668994
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443668994
+    }
   },
   {
     "word": "光[ひか]る",
-    "note_id": 1788443669017
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669017
+    }
   },
   {
     "word": "輝[かがや]く",
-    "note_id": 1788443669043
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669043
+    }
   },
   {
     "word": "咲[さ]く",
-    "note_id": 1788443669068
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669068
+    }
   },
   {
     "word": "鳴[な]く",
-    "note_id": 1788443669093
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669093
+    }
   },
   {
     "word": "匂[にお]う",
-    "note_id": 1788443669119
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669119
+    }
   },
   {
     "word": "太[ふと]る",
-    "note_id": 1788443669144
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669144
+    }
   },
   {
     "word": "痩[や]せる",
-    "note_id": 1788443669167
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669167
+    }
   },
   {
     "word": "腐[くさ]る",
-    "note_id": 1788443669193
+    "note_ids": {
+      "SabbatOfTheWitch": 1788443669193
+    }
   }
 ]

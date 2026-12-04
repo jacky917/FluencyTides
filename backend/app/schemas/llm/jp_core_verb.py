@@ -103,7 +103,7 @@ class CoreVerbClozeResult(BaseModel):
             "此欄位仍應寫成連在一起的形式。"
         )
     )
-    translation: str = Field(description="目標句子的繁體中文翻譯")
+    translation: str = Field(description="目標句子的繁體中文翻譯；目標句已有官方中文時填空字串")
     verb_analysis: VerbAnalysis = Field(
         description="目標動詞在本句中的深度解析（五欄必填）"
     )

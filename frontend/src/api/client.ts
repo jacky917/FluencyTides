@@ -42,6 +42,8 @@ import type {
   AvatarInfo,
   NoteActionResponse,
   PersonTopicsResult,
+  TtsChoice,
+  TtsClip,
 } from '../types/api';
 import { readErrorBody } from '../lib/apiError';
 import { encodeRouteKey } from '../lib/capabilityRoutes';
@@ -522,6 +524,37 @@ export const FluencyTidesAPI = {
    */
   getStagedMedia: (filename: string): Promise<Blob> =>
     apiClient.get(`/media/${encodeURIComponent(filename)}`, { responseType: 'blob' }),
+
+  /**
+   * 「AI 語音」：卡片某個位置要念的文字與可選的角色（不合成）。
+   * What a card position reads aloud and which voices can read it.
+   * @param handlerName - handler 名稱。Handler name.
+   * @param noteId - 筆記 ID。Note ID.
+   * @param fieldName - 音檔要寫進的欄位，和卡面連結上的一樣。The audio field.
+   * @param index - 連結上的位置。The slot from the link.
+   * @returns 文字、語言與角色。The text, language and voices.
+   */
+  getTtsChoice: (handlerName: string, noteId: number, fieldName: string, index: string): Promise<TtsChoice> =>
+    apiClient.get(`/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/tts`, {
+      params: { field_name: fieldName, index },
+    }),
+
+  /**
+   * 「AI 語音」：用一個角色合成，放進暫存區（不寫進 Anki）。逾時 700 秒：後端最多等
+   * `TTS_ENGINES__VOICEPEAK__TIMEOUT`（預設 600）加上重試與退避約 18 秒，再加轉 mp3 最多 90 秒；nginx 的
+   * `/api/` 是 720 秒。調高後端的 TIMEOUT 時這裡與 nginx 要一起調。
+   * Synthesizes a card position into the staging area.
+   * @param handlerName - handler 名稱。Handler name.
+   * @param noteId - 筆記 ID。Note ID.
+   * @param body - 欄位、位置與角色。The field, slot and voice.
+   * @returns 暫存檔與存檔要帶的說話者、頭像。The staged clip.
+   */
+  synthesizeTts: (
+    handlerName: string,
+    noteId: number,
+    body: { field_name: string; index: string; voice: string },
+  ): Promise<TtsClip> =>
+    apiClient.post(`/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/tts`, body, { timeout: 700_000 }),
 
   /**
    * 上傳一個檔案（`docs/wip/media_upload_FEAT_2026-10-20.md` D1、D2）：只放在後端的暫存區，不寫進 Anki。

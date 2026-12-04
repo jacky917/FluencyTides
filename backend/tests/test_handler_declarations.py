@@ -58,7 +58,7 @@ def _creator(name: str) -> BaseCreator:
     return handler_registry.get_creator(name)
 
 
-SPEAKING_ACTIONS = ["add_audio", "add_recording", "delete_entry"]
+SPEAKING_ACTIONS = ["add_audio", "add_recording", "delete_entry", "delete_audio"]
 
 
 # =============================================================================
@@ -122,7 +122,7 @@ class TestInitialCapabilities:
         }
         assert caps["update_fields"] == {"supported": False, "reason": "目前只支援新增音檔"}
         assert caps["delete"] == {"supported": False, "reason": "外語糾錯的母子卡刪除尚未開放"}
-        assert caps["actions"] == ["add_audio"]
+        assert caps["actions"] == ["add_audio", "delete_audio"]
         assert caps["graph"] == {"supported": False, "links": False, "layout": "force", "reason": "尚未實作"}
 
     @pytest.mark.parametrize(("name", "folder"), [("jp_verb_pair", "JP_VerbPair"), ("jp_core_verb", "JP_CoreVerb")])

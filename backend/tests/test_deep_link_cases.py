@@ -14,6 +14,7 @@ import pytest
 from app.bot.utils.deep_link_parser import PERSON_VERBS, DeepLinkParser
 from app.schemas.tg.deep_link import (
     AddAudioAction,
+    AudioMenuAction,
     DeleteEntryAction,
     GenerateCardAction,
     PersonLinkAction,
@@ -30,6 +31,7 @@ ACTION_TYPES = {
     "del": DeleteEntryAction,
     "addaudio": AddAudioAction,
     "ttsaudio": TTSAudioAction,
+    "aud": AudioMenuAction,
     **{prefix: PersonLinkAction for prefix in PERSON_VERBS},
 }
 

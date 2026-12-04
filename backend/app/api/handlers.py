@@ -97,6 +97,9 @@ from app.schemas.notes import (
     SearchQueryRequest,
     SearchQueryResponse,
     TagCount,
+    TTSChoiceResponse,
+    TTSSynthesizeRequest,
+    TTSSynthesizeResponse,
     UpdateJsonRequest,
     UpdateJsonResponse,
     UpdateNoteRequest,
@@ -515,6 +518,107 @@ async def update_json_field(
             for error in exc.errors(include_url=False, include_context=False)
         ]
         raise RequestValidationError(errors) from exc
+
+
+_TTS_ERRORS = {
+    409: {"model": ErrorResponse, "description": "連結指的那一筆回答不在了（JSON_ITEM_CHANGED）"},
+    413: {"model": ErrorResponse, "description": "合成的語音轉成 mp3 後超過音檔上限（MEDIA_TOO_LARGE，只有生成會遇到）"},
+    422: {
+        "model": ErrorResponse,
+        "description": "這個位置不能念或沒有文字、這個語言沒有角色、角色念不了這個語言（TTS_NOT_SUPPORTED、TTS_NO_TEXT）、"
+        "語音服務拒絕這段文字（TTS_REJECTED），或轉 mp3 失敗（MEDIA_CONVERT_FAILED）",
+    },
+    429: {"model": ErrorResponse, "description": "語音服務太忙或額度用完（TTS_RATE_LIMITED、TTS_QUOTA）"},
+    502: {
+        "model": ErrorResponse,
+        "description": "語音服務出錯（TTS_UPSTREAM）、AnkiConnect 連不上，或欄位解析不了（ANKI_FIELD_CORRUPTED）",
+    },
+    503: {
+        "model": ErrorResponse,
+        "description": "連不上語音服務、引擎設定有誤（TTS_UNREACHABLE、TTS_CONFIG、TTS_OUTCOME_UNKNOWN），"
+        "或後端沒有 ffmpeg（MEDIA_CONVERTER_UNAVAILABLE）",
+    },
+    504: {"model": ErrorResponse, "description": "語音服務太久沒回應（TTS_TIMEOUT）"},
+}
+
+
+@router.get(
+    "/{handler_name}/notes/{note_id}/tts",
+    response_model=TTSChoiceResponse,
+    summary="AI 語音：要念的文字與可選的角色",
+    description=(
+        "卡面「AI 語音」按鈕（ttsaudio-{field}-{index}-{Card_ID}）對應的位置要念什麼、是哪種語言，以及能念這個語言的角色"
+        "（預設角色排第一）。不送任何合成請求。"
+    ),
+    responses={**_REFUSED, **_NOT_FOUND, **_TTS_ERRORS},
+)
+async def get_tts_choice(
+    handler_name: str,
+    note_id: int,
+    field_name: str = Query(min_length=1, description="音檔要寫進的欄位，和深連結上的一樣"),
+    index: str = Query(default="none", min_length=1, max_length=8, description="深連結上的位置"),
+    note_service: NoteService = Depends(get_note_service),
+) -> dict[str, object]:
+    """Return what a card position reads aloud and the voices that can read it.
+
+    回傳卡片某個位置要念的文字，以及能念的角色。
+
+    Args:
+        handler_name: the handler the note belongs to
+            筆記所屬的 handler
+        note_id: the Anki note ID
+            Anki 筆記 ID
+        field_name: the field the audio goes into
+            音檔要寫進的欄位
+        index: the slot index from the link
+            連結上的位置
+        note_service: the note service
+            筆記服務
+
+    Returns:
+        the text, its language, the voices and the default voice
+        文字、語言、角色與預設角色
+    """
+    return await note_service.tts_choice(handler_name, note_id, field_name, index)
+
+
+@router.post(
+    "/{handler_name}/notes/{note_id}/tts",
+    response_model=TTSSynthesizeResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="AI 語音：生成到暫存區",
+    description=(
+        "用一個角色合成這個位置的文字，轉成 mp3 放進上傳暫存區（24 小時），不寫進 Anki。"
+        "試聽用 GET /media/{filename}；存進卡片用 POST …/actions/add_audio，audio 填 filename，"
+        "speaker、avatar 填回應裡的值。一句通常幾秒到十幾秒，語音服務排隊時會更久（最多約 10 分鐘）。"
+    ),
+    responses={**_REFUSED, **_NOT_FOUND, **_TTS_ERRORS},
+)
+async def synthesize_tts(
+    handler_name: str,
+    note_id: int,
+    body: TTSSynthesizeRequest,
+    note_service: NoteService = Depends(get_note_service),
+) -> dict[str, object]:
+    """Synthesize a card position into the staging area.
+
+    把卡片某個位置合成到暫存區。
+
+    Args:
+        handler_name: the handler the note belongs to
+            筆記所屬的 handler
+        note_id: the Anki note ID
+            Anki 筆記 ID
+        body: the field, the slot index and the voice
+            欄位、位置與角色
+        note_service: the note service
+            筆記服務
+
+    Returns:
+        the staged file name, its size, and the speaker and avatar for ``add_audio``
+        暫存檔名、大小，以及給 ``add_audio`` 的說話者與頭像
+    """
+    return await note_service.tts_synthesize(handler_name, note_id, body.field_name, body.index, body.voice)
 
 
 @router.post(

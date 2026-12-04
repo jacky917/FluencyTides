@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { AddAudioDialog } from '../components/notes/AddAudioDialog'
+import { TtsAudioDialog } from '../components/notes/TtsAudioDialog'
 import { ConfirmDialog } from '../components/shared/ConfirmDialog'
 import { FieldChooser } from '../components/notes/FieldChooser'
 import { describeApiError, isBackendError, retryTransient } from '../lib/apiError'
@@ -26,6 +27,7 @@ type Pending =
   | { kind: 'confirm'; handlerName: string; noteId: number; request: PlannedAction & { confirm: ActionConfirm } }
   | { kind: 'choose-field'; title: string; fields: { name: string; title: string }[]; note: GenericNoteDetail }
   | { kind: 'add-audio'; handler: HandlerInfo; note: GenericNoteDetail; initialTarget: string }
+  | { kind: 'tts-audio'; handlerName: string; noteId: number; field: string; index: string }
 
 /** 攔下後網頁做不到時的提示標題。The toast title when the web cannot do it. */
 const NO_EFFECT_TITLE = '這個按鈕在這裡沒有作用'
@@ -117,6 +119,9 @@ export function useCardDeepLinks({ noteId, openFields, openTopics }: CardDeepLin
             case 'add-audio':
               setPending({ kind: 'add-audio', handler, note, initialTarget: plan.initialTarget })
               break
+            case 'tts-audio':
+              setPending({ kind: 'tts-audio', handlerName, noteId, field: plan.field, index: plan.index })
+              break
             case 'topics':
               openTopics(noteId)
               break
@@ -163,6 +168,16 @@ export function useCardDeepLinks({ noteId, openFields, openTopics }: CardDeepLin
         noteId={pending.note.note_id}
         targets={audioTargets(pending.handler, pending.note)}
         initialTarget={pending.initialTarget}
+        onClose={close}
+      />
+    )
+  } else if (pending?.kind === 'tts-audio') {
+    element = (
+      <TtsAudioDialog
+        handlerName={pending.handlerName}
+        noteId={pending.noteId}
+        fieldName={pending.field}
+        index={pending.index}
         onClose={close}
       />
     )
