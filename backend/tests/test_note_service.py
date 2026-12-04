@@ -334,11 +334,22 @@ class TestRunAction:
             ("Speaking_Trilingual_Dark", "add_audio",
              {"field_name": "Prompt_Audios", "index": "JA", "audio": "a.mp3"}, "Prompt_Audios"),
             ("Expression_Master_Dark", "add_audio", {"field_name": "Answer_Audios", "audio": "a.mp3"}, "Answer_Audios"),
+            ("Speaking_Coach_Dark", "delete_audio", {"field_name": "Prompt_Audios", "index": 0}, "Prompt_Audios"),
+            ("Speaking_Coach_Dark", "delete_audio", {"field_name": "References", "index": 0, "audio_index": 0},
+             "References"),
+            ("Speaking_Trilingual_Dark", "delete_audio",
+             {"field_name": "References_JA", "index": 0, "audio_index": 0}, "References_JA"),
+            ("Expression_Master_Dark", "delete_audio", {"field_name": "Answer_Audios", "index": 0}, "Answer_Audios"),
         ],
     )
     def test_every_declared_action_runs(self, model, action, params, field):
         """§8：每個 handler 宣告的每個動作都真的能執行，並在之後同步。"""
-        values = {"Recordings": '[{"score": 1}]', "Recordings_JA": '[{"score": 1}]'}
+        clip = '{"audio": "a.mp3", "speaker": "AI", "avatar": ""}'
+        references = '[{"content": "はい", "audios": [' + clip + ']}]'
+        values = {
+            "Recordings": '[{"score": 1}]', "Recordings_JA": '[{"score": 1}]', "Prompt_Audios": f"[{clip}]",
+            "References": references, "References_JA": references, "Answer_Audios": f"[{clip}]",
+        }
         anki = SyncingAnki([_model_note(9, model, **values)])
         warning = _run(_service(anki).run_action(9, action, params))
         assert warning is None
@@ -354,7 +365,8 @@ class TestRunAction:
             ("speaking_coach", "add_audio"), ("speaking_coach", "add_recording"), ("speaking_coach", "delete_entry"),
             ("speaking_trilingual", "add_audio"), ("speaking_trilingual", "add_recording"),
             ("speaking_trilingual", "delete_entry"),
-            ("expression_correction", "add_audio"),
+            ("expression_correction", "add_audio"), ("speaking_coach", "delete_audio"),
+            ("speaking_trilingual", "delete_audio"), ("expression_correction", "delete_audio"),
             # 人脈卡的動作在 tests/test_person_profile_handler.py::TestActions、TestHistory 逐一測試
             ("person_profile", "add_interaction"), ("person_profile", "add_followup"),
             ("person_profile", "set_followup_status"), ("person_profile", "add_item"),

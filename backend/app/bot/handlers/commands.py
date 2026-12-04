@@ -68,6 +68,7 @@ from app.schemas.tg.deep_link import (
     RecordAudioAction,
     AddAudioAction,
     TTSAudioAction,
+    AudioMenuAction,
 )
 from app.core.config import settings
 from app.infrastructure.anki.client import AnkiActionError, AnkiClient, AnkiConnectError
@@ -282,6 +283,17 @@ async def command_start_handler(
 
     if isinstance(action, GenerateCardAction):
         await message.answer("🚧 這個連結的功能尚未開放。")
+        return
+
+    if isinstance(action, AudioMenuAction):
+        # 卡面長按語音頭像：這段語音的選單（刪除）
+        if note_service is None:
+            logger.error("語音連結沒有注入 note_service（middleware 沒接上）")
+            await message.answer("❌ 這個連結暫時無法處理，請稍後再試。")
+            return
+        from app.bot.handlers.audio_menu import start_audio_menu
+
+        await start_audio_menu(message, anki_client, note_service, action)
         return
 
     if isinstance(action, TTSAudioAction):

@@ -33,6 +33,8 @@ from app.services.task_handlers.capabilities import (
 from app.services.recording_eval import RECORDING_EVAL_COACH
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
+from app.services.task_handlers.shared import audio_actions
+from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, DeleteAudioParams
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
 from app.services.task_handlers.shared.field_language import guess_locale
@@ -54,7 +56,7 @@ logger = logging.getLogger(__name__)
 #: audio uploads and delete links, and the web (card_face_deep_links plan B2, B3).
 #: 口說卡（對話卡、三語對話卡）共用的具名動作：TG 的錄音、上傳音檔與刪除連結，以及網頁（card_face_deep_links
 #: 計畫書 B2、B3）。
-SPEAKING_ACTIONS = ("add_audio", "add_recording", "delete_entry")
+SPEAKING_ACTIONS = ("add_audio", "add_recording", "delete_entry", DELETE_AUDIO)
 
 
 class _DeleteEntry(DeleteEntryParams):
@@ -64,6 +66,15 @@ class _DeleteEntry(DeleteEntryParams):
     """
 
     field_name: Literal["Recordings", "References", "Prompt_Audios"] = Field(description="要刪哪一欄的一筆")
+
+
+class _DeleteAudio(DeleteAudioParams):
+    """``delete_audio`` on a speaking card: a prompt clip, or a clip of one reference answer.
+
+    對話卡的 ``delete_audio``：一段正面語音，或某筆參考回答的一段語音。
+    """
+
+    field_name: Literal["Prompt_Audios", "References"] = Field(description="哪一欄的語音")
 
 
 class _AddAudio(AddAudioParams):
@@ -194,7 +205,12 @@ class SpeakingCoachHandler(BaseHandler):
         actions=SPEAKING_ACTIONS,
         graph=GraphCapability(reason="口說卡沒有知識圖譜"),
     )
-    ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": AddRecordingParams, "delete_entry": _DeleteEntry}
+    ACTION_PARAMS = {
+        "add_audio": _AddAudio,
+        "add_recording": AddRecordingParams,
+        "delete_entry": _DeleteEntry,
+        DELETE_AUDIO: _DeleteAudio,
+    }
     #: The JSON lists: written only through the named actions, and read back parsed for the web.
     #: JSON 清單：只經具名動作寫入，網頁讀到的是解析好的內容。
     JSON_FIELDS = ("Recordings", "References", "Prompt_Audios")
@@ -202,7 +218,7 @@ class SpeakingCoachHandler(BaseHandler):
     #: Recordings are written only by TG's scoring flow; the web must say which entry it is deleting.
     #: 錄音只由 TG 的評分流程寫入；網頁刪除時一定要說明是哪一筆。
     INTERNAL_ACTIONS = ("add_recording",)
-    WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
+    WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",), DELETE_AUDIO: ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_COACH, _recording_target)
 
     @override
@@ -337,6 +353,10 @@ class SpeakingCoachHandler(BaseHandler):
             entry = self.parse_action(parameters)
             await speaking_actions.delete_entry(card_service, note_id, entry)
             logger.info("已刪除口說卡片 %d 的 %s 第 %s 筆", note_id, entry.field_name, entry.index)
+        elif action == DELETE_AUDIO:
+            clip = self.parse_action(parameters)
+            await audio_actions.delete_audio(card_service, note_id, clip)
+            logger.info("已刪除口說卡片 %d 的 %s 一段語音（%s, %s）", note_id, clip.field_name, clip.index, clip.audio_index)
         elif action == "add_audio":
             audio = self.parse_action(parameters)
             if audio.field_name == "References":
