@@ -14,13 +14,14 @@ from pathlib import Path
 from app.core.exceptions import AnkiServiceError, FailureKind, LLMServiceError, OutboundError, STTServiceError
 from app.infrastructure.anki.client import AnkiConnectError
 from app.infrastructure.anki.resend import KNOWN_ACTIONS, safe_to_resend, unknown_actions
+from app.infrastructure.tts.errors import TTSEngineError
 
 BACKEND = Path(__file__).resolve().parents[1]
 APP = BACKEND / "app"
 
 #: 服務根類別：帶任何失敗類型的那一層。直接建立（不給類型）會掉到後備代碼，呼叫端分不出是哪一種失敗。
 #: AnkiConnectError 是客戶端自己的那一層（繼承 AnkiServiceError 的服務前綴），一樣帶任何類型
-ROOT_CLASSES = (LLMServiceError, AnkiServiceError, AnkiConnectError, STTServiceError)
+ROOT_CLASSES = (LLMServiceError, AnkiServiceError, AnkiConnectError, STTServiceError, TTSEngineError)
 SERVICE_ROOTS = {cls.__name__ for cls in ROOT_CLASSES}
 
 #: 可以不給類型就建立服務根類別的地方：{檔案: 原因}

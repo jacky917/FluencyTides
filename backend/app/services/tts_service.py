@@ -24,8 +24,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.core.exceptions.failure_kind import FailureKind
 from app.infrastructure.tts.base import LANGUAGE_NAMES, TTSVoice
-from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind, TTSNotSupportedError
+from app.infrastructure.tts.errors import TTSEngineError, TTSNotSupportedError
 from app.infrastructure.tts.registry import TTSRegistry, get_registry
 from app.infrastructure.tts.retry import OnRetry, run_with_retry
 from app.services import avatar_service
@@ -184,7 +185,7 @@ async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None
         if broken:
             status = broken[0]
             raise TTSEngineError(
-                TTSFailureKind.CONFIG, f"語音引擎 {status.engine_id} 的設定有誤：{status.reason}", engine_id=status.engine_id
+                f"語音引擎 {status.engine_id} 的設定有誤：{status.reason}", kind=FailureKind.CONFIG, engine_id=status.engine_id
             )
         raise TTSNotSupportedError(f"{LANGUAGE_NAMES[source.language]}還不支援 AI 語音。")
     starred = registry.starred_voice_ids(source.language, voices)
@@ -260,13 +261,12 @@ async def synthesize(
     if engine is None:
         # Defensive: find_voice only returns voices of enabled engines.
         # 防禦性檢查：find_voice 只回傳啟用引擎的角色。
-        raise TTSEngineError(TTSFailureKind.CONFIG, f"語音引擎 {voice.engine_id} 沒有啟用。", engine_id=voice.engine_id)
+        raise TTSEngineError(f"語音引擎 {voice.engine_id} 沒有啟用。", kind=FailureKind.CONFIG, engine_id=voice.engine_id)
     audio = await run_with_retry(
+        engine,
         lambda: engine.synthesize(source.text, voice.voice_id, source.language),
-        engine.retry_policy(),
-        deadline=engine.deadline,
+        action=f"synthesize voice={voice.voice_id}",
         on_retry=on_retry,
-        engine_id=engine.engine_id,
     )
     staged = await (media or MediaService()).stage_as_mp3(audio.data, audio.format)
     logger.info(

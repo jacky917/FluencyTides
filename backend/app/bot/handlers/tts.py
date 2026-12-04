@@ -56,10 +56,10 @@ from app.bot.utils.texts import (
     state_minutes,
     sync_suffix,
 )
-from app.core.exceptions import FluencyTidesError, MediaUploadExpiredError
+from app.core.exceptions import FailureKind, FluencyTidesError, MediaUploadExpiredError
 from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from app.infrastructure.anki.search import field_term
-from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
+from app.infrastructure.tts.errors import TTSEngineError
 from app.schemas.tg.deep_link import TTSAudioAction
 from app.services import avatar_service, tts_service
 from app.services.media_commit import committed_media
@@ -92,7 +92,7 @@ _SHOWN_TEXT_CHARS = 300
 
 #: Failures after which resending at once would only queue another synthesis (the first may still be running).
 #: 這些失敗之後馬上重送只會多排一次合成（前一次可能還在跑）。
-_NO_IMMEDIATE_RETRY = frozenset({TTSFailureKind.TIMEOUT, TTSFailureKind.OUTCOME_UNKNOWN})
+_NO_IMMEDIATE_RETRY = frozenset({FailureKind.TIMEOUT, FailureKind.OUTCOME_UNKNOWN})
 
 TTS_EXPIRED_ALERT = "⌛ 已過期，請回 Anki 重新點「AI 語音」。"
 TTS_BUSY_ALERT = "⏳ 正在處理，請稍候。"
@@ -447,7 +447,7 @@ def _log_failure(error: FluencyTidesError, card_id: str, field_name: str, voice_
     設定與服務本身的錯是 ERROR（有人得去修）；其他（服務沒開或太忙、文字念不了、卡片沒有 AI 語音）是 WARNING。
     """
     kind = error.kind if isinstance(error, TTSEngineError) else None
-    level = logging.ERROR if kind in (TTSFailureKind.CONFIG, TTSFailureKind.UPSTREAM) else logging.WARNING
+    level = logging.ERROR if kind in (FailureKind.CONFIG, FailureKind.UPSTREAM) else logging.WARNING
     logger.log(
         level, "AI 語音失敗（card %s，欄位 %s，角色 %s）[%s] %s",
         card_id, field_name, voice_id or "-", error.error_code, error.message,

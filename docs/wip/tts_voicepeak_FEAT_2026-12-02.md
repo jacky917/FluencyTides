@@ -9,7 +9,7 @@
 | **程式碼基準** | `origin/main` `5250610`（PR #80 頭像搬出版控之後） |
 | **範圍** | 後端：TTS 引擎層、VoicePeak 引擎、卡片「這個位置念什麼」、合成到暫存區、API；TG 的 `ttsaudio` 流程；網頁攔截 `ttsaudio` 與生成對話框；清掉舊的 `voicepeak_runner` |
 | **不做** | 英文、中文的引擎（只留好架構，§7）；VOICEPEAK 的情緒與細調 job（§5 D6）；收費或用量限制；三語卡題目（`Prompt_Audios`）的 TTS（卡面沒有按鈕） |
-| **和 `v2` 的關係** | 不依賴 `v2`。`v2` 的對外請求統一（`outbound_requests_unify_FEAT_2026-12-01.md`）有共用的 `call()` 與八種 `FailureKind`；這裡先自帶一個小的重試層，錯誤類型的名字和值照抄那八種（§4.4），`v2` 合回 `main` 時再把 TTS 換成共用層，衝突到時候處理 |
+| **和 `v2` 的關係** | 不依賴 `v2`。`v2` 的對外請求統一（`outbound_requests_unify_FEAT_2026-12-01.md`）有共用的 `call()` 與八種 `FailureKind`；這裡先自帶一個小的重試層，錯誤類型的名字和值照抄那八種（§4.4），`v2` 合回 `main` 時再把 TTS 換成共用層，衝突到時候處理。**2026-12-05 已在 `v2` 換成共用層**（`main` 合進 `v2` 之後，§11.5） |
 | **關聯** | VoicePeakService 的契約 `VoicePeakService/voicepeak_service/docs/design/api_reference.md`；呼叫端範例 `voicepeak_client_example/example_app/voicepeak.py`；`media_upload_FEAT_2026-10-20.md`（暫存區）；`card_face_deep_links_web_FEAT_2026-11-29.md`（網頁攔截） |
 
 ---
@@ -80,9 +80,9 @@ TG handler ─┐                         ┌─ engines/voicepeak.py ── Voi
 
 | 檔案 | 內容 |
 |---|---|
-| `base.py` | `Language`（`ZH`／`JA`／`EN`）與 `LANGUAGE_NAMES`；`VoiceRef`（`<引擎ID>:<角色ID>`，只有引擎 ID 轉小寫）；`TTSVoice`（`ref`、`name`、`languages`）；`TTSAudio`；`RetryPolicy`（建立時檢查次數不為負、`retry_on` 只能放可重試的類型；`total_backoff`）；`EngineSettings`（`extra="forbid"`、不可變）；`TTSEngine` 抽象類別：類別屬性 `SETTINGS`、`DEFAULT_LANGUAGES`、`DISPLAY_NAME`，方法 `retry_policy()`、`deadline`、`list_voices()`、`synthesize(text, voice_id, language)`、`aclose()` |
-| `errors.py` | `TTSFailureKind`（八種，名字、值、`retryable`、`may_have_run` 與 `v2` 的 `FailureKind` 相同）；`TTSError`（繼承 `FluencyTidesError`，全域例外處理器直接轉成 `ErrorResponse`）；`TTSEngineError(kind, message, *, engine_id)`，`error_code = f"TTS_{kind.name}"`；`TTSNotSupportedError`、`TTSNoTextError` |
-| `retry.py` | `run_with_retry(operation, policy, *, deadline, on_retry, engine_id)`：只重試政策允許的類型、指數退避、總時限（含退避）、每次重試與最後放棄時記 log，重試前回調 `on_retry(attempt, total)`；`operation` 自己拋的 `TimeoutError` 不會被當成總時限 |
+| `base.py` | `Language`（`ZH`／`JA`／`EN`）與 `LANGUAGE_NAMES`；`VoiceRef`（`<引擎ID>:<角色ID>`，只有引擎 ID 轉小寫）；`TTSVoice`（`ref`、`name`、`languages`）；`TTSAudio`；`EngineSettings`（`extra="forbid"`、不可變）；`TTSEngine` 抽象類別：類別屬性 `SETTINGS`、`DEFAULT_LANGUAGES`、`DISPLAY_NAME`，方法 `retry_policy()`（回傳共用層的 `RetryPolicy`，總時限放在它的 `deadline`）、`list_voices()`、`synthesize(text, voice_id, language)`、`aclose()` |
+| `errors.py` | `HTTP_STATUS`（每種 `FailureKind` 對到的狀態碼）；`TTSError`（繼承 `FluencyTidesError`，全域例外處理器直接轉成 `ErrorResponse`）；`TTSEngineError(message, *, kind, engine_id)`：同時繼承共用層的 `OutboundError`（`service = "TTS"`，`error_code` 由它組成 `TTS_<類型>`）與 `TTSError`；`TTSNotSupportedError`、`TTSNoTextError` |
+| `retry.py` | `run_with_retry(engine, operation, *, action, on_retry)`：讓一次合成經過共用的 `call()`，依 `engine.retry_policy()` 重試；引擎拋的 `TTSEngineError` 原樣當成失敗描述（訊息不變），被總時限切掉時回「語音服務（…）超過 N 秒沒有完成…」；重試前回調 `on_retry(attempt, total)`；`operation` 自己拋的 `TimeoutError` 不會被當成總時限 |
 | `registry.py` | 掃 `engines/` 底下的模組；讀 `settings.TTS_ENGINES`；建立啟用的引擎（建構子失敗也只停用那一組）；`EngineStatus`（`reason is None` 才是可用，`disabled` 標出刻意停用）；`voices()`、`voices_with_failures()`、`find_voice()`、`default_voice_id()`、`misconfigured()` |
 | `engines/voicepeak.py` | VoicePeak 引擎（§4.3） |
 
@@ -220,6 +220,8 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 ### D7 自帶小重試層，錯誤類型照抄 `v2`
 `main` 上沒有共用的重試層。這裡的 `TTSFailureKind` 名字、值、`retryable`、`may_have_run` 與 `v2` 的 `FailureKind` 一致（`test_tts_engines.py` 有測），合併時 `TTSError` 可以直接換成 `v2` 的 `OutboundError` 子類別，`run_with_retry` 換成 `call()`。
 
+**已完成（2026-12-05，`v2`）**：`TTSFailureKind` 刪掉，一律用 `FailureKind`；`TTSEngineError` 改成共用層的 TTS 服務根類別；重試改走 `call()`；VOICEPEAK 改用共用工廠建 httpx 客戶端。錯誤代碼與狀態碼都沒變。細節與行為差異見 §11.5。
+
 ### D8 舊的 `voicepeak_runner` 刪掉
 連同 `schemas/voice.py` 的兩個 VOICEPEAK 模型、`config.py` 的三個 `VOICEPEAK_*` 欄位、`.env.example` 第 14 節的 VOICEPEAK 部分、README 的那一句。`schemas/voice.py` 的 `FfmpegMerge*` 還有人用，保留。
 
@@ -236,7 +238,7 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 
 ## 7. 之後加一個引擎要做什麼（以 OpenAI TTS 為例）
 
-1. 在 `app/infrastructure/tts/engines/` 加 `openai.py`：`ENGINE` 類別（`DEFAULT_LANGUAGES`、`DISPLAY_NAME`、固定角色清單、`retry_policy()`、`deadline`、合成、錯誤分類）與它的設定模型（繼承 `EngineSettings`，指定給 `SETTINGS`；`API_KEY`、`MODEL`…；要借用 LLM 端點的金鑰時加一個 `ENDPOINT` 欄位，在引擎裡讀 `LLM_ENDPOINTS`）。
+1. 在 `app/infrastructure/tts/engines/` 加 `openai.py`：`ENGINE` 類別（`DEFAULT_LANGUAGES`、`DISPLAY_NAME`、固定角色清單、`retry_policy()`（含總時限）、合成、錯誤分類；httpx 客戶端用 `outbound.http.new_async_client` 建）與它的設定模型（繼承 `EngineSettings`，指定給 `SETTINGS`；`API_KEY`、`MODEL`…；要借用 LLM 端點的金鑰時加一個 `ENDPOINT` 欄位，在引擎裡讀 `LLM_ENDPOINTS`）。
 2. 本機 `.env`（先備份）與 `.env.example` 加 `TTS_ENGINES__OPENAI__*`；正式機 `.env` 給 sudo 指令。
 3. 補它自己特有的測試。`test_every_discovered_engine_builds_from_its_own_settings` 會自動套到每個找到的引擎（設定模型建得起來、有能念的語言、重試政策只放可重試的類型）；它要的必填欄位寫進那個測試的 `required`。
 
@@ -266,7 +268,7 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 | R2 | 正式機的 `.env` 沒設 `TTS_ENGINES__VOICEPEAK__BASE_URL` | 沒設時沒有任何引擎，按鈕回「日文還不支援 AI 語音」；設了但寫錯時回「語音引擎 … 的設定有誤」；上線前給 sudo 指令 |
 | R3 | 三個角色的頭像不在 NAS 上 | 已放上（2026-12-03）；之後有新角色時，頭像資料夾裡沒有同名頭像就是 `avatar` 空白，照樣能存 |
 | R4 | 暫存區在 `/tmp`，重新部署會清掉 | 和網頁上傳一樣；試聽後過久才按「存進卡片」，TG 回「試聽的音檔已經過期…請重新選角色生成」並附角色按鈕，網頁清掉試聽、請使用者重新生成 |
-| R5 | `v2` 合回 `main` 時的衝突 | D7；預期衝突在 `config.py`、`.env.example`，以及 TTS 換成共用層 |
+| R5 | `v2` 合回 `main` 時的衝突 | D7；預期衝突在 `config.py`、`.env.example`，以及 TTS 換成共用層。2026-12-05 `main` 合進 `v2`：文字衝突只有 `config.py`，TTS 換成共用層見 §11.5 |
 
 ## 11. 實作紀錄
 
@@ -311,3 +313,24 @@ TG 與網頁都列出能念這個語言的角色，預設角色排第一、先�
 
 - 正式機後端的 `.env` 加 `TTS_ENGINES__VOICEPEAK__BASE_URL`（與 `TTS_DEFAULT_VOICES__JA`），sudo 指令另外給。
 - 三個角色的頭像（`フリモメン.jpg`、`弦巻マキ.jpg`、`水奈瀬コウ.jpg`，由 VOICEPEAK 立繪裁成 320×320）已在 2026-12-03 照使用者指示放上 NAS 的頭像資料夾（`/DATA/AppData/FluencyTides/backend/data/avatars`，不進版控；授權只限個人使用）。
+
+### 11.5 換成 `v2` 的共用層（2026-12-05，`v2` 分支）
+
+`main` 合進 `v2` 之後，TTS 自帶的錯誤與重試和 `v2` 的對外請求統一（`outbound_requests_unify_FEAT_2026-12-01.md`）對不上：`v2` 的 `FluencyTidesError.kind` 是唯讀 property，`TTSEngineError` 設 `self.kind` 會失敗（51 個測試掛掉），而且 VOICEPEAK 自己建 httpx 客戶端，違反「httpx 客戶端只在共用工廠建立」的守門測試。照 D7 換成共用層：
+
+| 項目 | 原本（`main`） | 現在（`v2`） |
+|---|---|---|
+| 失敗類型 | `TTSFailureKind`（照抄的八種） | 刪掉，一律用 `FailureKind` |
+| 引擎錯誤 | `TTSEngineError(kind, message, *, engine_id)`，自己組 `TTS_<類型>` | `TTSEngineError(message, *, kind, engine_id)`，同時繼承 `OutboundError`（`service = "TTS"`）與 `TTSError`；代碼與狀態碼不變，守門測試把它列為服務根類別 |
+| 重試 | `run_with_retry(operation, policy, *, deadline, on_retry, engine_id)` 自己寫迴圈 | `run_with_retry(engine, operation, *, action, on_retry)` 走 `call()`；引擎的訊息原樣保留；log 改成共用格式（`對外請求失敗 service=TTS voicepeak …`） |
+| 重試政策 | TTS 自己的 `RetryPolicy(retry_on, max_retries, base_delay)`，另有 `TTSEngine.deadline` | 共用層的 `RetryPolicy`；總時限放在 `deadline`，`TTSEngine.deadline` 刪掉。VOICEPEAK：3 次、第一次等 1 秒、只重試 `UNREACHABLE`，總時限 = `TIMEOUT` + 2 × 5 + 3 + 3 秒，和原本一樣 |
+| VOICEPEAK 的客戶端 | 自己建 `httpx.AsyncClient(base_url=…, transport=…)` | 共用工廠 `new_async_client(timeout=TIMEOUT)`；請求帶完整網址；每個請求自己給逾時（角色清單 10 秒、合成 `TIMEOUT`）；測試改注入 `http_client` |
+
+行為上的差異（都是共用層本來的規則）：
+
+- 退避等待會超過總時限時不再等，直接以那次的失敗結束；原本是等到總時限到了才拋 `TIMEOUT`。VOICEPEAK 的總時限比所有退避加起來長很多，實際上碰不到。
+- 被總時限切掉的那次，訊息從「語音服務超過 N 秒沒有完成…」改成「語音服務（VOICEPEAK）超過 N 秒沒有完成…」，多了引擎名。
+- 最後拋出的是 `call()` 新建的錯誤（類型、訊息與原本相同，`__cause__` 是引擎拋的那一個），不再是同一個物件。
+
+驗證：後端全部測試 3904 passed、8 skipped（合併後原本有 51 個失敗）；`ruff check` 通過。沒有連真的 VoicePeakService。
+

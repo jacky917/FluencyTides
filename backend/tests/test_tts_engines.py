@@ -13,9 +13,11 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.infrastructure.tts.base import EngineSettings, RetryPolicy, TTSAudio, TTSEngine, VoiceRef
+from app.core.exceptions import FailureKind, OutboundError
+from app.infrastructure.outbound.failure import RetryPolicy
+from app.infrastructure.tts.base import EngineSettings, TTSAudio, TTSEngine, VoiceRef
 from app.infrastructure.tts.engines.voicepeak import VoicePeakEngine, VoicePeakSettings
-from app.infrastructure.tts.errors import HTTP_STATUS, TTSEngineError, TTSFailureKind
+from app.infrastructure.tts.errors import HTTP_STATUS, TTSEngineError, TTSError
 from app.infrastructure.tts.registry import EngineStatus, TTSRegistry, discover_engine_types
 from app.infrastructure.tts.retry import run_with_retry
 from tests.tts_fakes import DownEngine, FakeEngine, unreachable, wav_bytes
@@ -52,7 +54,7 @@ class FakeService:
 
 def engine_for(service: FakeService, **fields) -> VoicePeakEngine:
     settings = VoicePeakSettings.model_validate({"BASE_URL": "http://vp.test:8000", **fields})
-    return VoicePeakEngine("voicepeak", settings, transport=httpx.MockTransport(service))
+    return VoicePeakEngine("voicepeak", settings, http_client=httpx.AsyncClient(transport=httpx.MockTransport(service)))
 
 
 def run(coro):
@@ -118,7 +120,20 @@ def test_the_deadline_covers_the_read_timeout_plus_every_retry():
     """總時限要比「真正送到的那一次」的讀取逾時長，加上前面連不上的幾次與退避，才不會把它切掉。"""
     engine = engine_for(FakeService(), TIMEOUT="100")
     policy = engine.retry_policy()
-    assert engine.deadline > 100 + policy.max_retries * 5 + policy.total_backoff
+    assert policy.attempts == 3
+    # 連不上的兩次各 5 秒、退避 1 + 2 秒
+    assert policy.deadline > 100 + 2 * 5 + 1 + 2
+
+
+def test_only_a_connection_that_never_opened_is_retried():
+    assert engine_for(FakeService()).retry_policy().retry_on == frozenset({FailureKind.UNREACHABLE})
+
+
+def test_requests_go_to_the_base_url():
+    service = FakeService()
+    engine = engine_for(service)
+    run(engine.synthesize("テスト", "maki", "JA"))
+    assert str(service.requests[0].url) == "http://vp.test:8000/v1/audio/speech"
 
 
 # ---------------------------------------------------------------- VoicePeak 引擎：失敗
@@ -132,7 +147,7 @@ def test_a_failed_voice_list_is_not_cached():
         return httpx.Response(500) if len(calls) == 1 else httpx.Response(200, json=CATALOG)
 
     engine = engine_for(FakeService(voices=voices))
-    assert failure(engine, engine.list_voices()).kind is TTSFailureKind.UPSTREAM
+    assert failure(engine, engine.list_voices()).kind is FailureKind.UPSTREAM
     assert len(run(engine.list_voices())) == 3
 
 
@@ -141,7 +156,7 @@ def test_an_empty_voice_list_is_an_error_and_not_cached():
     answers = [{"voices": []}, CATALOG]
     service = FakeService(voices=lambda request: httpx.Response(200, json=answers.pop(0)))
     engine = engine_for(service)
-    assert failure(engine, engine.list_voices()).kind is TTSFailureKind.UPSTREAM
+    assert failure(engine, engine.list_voices()).kind is FailureKind.UPSTREAM
     assert len(run(engine.list_voices())) == 3
     assert service.count("/v1/voicepeak/voices") == 2
 
@@ -149,23 +164,23 @@ def test_an_empty_voice_list_is_an_error_and_not_cached():
 def test_an_unreadable_voice_list_is_logged_with_the_body(caplog):
     engine = engine_for(FakeService(voices=lambda request: httpx.Response(200, json={"oops": 1})))
     with caplog.at_level(logging.WARNING):
-        assert failure(engine, engine.list_voices()).kind is TTSFailureKind.UPSTREAM
+        assert failure(engine, engine.list_voices()).kind is FailureKind.UPSTREAM
     assert "oops" in caplog.text
 
 
 @pytest.mark.parametrize(
     ("status", "body", "kind"),
     [
-        (400, {"detail": "沒有可發音的文字"}, TTSFailureKind.REJECTED),
-        (422, {"detail": [{"loc": ["body", "input"], "msg": "too long"}]}, TTSFailureKind.REJECTED),
-        (422, {"detail": "x"}, TTSFailureKind.REJECTED),
-        (422, {"detail": [{"loc": ["body", "speed"], "msg": "too fast"}]}, TTSFailureKind.CONFIG),
-        (422, {"detail": [{"loc": ["body", "voice"], "msg": "bad voice"}]}, TTSFailureKind.CONFIG),
-        (401, {"detail": "x"}, TTSFailureKind.CONFIG),
-        (404, {"detail": "x"}, TTSFailureKind.CONFIG),
-        (429, {"detail": "x"}, TTSFailureKind.RATE_LIMITED),
-        (500, {"detail": "x"}, TTSFailureKind.UPSTREAM),
-        (503, {"detail": "x"}, TTSFailureKind.UPSTREAM),
+        (400, {"detail": "沒有可發音的文字"}, FailureKind.REJECTED),
+        (422, {"detail": [{"loc": ["body", "input"], "msg": "too long"}]}, FailureKind.REJECTED),
+        (422, {"detail": "x"}, FailureKind.REJECTED),
+        (422, {"detail": [{"loc": ["body", "speed"], "msg": "too fast"}]}, FailureKind.CONFIG),
+        (422, {"detail": [{"loc": ["body", "voice"], "msg": "bad voice"}]}, FailureKind.CONFIG),
+        (401, {"detail": "x"}, FailureKind.CONFIG),
+        (404, {"detail": "x"}, FailureKind.CONFIG),
+        (429, {"detail": "x"}, FailureKind.RATE_LIMITED),
+        (500, {"detail": "x"}, FailureKind.UPSTREAM),
+        (503, {"detail": "x"}, FailureKind.UPSTREAM),
     ],
 )
 def test_status_codes_are_classified(status, body, kind):
@@ -215,18 +230,18 @@ def test_a_settings_error_from_the_service_is_logged_as_an_error(caplog):
 
 def test_a_reply_that_is_not_a_wav_is_the_service_fault():
     engine = engine_for(FakeService(speech=lambda request: httpx.Response(200, content=b"<html>proxy</html>")))
-    assert failure(engine, engine.synthesize("テスト", "maki", "JA")).kind is TTSFailureKind.UPSTREAM
+    assert failure(engine, engine.synthesize("テスト", "maki", "JA")).kind is FailureKind.UPSTREAM
 
 
 @pytest.mark.parametrize(
     ("exception", "kind"),
     [
-        (httpx.ConnectError("refused"), TTSFailureKind.UNREACHABLE),
-        (httpx.ConnectTimeout("slow connect"), TTSFailureKind.UNREACHABLE),
-        (httpx.PoolTimeout("pool full"), TTSFailureKind.UPSTREAM),
-        (httpx.ReadTimeout("queued"), TTSFailureKind.TIMEOUT),
-        (httpx.RemoteProtocolError("dropped"), TTSFailureKind.UPSTREAM),
-        (httpx.ReadError("reset"), TTSFailureKind.UPSTREAM),
+        (httpx.ConnectError("refused"), FailureKind.UNREACHABLE),
+        (httpx.ConnectTimeout("slow connect"), FailureKind.UNREACHABLE),
+        (httpx.PoolTimeout("pool full"), FailureKind.UPSTREAM),
+        (httpx.ReadTimeout("queued"), FailureKind.TIMEOUT),
+        (httpx.RemoteProtocolError("dropped"), FailureKind.UPSTREAM),
+        (httpx.ReadError("reset"), FailureKind.UPSTREAM),
     ],
 )
 def test_transport_failures_are_classified(exception, kind):
@@ -244,13 +259,11 @@ def test_only_a_request_that_never_arrived_is_sent_again(monkeypatch, exception,
     async def no_sleep(seconds):
         return None
 
-    monkeypatch.setattr("app.infrastructure.tts.retry.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("app.infrastructure.outbound.calls._sleep", no_sleep)
     service = FakeService(speech=raising(exception))
     engine = engine_for(service)
     with pytest.raises(TTSEngineError):
-        run(run_with_retry(
-            lambda: engine.synthesize("テスト", "maki", "JA"), engine.retry_policy(), deadline=engine.deadline
-        ))
+        run(run_with_retry(engine, lambda: engine.synthesize("テスト", "maki", "JA"), action="synthesize"))
     assert service.count("/v1/audio/speech") == requests
 
 
@@ -321,23 +334,15 @@ def test_malformed_voice_refs_are_refused(value):
         VoiceRef.parse(value)
 
 
-def test_retry_policy_refuses_negative_numbers_and_unsafe_kinds():
-    with pytest.raises(ValueError):
-        RetryPolicy(retry_on=frozenset(), max_retries=-1)
-    with pytest.raises(ValueError):
-        RetryPolicy(retry_on=frozenset({TTSFailureKind.REJECTED}))
-
-
-def test_every_failure_kind_has_a_status_and_the_retryable_ones_match_v2():
-    """名字、值與可重試的那一組都和 v2 的 FailureKind 相同（計畫書 D7），合併時才能直接換掉。"""
-    assert set(HTTP_STATUS) == set(TTSFailureKind)
-    assert {kind.name for kind in TTSFailureKind if kind.retryable} == {"UNREACHABLE", "TIMEOUT", "RATE_LIMITED", "UPSTREAM"}
-    assert {kind.name for kind in TTSFailureKind if kind.may_have_run} == {"TIMEOUT", "OUTCOME_UNKNOWN", "UPSTREAM"}
-    assert [(kind.name, kind.value) for kind in TTSFailureKind] == [
-        ("UNREACHABLE", "unreachable"), ("TIMEOUT", "timeout"), ("OUTCOME_UNKNOWN", "outcome_unknown"),
-        ("RATE_LIMITED", "rate_limited"), ("QUOTA", "quota"), ("CONFIG", "config"), ("REJECTED", "rejected"),
-        ("UPSTREAM", "upstream"),
-    ]
+def test_every_failure_kind_has_a_status_and_its_own_error_code():
+    """引擎錯誤是共用層裡的 TTS 服務：代碼是 TTS_<類型>，狀態碼照 HTTP_STATUS（計畫書 D7）。"""
+    assert set(HTTP_STATUS) == set(FailureKind)
+    for kind in FailureKind:
+        error = TTSEngineError("x", kind=kind)
+        assert (error.error_code, error.status_code) == (f"TTS_{kind.name}", HTTP_STATUS[kind])
+        assert error.retryable is kind.retryable
+    assert isinstance(error, OutboundError)
+    assert isinstance(error, TTSError)
 
 
 # ---------------------------------------------------------------- 重試
@@ -364,11 +369,18 @@ def no_sleep(monkeypatch):
     async def sleep(seconds):
         sleeps.append(seconds)
 
-    monkeypatch.setattr("app.infrastructure.tts.retry.asyncio.sleep", sleep)
+    monkeypatch.setattr("app.infrastructure.outbound.calls._sleep", sleep)
     return sleeps
 
 
-RETRY_UNREACHABLE = RetryPolicy(retry_on=frozenset({TTSFailureKind.UNREACHABLE}), max_retries=2, base_delay=1.0)
+RETRY_UNREACHABLE = RetryPolicy(attempts=3, base_delay=1.0, retry_on=frozenset({FailureKind.UNREACHABLE}), deadline=10)
+
+
+def engine_with(policy: RetryPolicy = RETRY_UNREACHABLE) -> FakeEngine:
+    """A fake engine whose retry policy is ``policy``."""
+    engine = FakeEngine("fake", EngineSettings())
+    engine.retry_policy = lambda: policy
+    return engine
 
 
 def test_retry_until_success_and_report_each_retry(no_sleep):
@@ -378,28 +390,33 @@ def test_retry_until_success_and_report_each_retry(no_sleep):
         progress.append((attempt, total))
 
     operation, calls = failing_then([unreachable(), unreachable(), "ok"])
-    assert run(run_with_retry(operation, RETRY_UNREACHABLE, deadline=10, on_retry=on_retry)) == "ok"
+    assert run(run_with_retry(engine_with(), operation, action="synthesize", on_retry=on_retry)) == "ok"
     assert len(calls) == 3
     assert progress == [(2, 3), (3, 3)]
     assert no_sleep == [1.0, 2.0]
 
 
 def test_the_last_failure_is_raised_and_logged_when_retries_run_out(no_sleep, caplog):
-    last = unreachable()
+    last = TTSEngineError("連不上語音服務（FAKE），可能沒開機", kind=FailureKind.UNREACHABLE)
     operation, calls = failing_then([unreachable(), unreachable(), last])
     with caplog.at_level(logging.ERROR), pytest.raises(TTSEngineError) as caught:
-        run(run_with_retry(operation, RETRY_UNREACHABLE, deadline=10, engine_id="fake"))
-    assert caught.value is last
+        run(run_with_retry(engine_with(), operation, action="synthesize"))
+    assert caught.value.__cause__ is last
+    assert (caught.value.kind, caught.value.message) == (FailureKind.UNREACHABLE, last.message)
+    assert caught.value.error_code == "TTS_UNREACHABLE"
+    assert caught.value.engine_id == "fake"
     assert len(calls) == 3
-    assert "重試 2 次後仍失敗" in caplog.text
+    assert "service=TTS fake" in caplog.text
+    assert "放棄" in caplog.text
 
 
 def test_kinds_outside_the_policy_are_not_retried():
-    rejected = TTSEngineError(TTSFailureKind.REJECTED, "bad text")
+    rejected = TTSEngineError("bad text", kind=FailureKind.REJECTED)
     operation, calls = failing_then([rejected, "never"])
     with pytest.raises(TTSEngineError) as caught:
-        run(run_with_retry(operation, RETRY_UNREACHABLE, deadline=10))
-    assert caught.value is rejected
+        run(run_with_retry(engine_with(), operation, action="synthesize"))
+    assert caught.value.__cause__ is rejected
+    assert (caught.value.kind, caught.value.message) == (FailureKind.REJECTED, "bad text")
     assert len(calls) == 1
 
 
@@ -407,20 +424,23 @@ def test_the_deadline_stops_a_slow_attempt():
     async def slow():
         await asyncio.sleep(5)
 
+    policy = RetryPolicy(attempts=3, base_delay=1.0, retry_on=frozenset({FailureKind.UNREACHABLE}), deadline=0.05)
     with pytest.raises(TTSEngineError) as caught:
-        run(run_with_retry(slow, RETRY_UNREACHABLE, deadline=0.05, engine_id="voicepeak"))
-    assert caught.value.kind is TTSFailureKind.TIMEOUT
-    assert caught.value.engine_id == "voicepeak"
+        run(run_with_retry(engine_with(policy), slow, action="synthesize"))
+    assert caught.value.kind is FailureKind.TIMEOUT
+    assert caught.value.engine_id == "fake"
+    assert caught.value.message == "語音服務（FAKE）超過 0.05 秒沒有完成，可能正在排隊，請過一兩分鐘再試"
 
 
-def test_the_deadline_also_covers_the_backoff_between_attempts():
-    """總時限是所有嘗試共用的，不是每次各算一次：退避等待中到期也要停。"""
+def test_no_retry_waits_past_the_deadline(no_sleep):
+    """總時限是所有嘗試共用的：退避等待會超過總時限時就不再等，直接以這次的失敗結束。"""
     operation, calls = failing_then([unreachable(), "late"])
-    policy = RetryPolicy(retry_on=frozenset({TTSFailureKind.UNREACHABLE}), max_retries=1, base_delay=1.0)
+    policy = RetryPolicy(attempts=2, base_delay=1.0, retry_on=frozenset({FailureKind.UNREACHABLE}), deadline=0.05)
     with pytest.raises(TTSEngineError) as caught:
-        run(run_with_retry(operation, policy, deadline=0.05))
-    assert caught.value.kind is TTSFailureKind.TIMEOUT
+        run(run_with_retry(engine_with(policy), operation, action="synthesize"))
+    assert caught.value.kind is FailureKind.UNREACHABLE
     assert len(calls) == 1
+    assert no_sleep == []
 
 
 def test_a_timeout_raised_by_the_operation_itself_is_not_the_deadline():
@@ -428,7 +448,7 @@ def test_a_timeout_raised_by_the_operation_itself_is_not_the_deadline():
         raise TimeoutError("socket timeout inside the engine")
 
     with pytest.raises(TimeoutError, match="socket timeout"):
-        run(run_with_retry(operation, RETRY_UNREACHABLE, deadline=10))
+        run(run_with_retry(engine_with(), operation, action="synthesize"))
 
 
 def test_a_failing_progress_callback_does_not_stop_the_retry(no_sleep, caplog):
@@ -437,8 +457,8 @@ def test_a_failing_progress_callback_does_not_stop_the_retry(no_sleep, caplog):
 
     operation, _ = failing_then([unreachable(), "ok"])
     with caplog.at_level(logging.WARNING):
-        assert run(run_with_retry(operation, RETRY_UNREACHABLE, deadline=10, on_retry=broken)) == "ok"
-    assert "進度回調失敗" in caplog.text
+        assert run(run_with_retry(engine_with(), operation, action="synthesize", on_retry=broken)) == "ok"
+    assert "回報重試進度時出錯" in caplog.text
 
 
 # ---------------------------------------------------------------- registry
@@ -468,7 +488,7 @@ def test_every_discovered_engine_builds_from_its_own_settings():
         settings = engine_class.SETTINGS.model_validate(required.get(engine_type, {}))
         engine = engine_class(engine_type, settings)
         assert engine.languages
-        assert engine.deadline > 0
+        assert engine.retry_policy().deadline > 0
         assert all(kind.retryable for kind in engine.retry_policy().retry_on)
 
 
@@ -609,7 +629,7 @@ def test_an_engine_that_is_down_does_not_hide_the_others():
     reg = registry({"fake": {}, "down": {"LANGUAGES": "EN"}})
     voices, failures = run(reg.voices_with_failures("EN"))
     assert [voice.full_id for voice in voices] == ["fake:alloy", "fake:Coral"]
-    assert failures["down"].kind is TTSFailureKind.UNREACHABLE
+    assert failures["down"].kind is FailureKind.UNREACHABLE
     assert [voice.full_id for voice in run(reg.voices("EN"))] == ["fake:alloy", "fake:Coral"]
 
 
@@ -618,7 +638,7 @@ def test_when_every_engine_is_down_the_failure_is_raised():
     reg = registry({"down": {}})
     with pytest.raises(TTSEngineError) as caught:
         run(reg.voices("JA"))
-    assert caught.value.kind is TTSFailureKind.UNREACHABLE
+    assert caught.value.kind is FailureKind.UNREACHABLE
 
 
 def test_find_voice_by_full_id():
@@ -638,7 +658,7 @@ def test_the_settings_are_nested_from_the_environment(monkeypatch):
     reg = TTSRegistry(
         loaded.TTS_ENGINES, loaded.TTS_DEFAULT_VOICES,
         engine_types={"voicepeak": VoicePeakEngine},
-        engine_kwargs={"voicepeak": {"transport": httpx.MockTransport(service)}},
+        engine_kwargs={"voicepeak": {"http_client": httpx.AsyncClient(transport=httpx.MockTransport(service))}},
     )
     assert reg.engine("voicepeak").settings.BASE_URL == "http://vp.test:8000"
     voices = run(reg.voices("JA"))

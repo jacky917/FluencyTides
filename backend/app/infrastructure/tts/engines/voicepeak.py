@@ -26,6 +26,7 @@ Design decisions:
 """
 
 import asyncio
+import dataclasses
 import logging
 import re
 from collections.abc import Sequence
@@ -34,14 +35,13 @@ from typing import Any, ClassVar, override
 import httpx
 from pydantic import Field, field_validator
 
-from app.infrastructure.tts.base import EngineSettings, Language, RetryPolicy, TTSAudio, TTSEngine, TTSVoice
-from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
+from app.core.exceptions.failure_kind import FailureKind
+from app.infrastructure.outbound.failure import RetryPolicy
+from app.infrastructure.outbound.http import CONNECT_TIMEOUT, new_async_client
+from app.infrastructure.tts.base import EngineSettings, Language, TTSAudio, TTSEngine, TTSVoice
+from app.infrastructure.tts.errors import TTSEngineError
 
 logger = logging.getLogger(__name__)
-
-#: Seconds to wait for the connection itself; the VM is on the LAN, so a few seconds tell it is off.
-#: 建立連線最多等幾秒；VM 在區網內，幾秒連不上就是沒開。
-_CONNECT_TIMEOUT = 5.0
 
 #: Seconds to wait for the voice list; it is served at once (no queue), so a slow answer means the service is stuck.
 #: 角色清單最多等幾秒；它會立刻回應（不排隊），太慢就是服務卡住了。
@@ -50,6 +50,11 @@ _VOICES_TIMEOUT = 10.0
 #: Margin added to the deadline so the one attempt that does arrive is never cut short by it.
 #: 總時限多留的餘裕，避免真正送到的那一次被總時限切掉。
 _DEADLINE_MARGIN = 3.0
+
+#: Attempts of one synthesis, the first included, and the wait before the first retry (it doubles each time).
+#: 一次合成最多嘗試幾次（含第一次），以及第一次重試前等幾秒（之後每次加倍）。
+_ATTEMPTS = 3
+_BASE_DELAY = 1.0
 
 _JOB_ID = re.compile(r"job_id=([0-9a-fA-F-]{8,})")
 
@@ -63,9 +68,9 @@ class VoicePeakSettings(EngineSettings):
         BASE_URL: the service address, for example ``http://192.168.50.174:8000``
             服務位址，例如 ``http://192.168.50.174:8000``
         TIMEOUT: seconds to wait for one synthesis, queueing included; it is also the read, write and pool timeout of
-            the HTTP client and decides :attr:`VoicePeakEngine.deadline`
+            the HTTP client and decides the deadline of :meth:`VoicePeakEngine.retry_policy`
             等一次合成最多幾秒，包含排隊；也是 HTTP 客戶端的讀取、寫入與連線池逾時，並決定
-            ``VoicePeakEngine.deadline``
+            ``VoicePeakEngine.retry_policy`` 的總時限
         SPEED: the speaking speed, 0.5 to 2.0
             語速，0.5 到 2.0
     """
@@ -106,7 +111,7 @@ class VoicePeakEngine(TTSEngine):
     settings: VoicePeakSettings
 
     def __init__(
-        self, engine_id: str, settings: EngineSettings, *, transport: httpx.AsyncBaseTransport | None = None
+        self, engine_id: str, settings: EngineSettings, *, http_client: httpx.AsyncClient | None = None
     ) -> None:
         """Create the engine; the HTTP client is created on first use.
 
@@ -117,45 +122,37 @@ class VoicePeakEngine(TTSEngine):
                 在 ``TTS_ENGINES`` 裡的 ID（小寫）
             settings: a :class:`VoicePeakSettings`
                 ``VoicePeakSettings`` 的實例
-            transport: the transport to use instead of the network (tests)
-                取代網路的 transport（測試用）
+            http_client: the client to use instead of one from the shared factory (tests); the engine closes it in
+                :meth:`aclose`
+                取代共用工廠建立的客戶端（測試用）；引擎在 ``aclose`` 時關閉它
 
         Raises:
             TypeError: if ``settings`` is not a :class:`VoicePeakSettings`
                 若 ``settings`` 不是 ``VoicePeakSettings``
         """
         super().__init__(engine_id, settings)
-        self._transport = transport
-        self._client: httpx.AsyncClient | None = None
+        self._client: httpx.AsyncClient | None = http_client
         self._voices: tuple[TTSVoice, ...] | None = None
         self._voices_lock = asyncio.Lock()
 
     @override
     def retry_policy(self) -> RetryPolicy:
-        return RetryPolicy(retry_on=frozenset({TTSFailureKind.UNREACHABLE}), max_retries=2, base_delay=1.0)
-
-    @property
-    @override
-    def deadline(self) -> float:
-        # The read timeout of the one attempt that does arrive, plus the failed connection attempts and the backoff
-        # before it; derived from the policy so the two cannot drift apart.
-        # 真正送到的那一次的讀取逾時，加上它之前連不上的幾次與退避；由重試政策算出，兩邊不會對不上。
-        policy = self.retry_policy()
-        return self.settings.TIMEOUT + policy.max_retries * _CONNECT_TIMEOUT + policy.total_backoff + _DEADLINE_MARGIN
+        # The deadline is the read timeout of the one attempt that does arrive, plus the failed connection attempts
+        # and the backoff before it.
+        # 總時限是真正送到的那一次的讀取逾時，加上它之前連不上的幾次與退避。
+        policy = RetryPolicy(attempts=_ATTEMPTS, base_delay=_BASE_DELAY, retry_on=frozenset({FailureKind.UNREACHABLE}))
+        retries = range(_ATTEMPTS - 1)
+        backoff = sum(min(_BASE_DELAY * 2**i, policy.max_delay) for i in retries)
+        deadline = self.settings.TIMEOUT + len(retries) * CONNECT_TIMEOUT + backoff + _DEADLINE_MARGIN
+        return dataclasses.replace(policy, deadline=deadline)
 
     def _http(self) -> httpx.AsyncClient:
-        """Return the shared client, creating it on first use.
+        """Return the client, creating it with the shared factory on first use.
 
-        回傳共用的客戶端，第一次使用時建立。
+        回傳客戶端；第一次使用時用共用工廠建立。
         """
         if self._client is None:
-            self._client = httpx.AsyncClient(
-                base_url=self.settings.BASE_URL,
-                timeout=httpx.Timeout(self.settings.TIMEOUT, connect=_CONNECT_TIMEOUT),
-                # Retrying is decided by the policy above, never by the transport.
-                # 要不要重試由上面的政策決定，transport 不重試。
-                transport=self._transport or httpx.AsyncHTTPTransport(retries=0),
-            )
+            self._client = new_async_client(timeout=self.settings.TIMEOUT)
         return self._client
 
     @override
@@ -187,19 +184,19 @@ class VoicePeakEngine(TTSEngine):
         向服務取角色；失敗或空的清單都不快取。
         """
         response = await self._send(
-            "GET", "/v1/voicepeak/voices", timeout=httpx.Timeout(_VOICES_TIMEOUT, connect=_CONNECT_TIMEOUT)
+            "GET", "/v1/voicepeak/voices", timeout=httpx.Timeout(_VOICES_TIMEOUT, connect=CONNECT_TIMEOUT)
         )
         try:
             entries = response.json()["voices"]
             voices = tuple(self.voice(str(entry["id"]), str(entry.get("name") or entry["id"])) for entry in entries)
         except (ValueError, KeyError, TypeError) as error:
             logger.warning("TTS 引擎 %s 的角色清單格式看不懂：%r", self.engine_id, response.text[:300], exc_info=True)
-            raise self._error(TTSFailureKind.UPSTREAM, f"語音服務（{self.label}）的角色清單格式看不懂") from error
+            raise self._error(FailureKind.UPSTREAM, f"語音服務（{self.label}）的角色清單格式看不懂") from error
         if not voices:
             # Seen while the service is still starting; caching it would hide every voice until a restart.
             # 服務啟動到一半時會這樣；快取起來的話，到重啟前所有角色都不見。
             logger.warning("TTS 引擎 %s 回了空的角色清單", self.engine_id)
-            raise self._error(TTSFailureKind.UPSTREAM, f"語音服務（{self.label}）回了空的角色清單，可能還在啟動，稍後再試")
+            raise self._error(FailureKind.UPSTREAM, f"語音服務（{self.label}）回了空的角色清單，可能還在啟動，稍後再試")
         return voices
 
     @override
@@ -208,6 +205,7 @@ class VoicePeakEngine(TTSEngine):
             "POST",
             "/v1/audio/speech",
             json={"input": text, "voice": voice_id, "speed": self.settings.SPEED, "response_format": "wav"},
+            timeout=httpx.Timeout(self.settings.TIMEOUT, connect=CONNECT_TIMEOUT),
         )
         data = response.content
         # A wav starts with "RIFF....WAVE"; anything else (an HTML error page from a proxy, an empty body) is the
@@ -215,38 +213,43 @@ class VoicePeakEngine(TTSEngine):
         # wav 以 "RIFF....WAVE" 開頭；其他內容（代理回的 HTML 錯誤頁、空的內容）是服務的問題，不是文字的問題。
         if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
             logger.warning("TTS 引擎 %s 合成回的不是 wav（%d bytes）：%r", self.engine_id, len(data), data[:80])
-            raise self._error(TTSFailureKind.UPSTREAM, f"語音服務（{self.label}）回傳的不是 wav 音檔")
+            raise self._error(FailureKind.UPSTREAM, f"語音服務（{self.label}）回傳的不是 wav 音檔")
         return TTSAudio(data=data, format="wav")
 
-    async def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        """Send one request and turn every failure into a classified error.
+    async def _send(self, method: str, path: str, *, timeout: httpx.Timeout, **kwargs: Any) -> httpx.Response:
+        """Send one request with its own timeout and turn every failure into a classified error.
 
-        送出一個請求，把所有失敗轉成分類好的錯誤。
+        以這個請求自己的逾時送出，把所有失敗轉成分類好的錯誤。
+
+        The timeout is given per request rather than taken from the client, so that the voice list and a synthesis
+        wait as long as each needs whatever client is used.
+
+        逾時是每個請求自己給的，不用客戶端的預設，這樣不管用哪個客戶端，角色清單與合成都各等該等的時間。
         """
         try:
-            response = await self._http().request(method, path, **kwargs)
+            response = await self._http().request(method, self.settings.BASE_URL + path, timeout=timeout, **kwargs)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             raise self._error(
-                TTSFailureKind.UNREACHABLE, f"連不上語音服務（{self.label}），可能沒開機"
+                FailureKind.UNREACHABLE, f"連不上語音服務（{self.label}），可能沒開機"
             ) from error
         except httpx.PoolTimeout as error:
             # Every pooled connection is busy: the request was never sent, but resending into the same full pool
             # would not help either.
             # 連線池的連線都在用：請求還沒送出，但再送也是排進同一個滿的連線池。
             raise self._error(
-                TTSFailureKind.UPSTREAM, f"後端同時連到語音服務（{self.label}）的請求太多，稍後再試"
+                FailureKind.UPSTREAM, f"後端同時連到語音服務（{self.label}）的請求太多，稍後再試"
             ) from error
         except httpx.TimeoutException as error:
-            limit = kwargs["timeout"].read if "timeout" in kwargs else self.settings.TIMEOUT
+            limit = timeout.read
             raise self._error(
-                TTSFailureKind.TIMEOUT,
+                FailureKind.TIMEOUT,
                 f"語音服務（{self.label}）超過 {limit:g} 秒沒有回應，可能正在排隊，請過一兩分鐘再試",
             ) from error
         except (httpx.InvalidURL, httpx.UnsupportedProtocol) as error:
-            raise self._error(TTSFailureKind.CONFIG, f"語音服務（{self.label}）的網址設定有誤") from error
+            raise self._error(FailureKind.CONFIG, f"語音服務（{self.label}）的網址設定有誤") from error
         except httpx.HTTPError as error:
             raise self._error(
-                TTSFailureKind.UPSTREAM, f"和語音服務（{self.label}）的連線中斷（{type(error).__name__}），稍後再試"
+                FailureKind.UPSTREAM, f"和語音服務（{self.label}）的連線中斷（{type(error).__name__}），稍後再試"
             ) from error
         if response.is_success:
             return response
@@ -261,31 +264,31 @@ class VoicePeakEngine(TTSEngine):
         detail = _detail(response)
         field = _invalid_field(response) if status == 422 else None
         if status == 400 or (status == 422 and field in (None, "input")):
-            kind, message = TTSFailureKind.REJECTED, f"這段文字念不了：{detail}" if detail else "這段文字念不了"
+            kind, message = FailureKind.REJECTED, f"這段文字念不了：{detail}" if detail else "這段文字念不了"
         elif status == 422 and field == "voice":
             # The cached voice list is out of date (the service was upgraded); fetch it again next time.
             # 快取的角色清單過時了（服務升級過）；下次重新取。
             self.forget_voices()
-            kind, message = TTSFailureKind.CONFIG, f"這個角色已經不在語音服務（{self.label}）上，請重新選擇角色"
+            kind, message = FailureKind.CONFIG, f"這個角色已經不在語音服務（{self.label}）上，請重新選擇角色"
         elif status in (401, 403, 404, 422):
-            kind, message = TTSFailureKind.CONFIG, f"語音服務（{self.label}）的設定有誤（HTTP {status}）：{detail}"
+            kind, message = FailureKind.CONFIG, f"語音服務（{self.label}）的設定有誤（HTTP {status}）：{detail}"
         elif status == 429:
-            kind, message = TTSFailureKind.RATE_LIMITED, f"語音服務（{self.label}）太忙，稍後再試"
+            kind, message = FailureKind.RATE_LIMITED, f"語音服務（{self.label}）太忙，稍後再試"
         else:
             job = _JOB_ID.search(detail)
             reference = f"（job_id={job.group(1)}）" if job else ""
-            kind = TTSFailureKind.UPSTREAM
+            kind = FailureKind.UPSTREAM
             message = f"語音服務（{self.label}）出錯（HTTP {status}），稍後再試{reference}"
-        level = logging.ERROR if kind is TTSFailureKind.CONFIG else logging.WARNING
+        level = logging.ERROR if kind is FailureKind.CONFIG else logging.WARNING
         logger.log(level, "TTS 引擎 %s %s %s → HTTP %s（%s）：%s", self.engine_id, method, path, status, kind, detail)
         return self._error(kind, message)
 
-    def _error(self, kind: TTSFailureKind, message: str) -> TTSEngineError:
+    def _error(self, kind: FailureKind, message: str) -> TTSEngineError:
         """Build an error that names this engine.
 
         建立標明這個引擎的錯誤。
         """
-        return TTSEngineError(kind, message, engine_id=self.engine_id)
+        return TTSEngineError(message, kind=kind, engine_id=self.engine_id)
 
 
 def _json(response: httpx.Response) -> Any:

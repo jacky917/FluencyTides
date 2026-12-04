@@ -20,7 +20,8 @@ from app.core.exceptions import (
     MediaTooLargeError,
 )
 from app.infrastructure.ffmpeg.client import FfmpegError
-from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind, TTSNotSupportedError, TTSNoTextError
+from app.core.exceptions import FailureKind
+from app.infrastructure.tts.errors import TTSEngineError, TTSNotSupportedError, TTSNoTextError
 from app.services import media_service, tts_service
 from app.services.media_service import MAX_MEDIA_BYTES, MediaService
 from app.services.media_staging import MediaStaging
@@ -281,7 +282,7 @@ def test_synthesize_without_an_avatar_leaves_it_blank(registry, mp3, tmp_path, a
 
 
 def test_synthesize_retries_and_reports_progress(engine, mp3, tmp_path):
-    engine.failures = [TTSEngineError(TTSFailureKind.UNREACHABLE, "off")]
+    engine.failures = [TTSEngineError("off", kind=FailureKind.UNREACHABLE)]
     progress = []
 
     async def on_retry(attempt, total):
@@ -293,7 +294,7 @@ def test_synthesize_retries_and_reports_progress(engine, mp3, tmp_path):
 
 
 def test_a_rejected_text_is_not_retried_and_nothing_is_staged(engine, mp3, tmp_path):
-    engine.failures = [TTSEngineError(TTSFailureKind.REJECTED, "這段文字念不了：x")]
+    engine.failures = [TTSEngineError("這段文字念不了：x", kind=FailureKind.REJECTED)]
     with pytest.raises(TTSEngineError) as caught:
         _run(tts_service.synthesize(JA, "fake:maki", media=media(tmp_path)))
     assert caught.value.error_code == "TTS_REJECTED"
@@ -405,16 +406,16 @@ def test_synthesize_then_save_with_add_audio(client, registry, mp3, coach_ja, av
 @pytest.mark.parametrize(
     ("kind", "status"),
     [
-        (TTSFailureKind.UNREACHABLE, 503),
-        (TTSFailureKind.TIMEOUT, 504),
-        (TTSFailureKind.REJECTED, 422),
-        (TTSFailureKind.UPSTREAM, 502),
-        (TTSFailureKind.CONFIG, 503),
-        (TTSFailureKind.RATE_LIMITED, 429),
+        (FailureKind.UNREACHABLE, 503),
+        (FailureKind.TIMEOUT, 504),
+        (FailureKind.REJECTED, 422),
+        (FailureKind.UPSTREAM, 502),
+        (FailureKind.CONFIG, 503),
+        (FailureKind.RATE_LIMITED, 429),
     ],
 )
 def test_engine_failures_become_error_codes(client, engine, mp3, coach_ja, kind, status):
-    engine.failures = [TTSEngineError(kind, "x")] * 3
+    engine.failures = [TTSEngineError("x", kind=kind)] * 3
     response = client.post(tts_url("speaking_coach", coach_ja), json={"field_name": "Prompt_Audios", "voice": "fake:maki"})
     assert _error(response) == (status, f"TTS_{kind.name}")
 

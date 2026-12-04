@@ -4,12 +4,12 @@
 
 An engine module under ``engines/`` defines one subclass of :class:`TTSEngine` named ``ENGINE`` (the module name is
 its type) and a settings model derived from :class:`EngineSettings`. The engine only classifies its own failures into
-:class:`~app.infrastructure.tts.errors.TTSEngineError`; retrying is done by
-:func:`app.infrastructure.tts.retry.run_with_retry` according to :meth:`TTSEngine.retry_policy`.
+:class:`~app.infrastructure.tts.errors.TTSEngineError`; retrying is done by the shared outbound layer
+(:func:`app.infrastructure.tts.retry.run_with_retry`) according to :meth:`TTSEngine.retry_policy`.
 
 ``engines/`` 底下的引擎模組定義一個名為 ``ENGINE`` 的 ``TTSEngine`` 子類別（模組名就是它的類型），以及一個繼承
-``EngineSettings`` 的設定模型。引擎只負責把自己的失敗分類成 ``TTSEngineError``；重試由 ``run_with_retry`` 依
-``TTSEngine.retry_policy`` 執行。
+``EngineSettings`` 的設定模型。引擎只負責把自己的失敗分類成 ``TTSEngineError``；重試由共用的對外請求層
+（``run_with_retry``）依 ``TTSEngine.retry_policy`` 執行。
 """
 
 from abc import ABC, abstractmethod
@@ -19,7 +19,7 @@ from typing import ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from app.infrastructure.tts.errors import TTSFailureKind
+from app.infrastructure.outbound.failure import RetryPolicy
 
 #: A language a voice can read (the same codes as the trilingual cards).
 #: 角色可以念的語言（和三語卡相同的語言碼）。
@@ -163,49 +163,6 @@ class TTSAudio:
     format: Literal["wav"]
 
 
-@dataclass(frozen=True)
-class RetryPolicy:
-    """Which failures to retry, and how.
-
-    要重試哪些失敗，以及怎麼重試。
-
-    Attributes:
-        retry_on: the failure kinds worth sending again; each must be retryable (``TTSFailureKind.retryable``)
-            值得再送一次的失敗類型；每一種都要是可重試的（``TTSFailureKind.retryable``）
-        max_retries: the number of retries after the first attempt; not negative
-            第一次之後最多重試幾次，不可為負數
-        base_delay: the wait before the first retry in seconds; it doubles each time; not negative
-            第一次重試前等幾秒，之後每次加倍，不可為負數
-    """
-
-    retry_on: frozenset[TTSFailureKind]
-    max_retries: int = 2
-    base_delay: float = 1.0
-
-    def __post_init__(self) -> None:
-        """Refuse negative numbers and kinds that are never safe to retry.
-
-        拒絕負數，以及重送一定不安全的類型。
-
-        Raises:
-            ValueError: if a number is negative or a kind in ``retry_on`` is not retryable
-                若有負數，或 ``retry_on`` 裡有不可重試的類型
-        """
-        if self.max_retries < 0 or self.base_delay < 0:
-            raise ValueError("max_retries 與 base_delay 不可為負數")
-        unsafe = sorted(kind for kind in self.retry_on if not kind.retryable)
-        if unsafe:
-            raise ValueError(f"這些失敗類型重送不安全，不能放進 retry_on：{unsafe}")
-
-    @property
-    def total_backoff(self) -> float:
-        """The seconds spent waiting between attempts when every retry is used.
-
-        重試全部用完時，各次嘗試之間總共等了幾秒。
-        """
-        return sum(self.base_delay * 2**i for i in range(self.max_retries))
-
-
 class EngineSettings(BaseModel):
     """The settings every engine accepts, read from ``TTS_ENGINES__<ID>__<FIELD>``.
 
@@ -332,21 +289,19 @@ class TTSEngine(ABC):
 
     @abstractmethod
     def retry_policy(self) -> RetryPolicy:
-        """Return which failures of this engine are worth retrying.
+        """Return which failures of this engine are worth retrying, how often, and the total deadline.
 
-        回傳這個引擎的哪些失敗值得重試。
+        回傳這個引擎的哪些失敗值得重試、重試幾次，以及總時限。
+
+        The deadline (``RetryPolicy.deadline``) is the longest time one synthesis may take, all retries and backoff
+        included; set it, so that a stuck service cannot hold a request forever.
+
+        總時限（``RetryPolicy.deadline``）是一次合成最多可以花的時間，包含所有重試與退避；請設定它，服務卡住時請求
+        才不會一直掛著。
 
         Returns:
-            the policy
-            重試政策
-        """
-
-    @property
-    @abstractmethod
-    def deadline(self) -> float:
-        """The longest time in seconds one synthesis may take, all retries and backoff included.
-
-        一次合成最多可以花幾秒，包含所有重試與退避。
+            the policy of the shared outbound layer
+            共用對外請求層的重試政策
         """
 
     @abstractmethod

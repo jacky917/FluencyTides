@@ -2,95 +2,36 @@
 
 語音合成的錯誤，每一種失敗各有一個錯誤代碼。
 
-The eight failure kinds have the same names and values as ``FailureKind`` of the outbound-request unification on the
-``v2`` branch (``docs/wip/outbound_requests_unify_FEAT_2026-12-01.md``), so that when ``v2`` reaches ``main`` the
-TTS errors can become subclasses of its ``OutboundError`` without changing any error code.
+A failed request to an engine is a :class:`TTSEngineError`, the ``TTS`` service of the shared outbound layer: its
+error code is ``TTS_<KIND>`` (``TTS_UNREACHABLE``), built by
+:class:`~app.core.exceptions.outbound.OutboundError` from :class:`~app.core.exceptions.failure_kind.FailureKind`.
+The other errors here (no voice for the card, no text) are not outbound failures and keep their own codes.
 
-八種失敗類型的名字與值和 ``v2`` 分支上對外請求統一的 ``FailureKind`` 相同
-（``docs/wip/outbound_requests_unify_FEAT_2026-12-01.md``），所以 ``v2`` 合回 ``main`` 時，TTS 的錯誤可以直接
-改成它的 ``OutboundError`` 子類別，錯誤代碼不用變。
+向引擎的請求失敗是 ``TTSEngineError``，也就是共用對外請求層裡的 ``TTS`` 服務：錯誤代碼是 ``TTS_<類型>``
+（``TTS_UNREACHABLE``），由 ``OutboundError`` 依 ``FailureKind`` 組成。這裡其他的錯誤（卡片沒有角色可念、沒有
+文字）不是對外請求的失敗，用自己的代碼。
 """
 
-from enum import StrEnum
 from types import MappingProxyType
 
 from app.core.exceptions.base import FluencyTidesError
-
-
-class TTSFailureKind(StrEnum):
-    """Why a request to a speech engine failed.
-
-    向語音引擎請求失敗的原因。
-
-    Attributes:
-        UNREACHABLE: the request never arrived (refused, DNS failure, timeout while connecting)
-            請求沒有送到（連線被拒、DNS 失敗、連線階段逾時）
-        TIMEOUT: connected, but no answer in time
-            連上了，但等不到回應
-        OUTCOME_UNKNOWN: interrupted after sending an action that is not safe to send again
-            送出後中斷，而這個動作重送不安全
-        RATE_LIMITED: too many requests; waiting a little fixes it
-            太頻繁，等一下就好
-        QUOTA: the quota is used up
-            額度用完
-        CONFIG: a key, permission or URL is set wrong
-            金鑰、權限或網址設定有誤
-        REJECTED: the service understood the request and refused this input
-            對方看懂了，但拒絕這個輸入
-        UPSTREAM: the service itself failed (5xx, an unreadable reply, a connection dropped midway)
-            對方出錯（5xx、看不懂的回應、連線中途斷掉）
-    """
-
-    UNREACHABLE = "unreachable"
-    TIMEOUT = "timeout"
-    OUTCOME_UNKNOWN = "outcome_unknown"
-    RATE_LIMITED = "rate_limited"
-    QUOTA = "quota"
-    CONFIG = "config"
-    REJECTED = "rejected"
-    UPSTREAM = "upstream"
-
-    @property
-    def retryable(self) -> bool:
-        """Whether sending the same request again later can succeed.
-
-        同樣的請求稍後再送有沒有機會成功。
-
-        ``OUTCOME_UNKNOWN`` is not retryable: the result has to be checked first. The same set as ``v2``.
-
-        ``OUTCOME_UNKNOWN`` 不算：要先確認結果。和 ``v2`` 是同一組。
-        """
-        return self in _RETRYABLE
-
-    @property
-    def may_have_run(self) -> bool:
-        """Whether the service may have carried out the request when it fails this way.
-
-        以這種方式失敗時，對方有沒有可能已經執行了這個請求。
-        """
-        return self in _MAY_HAVE_RUN
-
-
-_RETRYABLE = frozenset(
-    {TTSFailureKind.UNREACHABLE, TTSFailureKind.TIMEOUT, TTSFailureKind.RATE_LIMITED, TTSFailureKind.UPSTREAM}
-)
-_MAY_HAVE_RUN = frozenset({TTSFailureKind.TIMEOUT, TTSFailureKind.OUTCOME_UNKNOWN, TTSFailureKind.UPSTREAM})
-
+from app.core.exceptions.failure_kind import FailureKind
+from app.core.exceptions.outbound import OutboundError
 
 #: The HTTP status the API answers with for each kind (read-only; covers every kind).
 #: API 對每種類型回應的 HTTP 狀態碼（唯讀；涵蓋每一種類型）。
 HTTP_STATUS = MappingProxyType({
-    TTSFailureKind.UNREACHABLE: 503,
-    TTSFailureKind.TIMEOUT: 504,
-    TTSFailureKind.OUTCOME_UNKNOWN: 503,
-    TTSFailureKind.RATE_LIMITED: 429,
-    TTSFailureKind.QUOTA: 429,
-    TTSFailureKind.CONFIG: 503,
-    TTSFailureKind.REJECTED: 422,
-    TTSFailureKind.UPSTREAM: 502,
+    FailureKind.UNREACHABLE: 503,
+    FailureKind.TIMEOUT: 504,
+    FailureKind.OUTCOME_UNKNOWN: 503,
+    FailureKind.RATE_LIMITED: 429,
+    FailureKind.QUOTA: 429,
+    FailureKind.CONFIG: 503,
+    FailureKind.REJECTED: 422,
+    FailureKind.UPSTREAM: 502,
 })
-if set(HTTP_STATUS) != set(TTSFailureKind):  # pragma: no cover - a programming error caught at import
-    raise RuntimeError("HTTP_STATUS 要涵蓋每一種 TTSFailureKind")
+if set(HTTP_STATUS) != set(FailureKind):  # pragma: no cover - a programming error caught at import
+    raise RuntimeError("HTTP_STATUS 要涵蓋每一種 FailureKind")
 
 
 class TTSError(FluencyTidesError):
@@ -109,36 +50,46 @@ class TTSError(FluencyTidesError):
     status_code = 500
 
 
-class TTSEngineError(TTSError):
-    """A request to a speech engine failed.
+class TTSEngineError(OutboundError, TTSError):
+    """A request to a speech engine failed: the service root of ``TTS`` in the shared outbound layer.
 
-    向語音引擎的請求失敗。
+    向語音引擎的請求失敗：共用對外請求層裡 ``TTS`` 的服務根類別。
+
+    It is both an :class:`~app.core.exceptions.outbound.OutboundError` (so ``call()`` raises it and code that reads
+    ``kind`` and ``retryable`` understands it) and a :class:`TTSError` (so ``except TTSError`` still covers every
+    TTS failure). Build it with ``kind=``; the kind decides ``error_code`` (``TTS_<KIND>``) and ``status_code``
+    (:data:`HTTP_STATUS`).
+
+    它同時是 ``OutboundError``（``call()`` 拋的就是它，讀 ``kind``、``retryable`` 的程式看得懂）與 ``TTSError``
+    （``except TTSError`` 仍涵蓋所有 TTS 失敗）。建立時給 ``kind=``；類型決定 ``error_code``（``TTS_<類型>``）與
+    ``status_code``（``HTTP_STATUS``）。
 
     Attributes:
-        kind: why it failed; decides ``error_code``, ``status_code`` and whether it may be retried
-            失敗的原因；決定 ``error_code``、``status_code`` 與能不能重試
         engine_id: the engine that failed, or ``None`` when not known yet
             失敗的引擎；還不知道時為 ``None``
     """
 
-    def __init__(self, kind: TTSFailureKind, message: str, *, engine_id: str | None = None) -> None:
+    service = "TTS"
+    error_code = "TTS_ERROR"
+    status_code = 502
+
+    def __init__(self, message: str, *, kind: FailureKind | None = None, engine_id: str | None = None) -> None:
         """Create the error.
 
         建立錯誤。
 
         Args:
-            kind: why it failed
-                失敗的原因
             message: the user-facing message
                 給使用者看的訊息
+            kind: why it failed; ``None`` only for a failure nobody classified
+                失敗的原因；只有沒人分類的失敗才是 ``None``
             engine_id: the engine that failed
                 失敗的引擎
         """
-        super().__init__(message)
-        self.kind = kind
+        super().__init__(message, kind=kind)
         self.engine_id = engine_id
-        self.error_code = f"TTS_{kind.name}"
-        self.status_code = HTTP_STATUS[kind]
+        if self.kind is not None:
+            self.status_code = HTTP_STATUS[self.kind]
 
 
 class TTSNotSupportedError(TTSError):

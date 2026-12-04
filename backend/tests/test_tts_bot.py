@@ -22,7 +22,8 @@ from app.bot.utils import texts
 from app.bot.utils.audio_previews import AudioPreviews, PreviewWithdrawMiddleware
 from app.core.exceptions import JsonItemChangedError
 from app.infrastructure.anki.client import AnkiConnectError
-from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
+from app.core.exceptions import FailureKind
+from app.infrastructure.tts.errors import TTSEngineError
 from app.schemas.tg.deep_link import TTSAudioAction
 from app.services import media_service, tts_service
 from app.services.media_staging import MediaStaging, media_staging
@@ -196,7 +197,7 @@ def test_start_for_a_stale_reference(engine):
 
 def test_start_when_the_service_is_off(monkeypatch, engine):
     async def down(self):
-        raise TTSEngineError(TTSFailureKind.UNREACHABLE, "連不上語音服務（FAKE），可能沒開機")
+        raise TTSEngineError("連不上語音服務（FAKE），可能沒開機", kind=FailureKind.UNREACHABLE)
 
     monkeypatch.setattr(FakeEngine, "list_voices", down)
     flow = Flow(engine)
@@ -247,13 +248,13 @@ def test_a_voice_without_a_usable_avatar_has_no_cover(engine, monkeypatch, tmp_p
 
 
 def test_a_retry_is_shown(engine):
-    engine.failures = [TTSEngineError(TTSFailureKind.UNREACHABLE, "off")]
+    engine.failures = [TTSEngineError("off", kind=FailureKind.UNREACHABLE)]
     flow = Flow(engine)
     assert "⏳ 重試中（2/3）…（弦巻マキ）" in sent(flow.press("v:0").message.edit_text)
 
 
 def test_a_failure_offers_retry_another_voice_or_cancel_and_is_logged(engine, caplog):
-    engine.failures = [TTSEngineError(TTSFailureKind.REJECTED, "這段文字念不了：x", engine_id="fake")]
+    engine.failures = [TTSEngineError("這段文字念不了：x", kind=FailureKind.REJECTED, engine_id="fake")]
     flow = Flow(engine)
     with caplog.at_level(logging.WARNING):
         cb = flow.press("v:0")
@@ -269,7 +270,7 @@ def test_a_failure_offers_retry_another_voice_or_cancel_and_is_logged(engine, ca
 
 def test_after_a_timeout_there_is_no_immediate_retry_button(engine):
     """逾時時服務可能還在排隊：馬上重送只會多排一次，所以不給「重試」，只給換角色與取消。"""
-    engine.failures = [TTSEngineError(TTSFailureKind.TIMEOUT, "語音服務超過 600 秒沒有回應")]
+    engine.failures = [TTSEngineError("語音服務超過 600 秒沒有回應", kind=FailureKind.TIMEOUT)]
     flow = Flow(engine)
     last = flow.press("v:0").message.edit_text.await_args_list[-1]
     assert [data.split(":")[2] for _, data in buttons(last.kwargs["reply_markup"])] == ["pick", "cancel"]

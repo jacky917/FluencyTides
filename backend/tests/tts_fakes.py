@@ -6,8 +6,10 @@
 import asyncio
 import struct
 
-from app.infrastructure.tts.base import RetryPolicy, TTSAudio, TTSEngine
-from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
+from app.core.exceptions import FailureKind
+from app.infrastructure.outbound.failure import RetryPolicy
+from app.infrastructure.tts.base import TTSAudio, TTSEngine
+from app.infrastructure.tts.errors import TTSEngineError
 from app.infrastructure.tts.registry import TTSRegistry
 
 
@@ -33,11 +35,7 @@ class FakeEngine(TTSEngine):
         self.gate: asyncio.Event | None = None
 
     def retry_policy(self):
-        return RetryPolicy(retry_on=frozenset({TTSFailureKind.UNREACHABLE}), max_retries=2, base_delay=0)
-
-    @property
-    def deadline(self):
-        return 5.0
+        return RetryPolicy(attempts=3, base_delay=0, retry_on=frozenset({FailureKind.UNREACHABLE}), deadline=5.0)
 
     async def list_voices(self):
         return tuple(self.voice(voice_id, name) for voice_id, name in self.VOICES)
@@ -55,7 +53,7 @@ class DownEngine(FakeEngine):
     """An engine whose service is off."""
 
     async def list_voices(self):
-        raise TTSEngineError(TTSFailureKind.UNREACHABLE, "連不上語音服務（FAKE），可能沒開機", engine_id=self.engine_id)
+        raise TTSEngineError("連不上語音服務（FAKE），可能沒開機", kind=FailureKind.UNREACHABLE, engine_id=self.engine_id)
 
 
 def fake_registry(engines=None, defaults=None, **types) -> TTSRegistry:
@@ -69,4 +67,4 @@ def fake_registry(engines=None, defaults=None, **types) -> TTSRegistry:
 
 
 def unreachable() -> TTSEngineError:
-    return TTSEngineError(TTSFailureKind.UNREACHABLE, "off", engine_id="fake")
+    return TTSEngineError("off", kind=FailureKind.UNREACHABLE, engine_id="fake")
