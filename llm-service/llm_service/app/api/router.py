@@ -50,7 +50,7 @@ from app.schemas import (
     TextResponse,
 )
 from app.selection import check_selection
-from app.traits import traits_of
+from app.traits import default_effort, traits_of
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +260,9 @@ async def _cli_detail(endpoint: Endpoint, runtime: RuntimeState) -> dict[str, ob
     if client is None:
         return {}
     detail = diagnostics.describe_cli(client)
+    # 試建的客戶端用的是白名單第一個模型的第一個 effort，不是請求沒給 effort 時會用的值；這裡要顯示後者
+    # The trial client carries the first effort of the first model, not the default a request gets; show the latter.
+    detail["effort"] = default_effort(endpoint)
     cli_path = detail.get("cli_path")
     if isinstance(cli_path, str):
         version = runtime.cli_version(cli_path)

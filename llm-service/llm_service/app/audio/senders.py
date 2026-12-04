@@ -48,7 +48,7 @@ from app.endpoints import (
 from app.errors import FailureKind, LLMServiceError
 from app.labels import build_model_label
 from app.outbound import Classifier, RetryPolicy, call
-from app.providers.failures import llm_target, unexpected_error
+from app.providers.failures import GENERATION_RETRY_ON, llm_target, unexpected_error
 from app.providers.result import LLMGenerateResult
 from app.providers.schema_utils import resolve_json_schema
 
@@ -56,9 +56,11 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-#: One request with audio: 2 attempts, 90 seconds each, 120 seconds in all.
-#: 一個帶音檔的請求：共 2 次嘗試、單次 90 秒、總共 120 秒。
-AUDIO_POLICY = RetryPolicy(attempts=2, base_delay=1.0, attempt_timeout=90.0, deadline=120.0)
+#: One request with audio: 2 attempts, 90 seconds each, 120 seconds in all; a timeout is not retried.
+#: 一個帶音檔的請求：共 2 次嘗試、單次 90 秒、總共 120 秒；逾時不重試。
+AUDIO_POLICY = RetryPolicy(
+    attempts=2, base_delay=1.0, attempt_timeout=90.0, deadline=120.0, retry_on=GENERATION_RETRY_ON
+)
 
 #: The temperature used when a request gives none.
 #: 請求沒給時用的 temperature。

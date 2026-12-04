@@ -455,12 +455,14 @@ def test_sender_errors_that_will_not_get_better(sender_class, sleeps, response, 
     ids=["refused", "timeout"],
 )
 def test_sender_transport_errors(sender_class, sleeps, error, code):
+    """連不上會再試一次；逾時不再試，因為同一個模型再等一輪多半也一樣。"""
     server = Server(error, error)
 
     with pytest.raises(LLMServiceError) as raised:
         _generate(_openai_sender(sender_class, server))
 
-    assert server.requests == 2 and raised.value.error_code == code
+    expected_requests = 1 if code == "LLM_TIMEOUT" else 2
+    assert server.requests == expected_requests and raised.value.error_code == code
 
 
 @pytest.mark.parametrize("content", [None, "", "not json", '{"score": 1}'], ids=["none", "empty", "not-json", "missing"])

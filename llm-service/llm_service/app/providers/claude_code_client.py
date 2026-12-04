@@ -55,6 +55,7 @@ CLI 信封解析與失敗分流、桌面版安裝路徑兜底。
 import json
 import logging
 import os
+import re
 import shutil  # noqa: F401 - 測試經本模組 patch ``shutil.which``；探測本體在 cli_base
 from pathlib import Path
 from typing import ClassVar
@@ -70,6 +71,13 @@ from app.providers.cli_base import (
 from app.endpoints import EFFORT_VALUES, TYPE_CLAUDE_CODE, Endpoint
 
 logger = logging.getLogger(__name__)
+
+# 信封或 stderr 裡表示額度、速率限制的字（比對前先轉小寫）
+# Words in the envelope or stderr that mean a quota or rate limit (matched in lower case).
+_QUOTA_MARKERS = ("quota", "rate limit", "usage limit", "429")
+# 訂閱的用量上限，例如「You've hit your Fable limit · resets 5am (Asia/Tokyo)」
+# A subscription's usage cap, for example "You've hit your Fable limit · resets 5am (Asia/Tokyo)".
+_USAGE_CAP = re.compile(r"\bhit your\b.{0,40}\blimit\b")
 
 
 class ClaudeCodeLLMClient(HeadlessCliLLMClient):
@@ -356,8 +364,12 @@ class ClaudeCodeLLMClient(HeadlessCliLLMClient):
                 "（別名 opus / sonnet / haiku / fable，或完整模型名）。"
             )
 
-        # 額度耗盡：訊息刻意包含 "Quota"，生成腳本據此走「暫停 60 秒後跳句」路徑
-        if any(marker in combined for marker in ("quota", "rate limit", "usage limit", "429")):
+        # 額度耗盡：訊息刻意包含 "Quota"，生成腳本據此走「暫停 60 秒後跳句」路徑。
+        # 訂閱的用量上限是另一種寫法（「You've hit your Fable limit · resets 5am (Asia/Tokyo)」），
+        # 2026-12-03 實測時沒被認出來，被當成一般錯誤重試。原文照抄，重置時間就在裡面。
+        # Quota exhausted. A subscription's usage cap reads "You've hit your <model> limit · resets ...";
+        # it was not recognised in the 2026-12-03 test and was retried as an ordinary error.
+        if any(marker in combined for marker in _QUOTA_MARKERS) or _USAGE_CAP.search(combined):
             raise LLMQuotaError(
                 f"Claude Code CLI 回報額度或速率限制 (Quota): {result_text or errors_text}"
             )

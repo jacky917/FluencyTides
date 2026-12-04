@@ -85,7 +85,13 @@ from app.errors import (
 )
 from app.providers.base import BaseLLMClient, EffortArg
 from app.endpoints import TYPE_OPENAI, Endpoint
-from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
+from app.providers.failures import (
+    GENERATION_RETRY_ON,
+    generation_started,
+    llm_target,
+    policy_for_rest_of,
+    unexpected_error,
+)
 from app.providers.openai_errors import classify_openai
 from app.outbound import RetryPolicy, call
 from app.outbound.failure import DETAIL_LIMIT, scrub_urls
@@ -161,8 +167,10 @@ class LLMClient(BaseLLMClient):
 
     # 網路層（每次內容層嘗試內部）：共 3 次嘗試、等 1 秒再等 2 秒、單次 120 秒。總時限 300 秒涵蓋一次生成的
     # 所有請求（含內容層重試的），不是每個請求各 300 秒（outbound_requests_unify 計畫書 §4.9、§9 D3）。
-    # 只有共用呼叫層會重試：SDK 自己的重試在建構時關掉
-    REQUEST_POLICY: ClassVar[RetryPolicy] = RetryPolicy(attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0)
+    # 逾時不重試（GENERATION_RETRY_ON）。只有共用呼叫層會重試：SDK 自己的重試在建構時關掉
+    REQUEST_POLICY: ClassVar[RetryPolicy] = RetryPolicy(
+        attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0, retry_on=GENERATION_RETRY_ON
+    )
 
     _TARGET: ClassVar = llm_target("LLM API")
 

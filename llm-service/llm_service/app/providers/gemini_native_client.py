@@ -84,7 +84,13 @@ from app.errors import (
 )
 from app.providers.base import BaseLLMClient, EffortArg
 from app.endpoints import TYPE_GEMINI_NATIVE, Endpoint
-from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
+from app.providers.failures import (
+    GENERATION_RETRY_ON,
+    generation_started,
+    llm_target,
+    policy_for_rest_of,
+    unexpected_error,
+)
 from app.providers.genai_errors import classify_genai
 from app.providers.official_api import gemini_client
 from app.outbound import RetryPolicy, call
@@ -445,6 +451,7 @@ class GeminiNativeLLMClient(BaseLLMClient):
             base_delay=self.TRANSIENT_BASE_DELAY_SECONDS,
             attempt_timeout=self.REQUEST_TIMEOUT_SECONDS,
             deadline=self.REQUEST_DEADLINE_SECONDS,
+            retry_on=GENERATION_RETRY_ON,  # 逾時不重試 / a timeout is not retried
         )
         # 總時限從這次生成開始起算（started），已經用掉的時間要扣掉
         # The deadline counts from the start of this generation, so the time already spent is taken off.

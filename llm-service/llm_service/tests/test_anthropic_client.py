@@ -340,9 +340,8 @@ def test_fenced_json_is_cleaned(no_sleep):
         _error(529, "overloaded_error", "Overloaded"),
         _error(500, "api_error", "Internal server error"),
         httpx2.ConnectError("refused"),
-        httpx2.ReadTimeout("slow"),
     ],
-    ids=["overloaded", "server-error", "connect-error", "read-timeout"],
+    ids=["overloaded", "server-error", "connect-error"],
 )
 def test_transient_failures_are_retried_then_succeed(no_sleep, failure):
     server = Server(failure, _message())
@@ -352,6 +351,16 @@ def test_transient_failures_are_retried_then_succeed(no_sleep, failure):
     assert result.parsed_data == ANSWER and len(server.bodies) == 2
     # 這是網路層的重試，不是內容層的：成功的那次仍然是第 1 次嘗試
     assert result.attempt_count == 1
+
+
+def test_a_timeout_is_not_retried(no_sleep):
+    """模型沒回應就不再等第二輪：2026-12-03 實測一個不回應的模型讓呼叫端等滿 300 秒。"""
+    server = Server(httpx2.ReadTimeout("slow"), _message())
+
+    with pytest.raises(LLMServiceError) as raised:
+        _generate(_client(server))
+
+    assert len(server.bodies) == 1 and raised.value.error_code == "LLM_TIMEOUT"
 
 
 def test_server_errors_that_outlast_the_retries_are_an_upstream_failure(no_sleep):

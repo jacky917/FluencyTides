@@ -369,23 +369,31 @@ def test_quota_after_content_failure_still_quota(env, no_sleep):
         # 正式環境 SDK 走 aiohttp：連線類錯誤是這一族，不是 httpx 的
         aiohttp.ServerDisconnectedError(),
         aiohttp.ClientOSError(),
-        aiohttp.ServerTimeoutError(),
         aiohttp.ClientPayloadError("body cut"),
         httpx.ConnectError("boom"),
-        httpx.ReadTimeout("slow"),
         httpx.RemoteProtocolError("peer closed"),
-        TimeoutError(),
     ],
-    ids=[
-        "503", "aiohttp-disconnected", "aiohttp-oserror", "aiohttp-timeout", "aiohttp-payload",
-        "httpx-connect", "httpx-read-timeout", "httpx-remote-protocol", "TimeoutError",
-    ],
+    ids=["503", "aiohttp-disconnected", "aiohttp-oserror", "aiohttp-payload", "httpx-connect", "httpx-remote-protocol"],
 )
 def test_transient_errors_are_retried_then_succeed(env, no_sleep, transient):
     client, fake = _client_with(transient, _response())
     result = _run(client)
     assert result.attempt_count == 1  # 網路層重試不計入內容層嘗試
     assert fake.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "timeout",
+    [aiohttp.ServerTimeoutError(), httpx.ReadTimeout("slow"), TimeoutError()],
+    ids=["aiohttp-timeout", "httpx-read-timeout", "TimeoutError"],
+)
+def test_a_timeout_is_not_retried(env, no_sleep, timeout):
+    """模型沒回應就不再等第二輪：2026-12-03 實測 gemini-4-neon 讓呼叫端等滿 300 秒。"""
+    client, fake = _client_with(timeout, _response())
+    with pytest.raises(LLMServiceError) as exc_info:
+        _run(client)
+    assert exc_info.value.error_code == "LLM_TIMEOUT"
+    fake.assert_awaited_once()
 
 
 def test_transient_backoff_is_exponential(env, no_sleep):
@@ -433,7 +441,7 @@ def test_server_error_exhausted_is_an_upstream_failure(env, no_sleep):
 
 @pytest.mark.parametrize(
     ("error", "type_name"),
-    [(TimeoutError(), "TimeoutError"), (aiohttp.ServerDisconnectedError(), "ServerDisconnectedError")],
+    [(aiohttp.ClientOSError(), "ClientOSError"), (aiohttp.ServerDisconnectedError(), "ServerDisconnectedError")],
 )
 def test_transient_exhaustion_message_names_the_error_type(env, no_sleep, error, type_name):
     """耗盡的訊息帶例外的類別名：str 為空的例外也要能辨識。"""
@@ -461,7 +469,7 @@ def test_request_timeout_is_enforced_per_attempt(env, no_sleep):
         with pytest.raises(LLMServiceError) as exc_info:
             _run(client)
     assert "逾時" in str(exc_info.value) and exc_info.value.error_code == "LLM_TIMEOUT"
-    assert fake.await_count == 3
+    fake.assert_awaited_once()  # 逾時不重試
 
 
 @pytest.mark.parametrize(

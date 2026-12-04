@@ -27,6 +27,7 @@ from app.outbound.failure import DEFAULT_RETRY_ON, scrub_urls
 from app.outbound.httpx_errors import parse_retry_after
 from app.providers import failures as llm_failures
 from app.providers.client import LLMClient
+from app.providers.failures import GENERATION_RETRY_ON
 from app.providers.gemini_native_client import GeminiNativeLLMClient
 from app.schemas import ErrorResponse
 
@@ -253,15 +254,19 @@ def test_a_retry_after_that_is_not_a_finite_number_is_ignored(value):
 
 
 def test_llm_text_generation_policy():
-    """D3：單次請求 120 秒、一次生成總共 300 秒；3 次嘗試、1 秒起跳。兩個文字客戶端相同。"""
-    expected = RetryPolicy(attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0)
+    """D3：單次請求 120 秒、一次生成總共 300 秒；3 次嘗試、1 秒起跳，逾時不重試。兩個文字客戶端相同。"""
+    expected = RetryPolicy(
+        attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0, retry_on=GENERATION_RETRY_ON
+    )
     assert LLMClient.REQUEST_POLICY == expected
+    assert FailureKind.TIMEOUT not in GENERATION_RETRY_ON
     gemini = GeminiNativeLLMClient
     assert RetryPolicy(
         attempts=gemini.TRANSIENT_MAX_RETRIES,
         base_delay=gemini.TRANSIENT_BASE_DELAY_SECONDS,
         attempt_timeout=gemini.REQUEST_TIMEOUT_SECONDS,
         deadline=gemini.REQUEST_DEADLINE_SECONDS,
+        retry_on=GENERATION_RETRY_ON,
     ) == expected
 
 

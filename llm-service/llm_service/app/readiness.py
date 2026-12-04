@@ -72,15 +72,40 @@ def trial_client(endpoint: Endpoint) -> BaseLLMClient | None:
     return create_llm_client(endpoint=endpoint.id, model=option.name, effort=effort)
 
 
+def _empty_allowlist_problem(endpoint: Endpoint) -> str:
+    """Describe an endpoint whose allowlists are both empty, and for a CLI endpoint whether its executable exists.
+
+    描述兩份白名單都是空的端點；命令列類另外說明找不找得到執行檔。
+
+    A built-in CLI endpoint is always defined, so an empty allowlist is how "not set up on this host" shows; the
+    CLI is still probed (with a placeholder model name) so the reason says whether the executable is missing too.
+
+    內建的命令列端點一定存在，所以「這台主機沒設定它」就是白名單是空的；仍然用一個佔位的模型名試建客戶端，讓原因
+    說出執行檔是不是也不在。
+    """
+    if endpoint.type in _SETTINGS_PREFIX:
+        setting = f"{_SETTINGS_PREFIX[endpoint.type]}MODELS"
+    else:
+        setting = f"{endpoint.api_key_setting.removesuffix('__API_KEY')}__MODELS"
+    problem = f"白名單是空的（{setting}），沒有可以用的模型。"
+    if traits_of(endpoint).is_cli:
+        try:
+            create_llm_client(endpoint=endpoint.id, model="readiness-check", effort=None)
+        except ServiceBaseError as error:
+            problem += error.message
+    return problem
+
+
 def _trial_build(endpoint: Endpoint) -> str | None:
     """Build a client for the endpoint's first model and return why it failed, if it did.
 
     替端點的第一個模型建一個客戶端；失敗時回傳原因。
 
     An endpoint that can listen to audio is also checked by building the sender for its first audio model
-    (the key, and FFmpeg for the transport that needs it).
+    (the key, and FFmpeg for the transport that needs it). An endpoint with no model at all is not ready.
 
-    能聽音檔的端點另外替第一個音訊模型建一次送法（金鑰，以及需要轉檔的送法有沒有 FFmpeg）。
+    能聽音檔的端點另外替第一個音訊模型建一次送法（金鑰，以及需要轉檔的送法有沒有 FFmpeg）。一個模型都沒有的端點
+    不算就緒。
     """
     # 命令列類的預設 effort 一定要有（LLM_*_EFFORT）；每個端點各自設的（EFFORT）是選填，值不合法時端點根本不會建出來
     # The CLI types must have a default effort; the per-endpoint one is optional and validated when it is defined.
@@ -88,6 +113,8 @@ def _trial_build(endpoint: Endpoint) -> str | None:
     if needs_default and default_effort(endpoint) is None:
         allowed = ", ".join(sorted(EFFORT_VALUES.get(endpoint.type, frozenset())))
         return f"{default_effort_setting(endpoint)} 的值不是這個端點接受的 effort（可用：{allowed}）。"
+    if not endpoint.models and not endpoint.audio_models:
+        return _empty_allowlist_problem(endpoint)
     try:
         trial_client(endpoint)
         if endpoint.audio_models:

@@ -280,6 +280,27 @@ def test_status_probes_each_cli_version_once(client, cli_endpoints):
     assert run.call_count == 2
 
 
+def test_status_shows_the_default_effort_not_the_trial_clients(client, cli_endpoints, use_settings):
+    """``GET /v1/status`` 的 ``effort`` 是請求沒給 effort 時會用的值，不是試建客戶端用的白名單第一個值。"""
+    use_settings(LLM_CLAUDE_CODE_EFFORT="high")
+    with mock.patch.object(subprocess, "run", side_effect=_fake_cli):
+        body = client.get("/v1/status", headers=bearer()).json()
+
+    claude = next(e for e in body["endpoints"] if e["id"] == "claude-code")["detail"]
+    assert claude["effort"] == "high"  # 白名單是 opus@low|high：試建的客戶端拿的是 low
+
+
+def test_cli_endpoint_with_an_empty_allowlist_is_not_ready(client, cli_endpoints, use_settings, tmp_path):
+    """命令列類端點的白名單是空的、執行檔也不在（2026-12-03 正式機的 antigravity）：不算就緒，原因兩個都說。"""
+    use_settings(LLM_ANTIGRAVITY_MODELS=(), LLM_ANTIGRAVITY_CLI_PATH=str(tmp_path / "missing" / "agy"))
+    body = client.get("/v1/endpoints", headers=bearer()).json()
+
+    antigravity = next(e for e in body["endpoints"] if e["id"] == "antigravity")
+    assert antigravity["ready"] is False
+    assert "LLM_ANTIGRAVITY_MODELS" in antigravity["problem"]
+    assert "LLM_ANTIGRAVITY_CLI_PATH" in antigravity["problem"]
+
+
 def test_status_retries_a_failed_version_probe(client, cli_endpoints):
     """版本探測失敗不會被記住：下一次再試。"""
     with mock.patch.object(subprocess, "run", side_effect=OSError("cannot run")):

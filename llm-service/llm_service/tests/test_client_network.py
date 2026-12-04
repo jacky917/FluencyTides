@@ -123,10 +123,9 @@ def test_upstream_failures_are_retried_three_times_then_raised(sleeps, status):
     ("error", "code"),
     [
         (httpx.ConnectError("All connection attempts failed"), "LLM_UNREACHABLE"),
-        (httpx.ReadTimeout("slow"), "LLM_TIMEOUT"),
         (httpx.ReadError("connection reset"), "LLM_UPSTREAM"),
     ],
-    ids=["refused", "read-timeout", "dropped"],
+    ids=["refused", "dropped"],
 )
 def test_transport_errors_are_retried_then_named(sleeps, error, code):
     server = Server(*[error] * 3)
@@ -135,6 +134,15 @@ def test_transport_errors_are_retried_then_named(sleeps, error, code):
     assert server.requests == 3
     assert raised.value.error_code == code and raised.value.retryable is True
     assert _SKIP_IDENTIFIER not in raised.value.message
+
+
+def test_a_timeout_is_not_retried(sleeps):
+    """模型沒回應：同一個模型再等一輪多半也一樣，所以不在這一層重試，呼叫端可以自己決定要不要再送。"""
+    server = Server(*[httpx.ReadTimeout("slow")] * 3)
+    with pytest.raises(LLMServiceError) as raised:
+        _generate(_client(server))
+    assert server.requests == 1 and _waited(sleeps) == []
+    assert raised.value.error_code == "LLM_TIMEOUT" and raised.value.retryable is True
 
 
 def test_used_up_quota_is_not_retried(sleeps):

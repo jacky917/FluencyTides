@@ -93,7 +93,13 @@ from app.outbound import RetryPolicy, call
 from app.providers.anthropic_errors import classify_anthropic
 from app.providers.base import OMIT_EFFORT, BaseLLMClient, EffortArg
 from app.providers.official_api import ANTHROPIC_API_URL
-from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
+from app.providers.failures import (
+    GENERATION_RETRY_ON,
+    generation_started,
+    llm_target,
+    policy_for_rest_of,
+    unexpected_error,
+)
 from app.providers.result import LLMGenerateResult
 from app.providers.schema_utils import resolve_json_schema, strip_markdown_fences
 from app.providers.text_generation import TextReply, generate_text_with_retries
@@ -482,6 +488,7 @@ class AnthropicLLMClient(BaseLLMClient):
             base_delay=self.TRANSIENT_BASE_DELAY_SECONDS,
             attempt_timeout=self.REQUEST_TIMEOUT_SECONDS,
             deadline=self.REQUEST_DEADLINE_SECONDS,
+            retry_on=GENERATION_RETRY_ON,  # 逾時不重試 / a timeout is not retried
         )
         policy = policy_for_rest_of(policy, started, _LABEL)
         try:

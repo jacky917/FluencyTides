@@ -375,6 +375,23 @@ class FailureTriageTests(ClaudeCodeClientTestBase):
         self.assertIn("Quota", str(ctx.exception))
         self.assertEqual(ctx.exception.error_code, "LLM_QUOTA")
 
+    def test_subscription_usage_cap_is_quota_and_not_retried(self) -> None:
+        """訂閱的用量上限（2026-12-03 正式機實測的原文）→ LLM_QUOTA、不重試、訊息帶重置時間。"""
+        envelope = _envelope(
+            is_error=True,
+            result="You've hit your Fable limit · resets 5am (Asia/Tokyo). Switch to another model to continue.",
+            terminal_reason="api_error",
+        )
+        client = _claude()
+        with mock.patch.object(subprocess, "run", return_value=_FakeCompleted(envelope)) as fake_run:
+            with self.assertRaises(LLMServiceError) as ctx:
+                self._run(client)
+
+        self.assertEqual(ctx.exception.error_code, "LLM_QUOTA")
+        self.assertIn("Quota", str(ctx.exception))
+        self.assertIn("resets 5am", str(ctx.exception))
+        self.assertEqual(fake_run.call_count, 1)  # 不得重試
+
     def test_structured_output_exhausted_retries_then_fails(self) -> None:
         """CLI 結構化重試耗盡 → 外層重試,全敗後訊息含腳本識別字串。"""
         envelope = _envelope(

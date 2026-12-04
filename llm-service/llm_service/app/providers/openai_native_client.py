@@ -74,7 +74,13 @@ from app.errors import (
 )
 from app.outbound import RetryPolicy, call
 from app.providers.base import OMIT_EFFORT, BaseLLMClient, EffortArg
-from app.providers.failures import generation_started, llm_target, policy_for_rest_of, unexpected_error
+from app.providers.failures import (
+    GENERATION_RETRY_ON,
+    generation_started,
+    llm_target,
+    policy_for_rest_of,
+    unexpected_error,
+)
 from app.providers.official_api import OPENAI_API_URL
 from app.providers.openai_errors import classify_openai
 from app.providers.openai_strict import NotStrictable, drop_added_nulls, to_strict_schema
@@ -113,7 +119,10 @@ class OpenAINativeLLMClient(BaseLLMClient):
 
     MAX_RETRIES = 3
     RETRY_DELAY_SECONDS = 2
-    REQUEST_POLICY: ClassVar[RetryPolicy] = RetryPolicy(attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0)
+    # 逾時不重試（GENERATION_RETRY_ON）
+    REQUEST_POLICY: ClassVar[RetryPolicy] = RetryPolicy(
+        attempts=3, base_delay=1.0, attempt_timeout=120.0, deadline=300.0, retry_on=GENERATION_RETRY_ON
+    )
 
     _TARGET: ClassVar = llm_target(_LABEL)
 

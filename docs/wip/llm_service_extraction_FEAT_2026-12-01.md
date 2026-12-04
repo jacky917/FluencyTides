@@ -1813,12 +1813,12 @@ Gemini 列表裡沒有測的 23 個（不是一般的文字生成，放進白名
 
 **測出來、服務這邊要處理的事**
 
-| 事項 | 影響 |
-|---|---|
-| `claude-code` 的 Fable（`fable` 與三個 `claude-fable-*`）全部失敗，原因是訂閱的 Fable 用量到上限（CLI 回「You've hit your Fable limit · resets 5am」）。服務把它歸成 `LLM_RETRY_EXHAUSTED`，訊息寫「在所有嘗試後仍回傳空內容」，而且照樣重試 | 用量上限應該歸成限流類、不重試，訊息要帶 CLI 的原文與重置時間。Fable 經 `anthropic` 端點（API 金鑰）都成功，所以模型本身沒問題 |
-| `gemini-4-neon` 這種不回應的模型，要等滿 300 秒才失敗 | 逾時照樣重試 3 次。同步請求的呼叫端會卡 5 分鐘 |
-| `antigravity` 端點在映像裡沒有命令列、白名單也是空的，`GET /v1/endpoints` 與 `/v1/status` 卻回 `ready: true` | 呼叫端會以為它能用。應該和 `claude-code` 一樣檢查命令列找不找得到 |
-| `/v1/status` 的 `claude-code` 細節裡 `effort` 是 `low` | 和 §14.4 的第 3 點相同：那是試建客戶端用的值，不是預設的 `medium` |
+| 事項 | 影響 | 處理（2026-12-04） |
+|---|---|---|
+| `claude-code` 的 Fable（`fable` 與三個 `claude-fable-*`）全部失敗，原因是訂閱的 Fable 用量到上限（CLI 回「You've hit your Fable limit · resets 5am」）。服務把它歸成 `LLM_RETRY_EXHAUSTED`，訊息寫「在所有嘗試後仍回傳空內容」，而且照樣重試 | 用量上限應該歸成限流類、不重試，訊息要帶 CLI 的原文與重置時間。Fable 經 `anthropic` 端點（API 金鑰）都成功，所以模型本身沒問題 | 已修：CLI 錯誤裡出現「hit your … limit」就歸成 `LLM_QUOTA`、不重試，訊息帶 CLI 原文（含重置時間）（`claude_code_client.py`） |
+| `gemini-4-neon` 這種不回應的模型，要等滿 300 秒才失敗 | 逾時照樣重試 3 次。同步請求的呼叫端會卡 5 分鐘 | 已修：四個 API 客戶端與音訊送法的網路層都不再重試逾時（`failures.GENERATION_RETRY_ON`）。每次請求的上限仍是 120 秒（音訊 90 秒），逾時直接回 `LLM_TIMEOUT`（`retryable: true`），要不要再送由呼叫端決定。連不上、5xx 照舊重試 |
+| `antigravity` 端點在映像裡沒有命令列、白名單也是空的，`GET /v1/endpoints` 與 `/v1/status` 卻回 `ready: true` | 呼叫端會以為它能用。應該和 `claude-code` 一樣檢查命令列找不找得到 | 已修：白名單是空的端點一律 `ready: false`，原因寫出要設哪個設定；命令列類另外說明找不找得到執行檔（`readiness.py`） |
+| `/v1/status` 的 `claude-code` 細節裡 `effort` 是 `low` | 和 §14.4 的第 3 點相同：那是試建客戶端用的值，不是預設的 `medium` | 已修：`effort` 改成顯示端點的預設值（`router.py` 的 `_cli_detail`） |
 
 完整的結果（一筆一行）在正式機的 `/DATA/AppData/FluencyTides-v2/llm-service/logs/matrix-20261204-005154.jsonl`。
 

@@ -25,6 +25,16 @@ from dataclasses import replace
 
 from app.errors import FailureKind, LLMServiceError
 from app.outbound import Failure, RetryPolicy, Target, default_message
+from app.outbound.failure import DEFAULT_RETRY_ON
+
+#: The kinds a generation request is retried on: everything retryable except a timeout. A model that has not
+#: answered within one attempt's limit seldom answers the next time either, and retrying it made a caller wait for
+#: the whole deadline (300 seconds, seen with ``gemini-4-neon`` in the 2026-12-03 test on the production host).
+#: A timeout still reaches the caller as ``LLM_TIMEOUT``, which says it may be retried.
+#: 生成請求會重試的類型：可重試的類型扣掉逾時。一次嘗試的時限內沒回應的模型，再送一次多半也不會回；重試會讓呼叫端
+#: 等滿整個總時限（300 秒，2026-12-03 在正式機實測 ``gemini-4-neon`` 時看到）。逾時仍以 ``LLM_TIMEOUT`` 回給呼叫端，
+#: 它會說可以重試。
+GENERATION_RETRY_ON: frozenset[FailureKind] = DEFAULT_RETRY_ON - {FailureKind.TIMEOUT}
 
 _LIMITED = frozenset({FailureKind.QUOTA, FailureKind.RATE_LIMITED})
 
