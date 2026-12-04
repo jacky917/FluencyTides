@@ -75,6 +75,23 @@ class TTSAudioAction(DeepLinkAction):
     card_id: str = Field(..., description="目標 Anki Card ID")
 
 
+class AudioMenuAction(DeepLinkAction):
+    """The action that opens the menu of one audio clip (long-pressing its avatar on the card face).
+
+    開啟一段語音選單的動作（在卡面長按它的頭像）。
+
+    ``index`` is the clip's position in the audio list, or ``{answer}_{clip}`` for the reference fields (Telegram's
+    64-character limit leaves no room for more).
+
+    ``index`` 是語音在音檔清單裡的位置；參考回答的欄位是 ``{第幾筆回答}_{第幾段語音}``（Telegram 的 64 字上限放不下更多）。
+    """
+
+    action_type: Literal["audio_menu"] = "audio_menu"
+    field_name: str = Field(..., description="語音所在的欄位（例如 Prompt_Audios、References_JA、Answer_Audios）")
+    index: str = Field(..., description="第幾段語音；參考回答的欄位是 `{回答}_{語音}`")
+    card_id: str = Field(..., description="目標 Anki Card ID")
+
+
 class PersonLinkAction(DeepLinkAction):
     """A deep link from a person profile card.
 

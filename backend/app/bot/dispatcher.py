@@ -17,6 +17,7 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from app.bot.dependencies import ServiceInjectionMiddleware, WhitelistMiddleware
+from app.bot.utils.audio_previews import PreviewWithdrawMiddleware
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -46,12 +47,14 @@ def setup_dispatcher() -> Dispatcher:
     # 1. 註冊 Middlewares (全域)
     # WhitelistMiddleware 必須在最外層，阻擋未授權者
     dp.update.outer_middleware(WhitelistMiddleware())
+    # 聊天室裡的試聽音檔（AI 語音）在使用者做別的事時立刻撤回，免得 Telegram 把它和之後的音檔接著播
+    dp.update.outer_middleware(PreviewWithdrawMiddleware())
     # ServiceInjectionMiddleware 確保 Handler 擁有 CardService
     dp.update.middleware(ServiceInjectionMiddleware())
 
     # 2. 註冊 Routers (Handlers)
     # 這裡採用延遲匯入，避免模組循環依賴
-    from app.bot.handlers import commands, messages, voice, callbacks, media, person_profile, tts
+    from app.bot.handlers import audio_menu, commands, messages, voice, callbacks, media, person_profile, tts
     from app.bot.handlers.fsm import expression_fsm, speaking_fsm, vocabulary_fsm
     from app.bot.handlers import models_menu, newcard_menu
     
@@ -63,6 +66,7 @@ def setup_dispatcher() -> Dispatcher:
     dp.include_router(person_profile.router)
     dp.include_router(callbacks.router) # 回呼處理
     dp.include_router(tts.router)       # 卡面「AI 語音」（tts_ 開頭的按鈕）
+    dp.include_router(audio_menu.router)  # 卡面長按語音頭像的選單（aud: 開頭的按鈕）
     dp.include_router(media.router)     # 圖片處理
     dp.include_router(voice.router)     # 語音處理必須在文字訊息之前註冊
     

@@ -40,6 +40,8 @@ from app.infrastructure.llm.routing import route
 from app.schemas.llm.expression import LLMExpressionCorrectionResult
 from app.core.config import settings
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
+from app.services.task_handlers.shared import audio_actions
+from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, DeleteAudioParams
 from app.services.task_handlers.shared.anki_transaction import AnkiNoteTransaction
 from app.services.task_handlers.shared.field_language import guess_locale
 from app.services.task_handlers.shared.tts_source import field_plain_text, require_text
@@ -257,6 +259,15 @@ class _AddAudio(ActionParams):
     avatar: str | None = Field(default=None, description="不使用")
 
 
+class _DeleteAudio(DeleteAudioParams):
+    """``delete_audio`` on an expression card: a clip of the master's or the micro card's audio list.
+
+    表達卡的 ``delete_audio``：母卡或子卡音檔清單裡的一段語音。
+    """
+
+    field_name: Literal["Answer_Audios", "Phrase_Audios"] = Field(description="母卡是 Answer_Audios，子卡是 Phrase_Audios")
+
+
 #: The audio field of each card, and the field whose text it reads (the master falls back to ``Correct_Answer``).
 #: 每種卡的音檔欄位，以及它念的是哪個欄位的文字（母卡空的時候退回 ``Correct_Answer``）。
 _SPOKEN_FIELD = {"Answer_Audios": "Reorganized_Expression", "Phrase_Audios": "Target_Phrase"}
@@ -287,11 +298,16 @@ class ExpressionCorrectionHandler(BaseHandler):
     CAPABILITIES = HandlerCapabilities(
         update_fields=Operation(reason="目前只支援新增音檔"),
         delete=Operation(reason="外語糾錯的母子卡刪除尚未開放"),
-        actions=("add_audio",),
+        actions=("add_audio", DELETE_AUDIO),
         graph=GraphCapability(reason="尚未實作"),
     )
-    ACTION_PARAMS = {"add_audio": _AddAudio}
+    ACTION_PARAMS = {"add_audio": _AddAudio, DELETE_AUDIO: _DeleteAudio}
     ACTION_MEDIA = {"add_audio": {"audio": "audio"}}
+    #: The audio lists: written only through the named actions, and read back parsed for the web (which needs the
+    #: clip it deletes).
+    #: 音檔清單：只經具名動作寫入，網頁讀到的是解析好的內容（刪除時要送回看到的那段）。
+    JSON_FIELDS = ("Answer_Audios", "Phrase_Audios")
+    WEB_REQUIRED_PARAMS = {DELETE_AUDIO: ("expected",)}
 
     @override
     def field_language(self, field_name: str, fields: Mapping[str, object]) -> str | None:
@@ -400,6 +416,12 @@ class ExpressionCorrectionHandler(BaseHandler):
 
             await AnkiJsonFieldManager.update_field(card_service, note_id, field_name, items)
             logger.info("已新增音檔 %s 到 %s", audio_filename, field_name)
+            return
+
+        if action == DELETE_AUDIO:
+            clip = self.parse_action(parameters)
+            await audio_actions.delete_audio(card_service, note_id, clip)
+            logger.info("已刪除表達卡 %d 的 %s 第 %d 段語音", note_id, clip.field_name, clip.index)
             return
 
         raise HandlerOperationUnsupportedError(f"{self.title}不支援動作：{action}")

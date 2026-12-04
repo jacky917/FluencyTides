@@ -17,7 +17,9 @@ from aiogram.exceptions import TelegramBadRequest
 from app.bot.handlers import tts as tts_bot
 from app.bot.handlers.tts import TTSPhase
 from app.bot.state import UserStateManager
+from app.bot.utils import audio_previews as previews_module
 from app.bot.utils import texts
+from app.bot.utils.audio_previews import AudioPreviews, PreviewWithdrawMiddleware
 from app.core.exceptions import JsonItemChangedError
 from app.infrastructure.anki.client import AnkiConnectError
 from app.infrastructure.tts.errors import TTSEngineError, TTSFailureKind
@@ -51,6 +53,14 @@ def engine(monkeypatch, tmp_path) -> FakeEngine:
     return registry.engine("fake")
 
 
+@pytest.fixture(autouse=True)
+def previews(monkeypatch) -> AudioPreviews:
+    """每個測試用自己的試聽登記表（整個 process 共用的那份會跨測試留下試聽）。"""
+    registry = AudioPreviews()
+    monkeypatch.setattr(tts_bot, "audio_previews", registry)
+    return registry
+
+
 def anki(note=None):
     client = mock.MagicMock()
     client.find_notes = mock.AsyncMock(return_value=[7] if note is not False else [])
@@ -69,6 +79,8 @@ def message():
     msg.answer = mock.AsyncMock(return_value=status)
     msg.answer_audio = mock.AsyncMock(return_value=mock.MagicMock(message_id=PREVIEW_ID))
     msg.bot.delete_message = mock.AsyncMock()
+    msg.bot.edit_message_text = mock.AsyncMock()
+    msg.message_id = 50
     msg.edit_text = mock.AsyncMock()
     msg.edit_reply_markup = mock.AsyncMock()
     return msg, status
@@ -559,8 +571,121 @@ def test_a_preview_that_cannot_be_deleted_is_left_alone(engine):
     assert flow.state is None
 
 
+# ---------------------------------------------------------------- 試聽自動撤回（最長 10 分鐘、做了別的操作就撤回）
+
+
+def update_from(chat_id: int, callback_data: str | None = None):
+    """一個 update，以及中介層從 aiogram 拿到的 data（只用到 event_chat）。"""
+    from aiogram.types import CallbackQuery, Update
+
+    event = mock.MagicMock(spec=Update)
+    event.callback_query = None
+    if callback_data is not None:
+        event.callback_query = mock.MagicMock(spec=CallbackQuery)
+        event.callback_query.data = callback_data
+    chat = mock.MagicMock()
+    chat.id = chat_id
+    return event, {"event_chat": chat}
+
+
+def generated(engine, previews) -> tuple[Flow, mock.MagicMock]:
+    """生成好一段試聽：回傳流程，以及傳出試聽的那個按鈕（試聽登記的 bot 是它的）。"""
+    flow = Flow(engine)
+    cb = flow.press("v:0")
+    assert previews.message_id(CHAT) == PREVIEW_ID
+    return flow, cb
+
+
+def notice(cb) -> str:
+    (call,) = cb.message.bot.edit_message_text.await_args_list
+    assert call.kwargs["message_id"] == cb.message.message_id
+    return call.args[0]
+
+
+def test_another_action_in_the_chat_withdraws_the_preview_and_ends_the_flow(engine, previews):
+    flow, cb = generated(engine, previews)
+    clip = flow.clip_name()
+    handler = mock.AsyncMock(return_value="handled")
+    event, data = update_from(CHAT)
+    assert run(PreviewWithdrawMiddleware(previews)(handler, event, data)) == "handled"
+    assert deleted(cb) == [PREVIEW_ID]
+    assert flow.state is None
+    assert media_staging.read(clip) is None
+    assert "做了別的操作" in notice(cb)
+    assert previews.message_id(CHAT) is None
+
+
+def test_the_flows_own_buttons_keep_the_preview(engine, previews):
+    flow, cb = generated(engine, previews)
+    event, data = update_from(CHAT, f"tts:{flow.flow_id}:save")
+    run(PreviewWithdrawMiddleware(previews)(mock.AsyncMock(), event, data))
+    assert deleted(cb) == []
+    assert flow.state.action == TTSPhase.PREVIEW
+
+
+def test_a_button_of_another_menu_withdraws_the_preview(engine, previews):
+    flow, cb = generated(engine, previews)
+    event, data = update_from(CHAT, "pp:s:7")
+    run(PreviewWithdrawMiddleware(previews)(mock.AsyncMock(), event, data))
+    assert deleted(cb) == [PREVIEW_ID]
+    assert flow.state is None
+
+
+def test_another_chat_does_not_touch_the_preview(engine, previews):
+    flow, cb = generated(engine, previews)
+    event, data = update_from(CHAT + 1)
+    run(PreviewWithdrawMiddleware(previews)(mock.AsyncMock(), event, data))
+    assert deleted(cb) == []
+
+
+def test_an_unattended_preview_is_withdrawn_after_the_time_limit(engine, previews, monkeypatch):
+    monkeypatch.setattr(previews_module, "preview_seconds", lambda: 0.01)
+    flow = Flow(engine)
+    cb = flow.callback("v:0")
+
+    async def scenario():
+        await tts_bot.handle_voice(cb, flow.manager)
+        await asyncio.sleep(0.1)
+
+    run(scenario())
+    assert deleted(cb) == [PREVIEW_ID]
+    assert flow.state is None
+    assert "超過" in notice(cb)
+
+
+def test_the_time_limit_is_ten_minutes_at_most(monkeypatch):
+    monkeypatch.setattr(previews_module.settings, "TG_STATE_EXPIRE_MINUTES", 30)
+    assert previews_module.preview_seconds() == 600
+    monkeypatch.setattr(previews_module.settings, "TG_STATE_EXPIRE_MINUTES", 5)
+    assert previews_module.preview_seconds() == 300
+
+
+def test_a_withdrawal_while_saving_leaves_the_flow_to_the_save(engine, previews):
+    flow, cb = generated(engine, previews)
+    flow.state.action = TTSPhase.SAVING
+    run(previews.withdraw(CHAT, previews_module.TIMEOUT))
+    assert deleted(cb) == [PREVIEW_ID]
+    assert flow.state.action == TTSPhase.SAVING
+    cb.message.bot.edit_message_text.assert_not_awaited()
+
+
+def test_saving_forgets_the_preview_so_nothing_is_withdrawn_later(engine, previews):
+    flow, _ = generated(engine, previews)
+    flow.save(note_service(return_value=None))
+    assert previews.message_id(CHAT) is None
+
+
+def test_shutdown_withdraws_the_preview(engine, previews):
+    flow, cb = generated(engine, previews)
+    run(previews.shutdown())
+    assert deleted(cb) == [PREVIEW_ID]
+    assert "重新啟動" in notice(cb)
+
+
 def test_the_router_is_registered():
     from app.bot.dispatcher import setup_dispatcher
 
     dispatcher = setup_dispatcher()
     assert "tts_router" in [router.name for router in dispatcher.sub_routers]
+    # 試聽撤回的中介層也要接上（setup_dispatcher 每個 process 只能呼叫一次，所以在這裡一起檢查）
+    assert any(isinstance(m, PreviewWithdrawMiddleware) for m in dispatcher.update.outer_middleware)

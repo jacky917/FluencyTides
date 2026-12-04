@@ -348,7 +348,7 @@
 
                 for (var j = 0; j < refAudios.length; j++) {
                     if (typeof scCreateAvatarBtn === 'function') {
-                        avatarRow.appendChild(scCreateAvatarBtn(refAudios[j], j));
+                        avatarRow.appendChild(scCreateAvatarBtn(refAudios[j], j, 'References_' + suffix, index + '_' + j));
                     }
                 }
                 if (typeof scCreateTgBtn === 'function') {

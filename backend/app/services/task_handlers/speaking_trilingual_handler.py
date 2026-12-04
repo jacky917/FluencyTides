@@ -63,6 +63,8 @@ from app.services.task_handlers.capabilities import (
 from app.services.recording_eval import RECORDING_EVAL_TRILINGUAL
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
+from app.services.task_handlers.shared import audio_actions
+from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, DeleteAudioParams
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
 from app.services.task_handlers.shared.tts_source import reference_text
@@ -125,6 +127,15 @@ class _DeleteEntry(DeleteEntryParams):
     """
 
     field_name: Literal[DELETABLE_FIELDS] = Field(description="要刪哪一欄的一筆")  # type: ignore[valid-type]
+
+
+class _DeleteAudio(DeleteAudioParams):
+    """``delete_audio`` on a trilingual card: a prompt clip, or a clip of one language's reference answer.
+
+    三語卡的 ``delete_audio``：一段正面語音，或某個語言某筆參考回答的一段語音。
+    """
+
+    field_name: Literal[AUDIO_FIELDS] = Field(description="哪一欄的語音")  # type: ignore[valid-type]
 
 
 class _AddAudio(AddAudioParams):
@@ -338,7 +349,12 @@ class SpeakingTrilingualHandler(BaseHandler):
         search=Operation(supported=True),
         graph=GraphCapability(supported=True, layout="tree"),
     )
-    ACTION_PARAMS = {"add_audio": _AddAudio, "add_recording": _AddRecording, "delete_entry": _DeleteEntry}
+    ACTION_PARAMS = {
+        "add_audio": _AddAudio,
+        "add_recording": _AddRecording,
+        "delete_entry": _DeleteEntry,
+        DELETE_AUDIO: _DeleteAudio,
+    }
     #: The JSON lists: written only through the named actions, and read back parsed for the web.
     #: JSON 清單：只經具名動作寫入，網頁讀到的是解析好的內容。
     JSON_FIELDS = (*DELETABLE_FIELDS,)
@@ -346,7 +362,7 @@ class SpeakingTrilingualHandler(BaseHandler):
     #: Recordings are written only by TG's scoring flow; the web must say which entry it is deleting.
     #: 錄音只由 TG 的評分流程寫入；網頁刪除時一定要說明是哪一筆。
     INTERNAL_ACTIONS = ("add_recording",)
-    WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",)}
+    WEB_REQUIRED_PARAMS = {"delete_entry": ("expected",), DELETE_AUDIO: ("expected",)}
     RECORDING_EVAL = RecordingEvaluation(RECORDING_EVAL_TRILINGUAL, _recording_target)
 
     @override
@@ -548,6 +564,12 @@ class SpeakingTrilingualHandler(BaseHandler):
             entry = self.parse_action(parameters)
             await speaking_actions.delete_entry(card_service, note_id, entry)
             logger.info("已刪除三語口說卡片 %d 的 %s 第 %s 筆", note_id, entry.field_name, entry.index)
+        elif action == DELETE_AUDIO:
+            clip = self.parse_action(parameters)
+            await audio_actions.delete_audio(card_service, note_id, clip)
+            logger.info(
+                "已刪除三語口說卡片 %d 的 %s 一段語音（%s, %s）", note_id, clip.field_name, clip.index, clip.audio_index
+            )
         elif action == "add_audio":
             audio = self.parse_action(parameters)
             if audio.field_name == "Prompt_Audios":
