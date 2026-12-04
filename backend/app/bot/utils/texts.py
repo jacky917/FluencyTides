@@ -24,7 +24,13 @@ UPLOAD_RETRY = "請回 Anki 重新點「＋」上傳。"
 ERROR_DETAIL_LIMIT = 200
 
 # Anki JSON 欄位的中文名稱
-_FIELD_LABELS = {"References": "參考範本", "Recordings": "歷史錄音", "Prompt_Audios": "正面語音"}
+_FIELD_LABELS = {
+    "References": "參考範本",
+    "Recordings": "歷史錄音",
+    "Prompt_Audios": "正面語音",
+    "Answer_Audios": "答案語音",
+    "Phrase_Audios": "片語語音",
+}
 
 
 def state_minutes() -> int:

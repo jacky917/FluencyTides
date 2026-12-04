@@ -223,6 +223,39 @@ export interface AvatarInfo {
   speaker: string;
 }
 
+/** 「AI 語音」可以選的一個角色。A voice the AI voice dialog can choose. */
+export interface TtsVoice {
+  /** 完整的角色 ID（`<引擎 ID>:<角色 ID>`），生成時填進 `voice`。The full voice ID. */
+  id: string;
+  /** 角色名；存進卡片時當說話者。The voice's name. */
+  name: string;
+  /** 以角色名命名的內建頭像；沒有時是空字串。The voice's built-in avatar, or empty. */
+  avatar: string;
+  /** 是否標星號（常用角色，排在右邊）。Whether the voice is starred (shown on the right). */
+  starred: boolean;
+}
+
+/** `GET …/notes/{id}/tts`：這個位置要念什麼、哪些角色能念。What a card position reads and who can read it. */
+export interface TtsChoice {
+  text: string;
+  language: 'ZH' | 'JA' | 'EN';
+  /** 依顯示順序：沒標星號的在前（左）、標星號的在後（右）；不會是空的。In display order; never empty. */
+  voices: [TtsVoice, ...TtsVoice[]];
+  default_voice: string;
+}
+
+/** `POST …/notes/{id}/tts`：生成好、在暫存區等著的音檔。A synthesized clip in the staging area. */
+export interface TtsClip {
+  /** 暫存區的檔名（mp3）；存檔時填進 `audio`。The staged file name. */
+  filename: string;
+  kind: 'audio';
+  size: number;
+  /** 存檔時填進 `speaker`。The speaker to save. */
+  speaker: string;
+  /** 存檔時填進 `avatar`；沒有時是空字串。The avatar to save, or empty. */
+  avatar: string;
+}
+
 /** 人脈卡「AI 分析與話題」的分析。The insight into a person. */
 export interface PersonInsight {
   portrait: string;

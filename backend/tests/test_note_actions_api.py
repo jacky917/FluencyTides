@@ -582,7 +582,10 @@ class TestWebReads:
     def test_handlers_list_the_web_action_schemas(self, client):
         handlers = {h["name"]: h for h in client.get("/api/v1/handlers").json()}
         coach = handlers["speaking_coach"]["action_schemas"]
-        assert set(coach) == {"add_audio", "delete_entry"}  # add_recording 只給 TG
+        assert set(coach) == {"add_audio", "delete_entry", "delete_audio"}  # add_recording 只給 TG
+        # 長按頭像刪語音：網頁一定要送回看到的那段
+        assert set(coach["delete_audio"]["required"]) == {"field_name", "index", "expected"}
+        assert "delete_audio" in handlers["expression_correction"]["action_schemas"]
         delete = coach["delete_entry"]
         assert "action" not in delete["properties"]
         assert delete["properties"]["field_name"]["enum"] == ["Recordings", "References", "Prompt_Audios"]

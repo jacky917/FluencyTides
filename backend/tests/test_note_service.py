@@ -166,9 +166,27 @@ class TestCreate:
         assert result["sync_warning"] == "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
 
     def test_sync_conflict_warning(self):
-        anki = SyncingAnki(sync_error=AnkiConnectError("同步衝突"))
+        """需要全量同步時，提醒帶上要怎麼處理（AnkiConnect 實際的訊息是「Sync status N not one of …」）。"""
+        anki = SyncingAnki(sync_error=AnkiConnectError("Sync status 2 not one of [0, 1]"))
         result = _run(_service(anki).create("vocabulary_mining", "D", V2, {"Expression": "x"}))
-        assert "同步衝突" in result["sync_warning"] and "上傳" in result["sync_warning"]
+        assert result["note_ids"] == [9001]
+        # 做法的措辭由客戶端決定；這裡只看提醒有沒有把它帶出來
+        assert result["sync_warning"] == f"⚠️ 已寫入 Anki，但沒有同步到 AnkiWeb：{anki.sync_error.message}"
+        assert "下次操作會再試" not in result["sync_warning"]
+
+    def test_unexpected_sync_error_is_a_warning_too(self):
+        """卡片已經寫入：同步丟出不是 AnkiConnectError 的錯（例如回應解讀不了）也只能是提醒，否則使用者會再建一次。"""
+        anki = SyncingAnki(sync_error=ValueError("Expecting value: line 1 column 1 (char 0)"))
+        result = _run(_service(anki).create("vocabulary_mining", "D", V2, {"Expression": "x"}))
+        assert result["note_ids"] == [9001]
+        assert result["sync_warning"] == "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
+
+    def test_sync_not_logged_in_warning(self):
+        """沒登入 AnkiWeb 時再試也不會好，不能說「下次操作會再試」。"""
+        anki = SyncingAnki(sync_error=AnkiConnectError("sync: auth not configured"))
+        result = _run(_service(anki).create("vocabulary_mining", "D", V2, {"Expression": "x"}))
+        assert anki.sync_error.message in result["sync_warning"]
+        assert "下次操作會再試" not in result["sync_warning"]
 
     def test_params_model_validated_and_tg_bot_added(self):
         captured: list = []
@@ -316,11 +334,22 @@ class TestRunAction:
             ("Speaking_Trilingual_Dark", "add_audio",
              {"field_name": "Prompt_Audios", "index": "JA", "audio": "a.mp3"}, "Prompt_Audios"),
             ("Expression_Master_Dark", "add_audio", {"field_name": "Answer_Audios", "audio": "a.mp3"}, "Answer_Audios"),
+            ("Speaking_Coach_Dark", "delete_audio", {"field_name": "Prompt_Audios", "index": 0}, "Prompt_Audios"),
+            ("Speaking_Coach_Dark", "delete_audio", {"field_name": "References", "index": 0, "audio_index": 0},
+             "References"),
+            ("Speaking_Trilingual_Dark", "delete_audio",
+             {"field_name": "References_JA", "index": 0, "audio_index": 0}, "References_JA"),
+            ("Expression_Master_Dark", "delete_audio", {"field_name": "Answer_Audios", "index": 0}, "Answer_Audios"),
         ],
     )
     def test_every_declared_action_runs(self, model, action, params, field):
         """§8：每個 handler 宣告的每個動作都真的能執行，並在之後同步。"""
-        values = {"Recordings": '[{"score": 1}]', "Recordings_JA": '[{"score": 1}]'}
+        clip = '{"audio": "a.mp3", "speaker": "AI", "avatar": ""}'
+        references = '[{"content": "はい", "audios": [' + clip + ']}]'
+        values = {
+            "Recordings": '[{"score": 1}]', "Recordings_JA": '[{"score": 1}]', "Prompt_Audios": f"[{clip}]",
+            "References": references, "References_JA": references, "Answer_Audios": f"[{clip}]",
+        }
         anki = SyncingAnki([_model_note(9, model, **values)])
         warning = _run(_service(anki).run_action(9, action, params))
         assert warning is None
@@ -336,7 +365,8 @@ class TestRunAction:
             ("speaking_coach", "add_audio"), ("speaking_coach", "add_recording"), ("speaking_coach", "delete_entry"),
             ("speaking_trilingual", "add_audio"), ("speaking_trilingual", "add_recording"),
             ("speaking_trilingual", "delete_entry"),
-            ("expression_correction", "add_audio"),
+            ("expression_correction", "add_audio"), ("speaking_coach", "delete_audio"),
+            ("speaking_trilingual", "delete_audio"), ("expression_correction", "delete_audio"),
             # 人脈卡的動作在 tests/test_person_profile_handler.py::TestActions、TestHistory 逐一測試
             ("person_profile", "add_interaction"), ("person_profile", "add_followup"),
             ("person_profile", "set_followup_status"), ("person_profile", "add_item"),

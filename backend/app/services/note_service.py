@@ -53,7 +53,10 @@ from app.schemas.person_profile import item_fingerprint
 from app.services import avatar_service
 from app.services.media_commit import committed_media, staged_names
 from app.services.media_names import MEDIA_KINDS, uploaded_media_kind
+from app.services import tts_service
+from app.services.media_service import MediaService
 from app.services.media_staging import media_staging
+from app.services.task_handlers.shared.tts_source import TTSSource
 from app.services.task_handlers.base import (
     DRAFT_SYSTEM_KEYS,
     DUPLICATE_CHECK_SKIPPED_KEY,
@@ -1113,6 +1116,133 @@ class NoteService:
         sync_warning = await self.sync_after_write()
         return {**await self.get(note_id), "sync_warning": sync_warning}
 
+    # =========================================================================
+    # AI 語音（tts_voicepeak 計畫書 §4.6）
+    # =========================================================================
+
+    async def _tts_source(self, handler_name: str, note_id: int, field_name: str, index: str) -> TTSSource:
+        """Check that the note is the handler's and its audio can be saved from the web, then read the position.
+
+        檢查筆記歸這個 handler、網頁可以存它的音檔，再讀出這個位置要念的內容。
+        """
+        handler = self.registry.get_handler(handler_name)
+        _require_web_action(handler, "add_audio")
+        note = await self.card_service.get_note(note_id)
+        _require_owned(handler, str(note["modelName"]))
+        fields = note.get("fields")
+        if not isinstance(fields, dict):
+            logger.error("AI 語音：筆記 %s 的欄位格式不對（%s），無法讀出要念的文字", note_id, type(fields).__name__)
+            raise AnkiFieldCorruptedError(f"筆記 {note_id} 的欄位格式不對，無法讀出要念的文字。")
+        return tts_service.source_for(handler, field_name, index, fields)
+
+    async def tts_choice(self, handler_name: str, note_id: int, field_name: str, index: str) -> dict[str, object]:
+        """Return what a card position reads aloud and the voices that can read it, default first.
+
+        回傳卡片某個位置要念的文字，以及能念的角色（預設角色排第一）。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            field_name: the field the audio goes into, as on the card's link
+                音檔要寫進的欄位，和卡面連結上的一樣
+            index: the slot index from the link
+                連結上的位置
+
+        Returns:
+            ``{"text", "language", "voices": [{"id", "name", "avatar", "starred"}], "default_voice"}``
+            ``{"text", "language", "voices": [{"id", "name", "avatar", "starred"}], "default_voice"}``
+
+        Raises:
+            HandlerNotFoundError: if there is no such handler
+                若沒有這個 handler
+            HandlerOperationUnsupportedError: if the handler does not offer ``add_audio`` to the web
+                若 handler 沒有對網頁開放 ``add_audio``
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            AnkiFieldCorruptedError: if a field cannot be read
+                若欄位讀不出來
+            JsonItemChangedError: if the position points at an answer that does not exist
+                若位置指到不存在的回答
+            TTSError: if the position cannot be read aloud, or the engines cannot list their voices (see
+                ``tts_service``)
+                若這個位置無法朗讀，或引擎取不到角色清單（見 ``tts_service``）
+        """
+        source = await self._tts_source(handler_name, note_id, field_name, index)
+        choice = await tts_service.voice_choice(source)
+        return {
+            "text": source.text,
+            "language": source.language,
+            "voices": [
+                {
+                    "id": voice.full_id,
+                    "name": voice.name,
+                    "avatar": tts_service.avatar_for(voice),
+                    "starred": voice.full_id in choice.starred,
+                }
+                for voice in choice.voices
+            ],
+            "default_voice": choice.default_voice,
+        }
+
+    async def tts_synthesize(
+        self, handler_name: str, note_id: int, field_name: str, index: str, voice: str
+    ) -> dict[str, object]:
+        """Synthesize a card position with one voice and put the mp3 in the staging area.
+
+        用一個角色合成卡片某個位置，把 mp3 放進暫存區。
+
+        Nothing is written to Anki; the web saves the clip with ``add_audio``.
+
+        不寫進 Anki；網頁再用 ``add_audio`` 存進卡片。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            field_name: the field the audio goes into
+                音檔要寫進的欄位
+            index: the slot index from the link
+                連結上的位置
+            voice: the full voice ID
+                完整的角色 ID
+
+        Returns:
+            ``{"filename", "kind", "size", "speaker", "avatar"}``
+            ``{"filename", "kind", "size", "speaker", "avatar"}``
+
+        Raises:
+            HandlerNotFoundError: if there is no such handler
+                若沒有這個 handler
+            HandlerOperationUnsupportedError: if the handler does not offer ``add_audio`` to the web
+                若 handler 沒有對網頁開放 ``add_audio``
+            MediaConvertFailedError: if converting to mp3 fails
+                若轉 mp3 失敗
+            MediaConverterUnavailableError: if the backend cannot find or start ffmpeg
+                若後端找不到或無法啟動 ffmpeg
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            AnkiFieldCorruptedError: if a field cannot be read
+                若欄位讀不出來
+            JsonItemChangedError: if the position points at an answer that does not exist
+                若位置指到不存在的回答
+            MediaTooLargeError: if the mp3 exceeds the audio size limit
+                若 mp3 超過音檔的大小上限
+            OSError: if the staging directory cannot be written
+                若暫存目錄寫不進去
+            TTSError: if the position cannot be read or the synthesis fails
+                若這個位置無法朗讀或合成失敗
+        """
+        source = await self._tts_source(handler_name, note_id, field_name, index)
+        clip = await tts_service.synthesize(source, voice, media=MediaService(staging=self.staging))
+        return {"filename": clip.filename, "kind": "audio", "size": clip.size, "speaker": clip.speaker, "avatar": clip.avatar}
+
     async def delete(self, handler_name: str, note_id: int) -> str | None:
         """Delete a note (§4.5); when deleting is not offered, neither Anki nor relations are touched.
 
@@ -1230,16 +1360,38 @@ async def sync_warning(anki_client: AnkiClient) -> str | None:
             AnkiConnect 客戶端
 
     Returns:
-        the warning (a separate one for sync conflicts), or ``None`` if the sync succeeded
-        提醒文字（同步衝突另有一種）；同步成功時為 ``None``
+        the warning, or ``None`` if the sync succeeded. When someone has to act in desktop Anki (a full sync is
+        needed, or AnkiWeb is not logged in) the warning carries the client's own advice, because retrying will
+        not fix it; any other failure gets the generic "will retry" warning.
+        提醒文字；同步成功時為 ``None``。要有人到電腦版 Anki 處理時（需要全量同步、沒有登入 AnkiWeb），提醒帶上
+        客戶端給的處理說明，因為再試也不會好；其他失敗是一般的「下次會再試」。
+
+        The warning is plain text with no HTML special characters: TG appends it to an HTML reply without
+        escaping (``sync_suffix``). That holds because the client replaces the message with its own fixed advice
+        whenever ``sync_issue`` is set; AnkiConnect's original text never reaches the warning.
+        提醒是不含 HTML 特殊字元的純文字：TG 不轉義就把它接在 HTML 回覆後面（``sync_suffix``）。這一點成立，是因為
+        ``sync_issue`` 有值時客戶端已經把訊息換成它自己固定的說明；AnkiConnect 原本的文字不會進到提醒裡。
     """
     try:
         await anki_client.sync(raise_errors=True, force=True)
     except AnkiConnectError as exc:
-        logger.warning("Anki 同步失敗: %s", exc)
-        # 衝突時「上傳」會以電腦版覆蓋 AnkiWeb（手機上還沒同步的複習紀錄會遺失），不能寫成無副作用
-        if "衝突" in str(exc) or "背景同步" in str(exc):
-            return "⚠️ 已寫入 Anki，但同步衝突：請在電腦版 Anki 手動同步（選「上傳」會以電腦版覆蓋 AnkiWeb）。"
+        # The client has logged the failure itself; this line records what the user was told and why.
+        # 客戶端自己記過這次失敗；這一行記的是回給使用者什麼、依據是什麼。
+        logger.warning("寫入後同步失敗（sync_issue=%s），回提醒給使用者: %s", exc.sync_issue, exc)
+        # Read the client's verdict (sync_issue), not the message text. When it is set someone has to act in
+        # desktop Anki, so retrying will not help, and the client's message already says what to do (see
+        # ``AnkiConnectError`` in the client module).
+        # 看客戶端的判定（sync_issue），不比對訊息文字。有值表示要有人到電腦版 Anki 處理，再試也不會好；該怎麼做
+        # 客戶端的訊息已經寫了（見客戶端模組的 ``AnkiConnectError``）。
+        if exc.sync_issue is not None:
+            return f"⚠️ 已寫入 Anki，但沒有同步到 AnkiWeb：{exc.message}"
+        return "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
+    except Exception:  # noqa: BLE001 - 資料已經寫入：同步出任何錯都只能是提醒，不能讓呼叫端以為寫入失敗
+        # The client lets errors that are not AnkiConnectError through (a reply it cannot parse, for example). The
+        # write has already succeeded, so reporting a failure here would make the user create the card again.
+        # 客戶端會放行不是 AnkiConnectError 的錯誤（例如解讀不了的回應）。寫入已經成功，這裡回報失敗的話使用者會
+        # 再建一次卡。
+        logger.exception("寫入後同步發生未預期的錯誤，回一般的提醒給使用者")
         return "⚠️ 已寫入 Anki，但同步 AnkiWeb 失敗；下次操作會再試。"
     return None
 

@@ -3,22 +3,20 @@
 應用程式配置管理模組。
 
 Centralizes all environment variables via Pydantic V2 BaseSettings, covering
-connection info for AnkiConnect, Cloudflare Access, MinIO, LLM, VOICEPEAK and
+connection info for AnkiConnect, Cloudflare Access, MinIO, LLM, speech synthesis and
 other external services.
 
 使用 Pydantic V2 BaseSettings 集中管理所有環境變數，
-涵蓋 AnkiConnect、Cloudflare Access、MinIO、LLM、VOICEPEAK
+涵蓋 AnkiConnect、Cloudflare Access、MinIO、LLM、語音合成
 等外部服務的連線資訊。
 
 Refactored from old/Anki/utils/config_manager.py with these improvements:
 - Adopted Pydantic V2 syntax (SettingsConfigDict).
 - Centralized env vars for all services (previously scattered per module).
-- Added VOICEPEAK speech-synthesis settings fields.
 
 重構自 old/Anki/utils/config_manager.py，改進：
 - 使用 Pydantic V2 語法（SettingsConfigDict）。
 - 集中管理所有服務的環境變數（舊版散落在各模組中）。
-- 新增 VOICEPEAK 語音合成引擎的設定欄位。
 
 Design decisions:
 - A global singleton ``settings`` is created when this module is imported,
@@ -139,20 +137,19 @@ class Settings(BaseSettings):
             OpenAI 相容 API 端點 URL
         LLM_MODEL_NAME: the LLM model name
             LLM 模型名稱
-        VOICEPEAK_EXECUTABLE_PATH: the path to the VOICEPEAK CLI executable
-            VOICEPEAK CLI 執行檔路徑
-        VOICEPEAK_DEFAULT_NARRATOR: the default VOICEPEAK narrator character
-            VOICEPEAK 預設旁白角色
-        VOICEPEAK_CHARACTERS_CONFIG_PATH: the path to the character configuration JSON file
-            角色設定 JSON 檔案路徑
+        TTS_ENGINES: the speech engines, ``TTS_ENGINES__<ID>__<FIELD>``
+            語音引擎，``TTS_ENGINES__<ID>__<欄位>``
+        TTS_DEFAULT_VOICES: the starred voices of each language, ``TTS_DEFAULT_VOICES__<LANG>`` (the first is the
+            default)
+            各語言標星號的角色，``TTS_DEFAULT_VOICES__<語言>``（第一個是預設）
     """
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
-        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；目前只有
-        # LLM_ENDPOINTS 是巢狀欄位，其他設定不受影響。此後新增的設定名不可含 "__"
+        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；巢狀欄位只有 LLM_ENDPOINTS、
+        # TTS_ENGINES、TTS_DEFAULT_VOICES，其他設定不受影響。此後新增的設定名不可含 "__"
         env_nested_delimiter="__",
     )
 
@@ -253,6 +250,18 @@ class Settings(BaseSettings):
         JP_OFFICIAL_ZH_GAMES 解析成的 game_id 集合，略過空白項；未設定時為空集合。
         """
         return frozenset(g.strip() for g in self.JP_OFFICIAL_ZH_GAMES.split(",") if g.strip())
+
+    # ====================================================================
+    # 口說卡的說話者頭像
+    # ====================================================================
+    AVATARS_DIR: str = Field(
+        default="",
+        description=(
+            "說話者頭像的資料夾（TG 與網頁的頭像清單、TG 傳來的自訂照片都在這裡）。頭像是角色圖，有版權，"
+            "不進版控，要自己放進去。留空時用 <backend>/data/avatars（容器裡是 /app/data/avatars，"
+            "正式機把主機資料夾掛在這裡，不用設）；相對路徑從 backend 目錄算起。後端要能寫入（存 TG 的自訂照片）"
+        ),
+    )
 
     # ====================================================================
     # JP_VerbPair 卡片專屬設定
@@ -728,24 +737,22 @@ class Settings(BaseSettings):
     )
 
     # ====================================================================
-    # VOICEPEAK 語音合成設定
+    # AI 語音（TTS）：計畫書 tts_voicepeak_FEAT_2026-12-02.md §4.1
     # ====================================================================
-    VOICEPEAK_EXECUTABLE_PATH: str = Field(
-        default="voicepeak",
+    # 型別比照 LLM_ENDPOINTS 寫成 dict[str, Any] | Any：巢狀變數照常組成字典，格式錯誤交給
+    # app/infrastructure/tts/registry.py 逐組驗證後停用那一組，不讓 Settings() 失敗
+    TTS_ENGINES: dict[str, Any] | Any = Field(
+        default_factory=dict,
         description=(
-            "VOICEPEAK CLI 執行檔的完整路徑或命令名稱。"
-            "若已加入 PATH 環境變數，可直接使用 'voicepeak'。"
+            "語音引擎：TTS_ENGINES__<ID>__<欄位>；TYPE 不寫時等於 ID（對應 app/infrastructure/tts/engines/<TYPE>.py）。"
+            "VOICEPEAK：TTS_ENGINES__VOICEPEAK__BASE_URL / TIMEOUT / SPEED / LANGUAGES / ENABLED"
         ),
     )
-    VOICEPEAK_DEFAULT_NARRATOR: str = Field(
-        default="Japanese Male Child",
-        description="VOICEPEAK 預設旁白角色名稱（CLI 英文 ID）",
-    )
-    VOICEPEAK_CHARACTERS_CONFIG_PATH: str = Field(
-        default="characters.json",
+    TTS_DEFAULT_VOICES: dict[str, Any] | Any = Field(
+        default_factory=dict,
         description=(
-            "角色設定 JSON 檔案路徑（相對或絕對路徑）。"
-            "此檔案定義了角色顯示名稱、CLI ID 與情緒映射。"
+            "各語言標星號的角色：TTS_DEFAULT_VOICES__<ZH|JA|EN>=<引擎 ID>:<角色 ID>[,…]，例如 voicepeak:maki,voicepeak:kou；"
+            "第一個是預先選好的預設角色，標星號的排在沒標的右邊"
         ),
     )
 
@@ -778,6 +785,15 @@ class Settings(BaseSettings):
             攔截標準 logging 訊息並導向 Loguru 的 handler。
             """
             def emit(self, record: logging.LogRecord) -> None:
+                # A record whose message cannot be built (a format string that does not match its arguments) must
+                # not raise into the code that logged it: report it the standard way and drop the record.
+                # 訊息組不出來的紀錄（格式字串和參數對不上）不能把錯誤拋進呼叫 log 的程式：照標準做法回報後丟掉。
+                try:
+                    message = record.getMessage()
+                except Exception:  # noqa: BLE001 - 和內建 handler 一樣交給 handleError
+                    self.handleError(record)
+                    return
+
                 # 標準層級回名稱，自訂層級（loguru 不認識）回數值
                 level: str | int
                 try:
@@ -791,9 +807,7 @@ class Settings(BaseSettings):
                     frame = frame.f_back
                     depth += 1
 
-                logger.opt(depth=depth, exception=record.exc_info).log(
-                    level, record.getMessage()
-                )
+                logger.opt(depth=depth, exception=record.exc_info).log(level, message)
 
         # 1. 移除 loguru 預設的 handler (預設是 stderr)
         logger.remove()
@@ -806,7 +820,12 @@ class Settings(BaseSettings):
             "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
             "<level>{message}</level>"
         )
-        logger.add(sys.stdout, level=level, format=log_format)
+        # diagnose=False on every sink: loguru's default prints the value of each variable under the traceback
+        # lines, and those values hold secrets. For example, when a Bot API request fails, aiogram's local
+        # ``url`` is the full URL with the bot token, and client objects hold API keys.
+        # 每個 sink 都設 diagnose=False：loguru 預設會在 traceback 每一行下面印出變數的值，而這些值裡有機密。
+        # 例如 Bot API 請求失敗時，aiogram 的區域變數 ``url`` 就是含 bot token 的完整網址；客戶端物件裡有 API 金鑰。
+        logger.add(sys.stdout, level=level, format=log_format, diagnose=False)
 
         # 3. 新增 File Handler (輸出到檔案，自動輪轉與壓縮)
         logger.add(
@@ -817,7 +836,8 @@ class Settings(BaseSettings):
             retention="30 days",   # 最多保留 30 天的日誌
             compression="zip",     # 舊的日誌自動壓縮成 .zip 節省空間
             enqueue=True,          # 在異步環境中保證執行緒安全 (重要!)
-            encoding="utf-8"
+            encoding="utf-8",
+            diagnose=False,
         )
 
         # 4. 將標準 logging 導向 Loguru

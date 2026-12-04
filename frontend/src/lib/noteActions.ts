@@ -207,7 +207,11 @@ export function personItemMenu(
 // ============================================================================
 
 /** 口說卡 JSON 欄位的中文名稱（和後端 `speaking_actions.FIELD_TITLES` 相同，改時一起改）。Field titles. */
-const FIELD_TITLES: Record<string, string> = { References: '參考範本', Recordings: '歷史錄音', Prompt_Audios: '正面語音' }
+const FIELD_TITLES: Record<string, string> = {
+  References: '參考範本', Recordings: '歷史錄音', Prompt_Audios: '正面語音',
+  // 表達卡的音檔清單（和後端 `audio_actions._AUDIO_FIELD_TITLES` 相同）
+  Answer_Audios: '改寫後說法的語音', Phrase_Audios: '目標片語的語音',
+}
 
 /** 三語卡的語言碼與顯示名。The trilingual languages. */
 const LANGS: Record<string, string> = { ZH: '中', JA: '日', EN: '英' }
@@ -325,6 +329,21 @@ export const NOT_DELETABLE = '這一筆的格式不是物件，網頁不能刪�
  */
 export function deleteEntryParams(field: string, index: number, expected: Record<string, unknown>): Record<string, unknown> {
   return { field_name: field, index, expected }
+}
+
+/**
+ * `delete_audio` 的參數：刪掉一段語音，帶上看到的那段（後端在位置上那段已經不是它時不刪）。
+ * The parameters of `delete_audio`, with the clip as seen.
+ * @param field - 欄位。The field.
+ * @param index - 音檔清單裡的位置；參考回答的欄位是第幾筆回答。The clip's or the answer's position.
+ * @param audioIndex - 參考回答的欄位才有：那筆回答的第幾段語音。The clip's position in the answer, or null.
+ * @param expected - 看到的那段語音。The clip as seen.
+ * @returns 參數。The parameters.
+ */
+export function deleteAudioParams(
+  field: string, index: number, audioIndex: number | null, expected: Record<string, unknown>,
+): Record<string, unknown> {
+  return { field_name: field, index, audio_index: audioIndex, expected }
 }
 
 /**

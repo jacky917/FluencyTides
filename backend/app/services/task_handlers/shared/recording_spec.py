@@ -4,14 +4,16 @@ handler 對錄音評分的宣告。
 
 A handler whose cards can be recorded and scored sets ``RECORDING_EVAL`` to a :class:`RecordingEvaluation`: the
 route key that decides the strategy and models, and a function that tells, for the field a recording goes into,
-the target language, the evaluation prompt, where the reference answers are, and the extra parameters of the
-``add_recording`` action. The Telegram voice handler finds the card's handler by note type and reads this
-declaration; it never guesses from field names (docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4).
+the evaluation prompt, where the reference answers are, and the extra parameters of the ``add_recording`` action. The
+target language is not part of it: every handler answers it through ``BaseHandler.field_language``, shared with the AI
+voice. The Telegram voice handler finds the card's handler by note type and reads this declaration; it never guesses
+from field names (docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4).
 
 卡片能錄音評分的 handler 把 ``RECORDING_EVAL`` 設成 ``RecordingEvaluation``：決定評分策略與模型的
-用途鍵，以及一個函式——依錄音要寫進的欄位，說出目標語言、評分提示詞、參考答案在哪個欄位，以及
-``add_recording`` 動作要另外帶的參數。Telegram 的語音 handler 依筆記類型找到卡片的 handler，再讀這份宣告；
-不再看欄位名稱猜（docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4）。
+用途鍵，以及一個函式——依錄音要寫進的欄位，說出評分提示詞、參考答案在哪個欄位，以及 ``add_recording`` 動作要
+另外帶的參數。目標語言不在這裡：每個 handler 都用 ``BaseHandler.field_language`` 回答，和 AI 語音共用。Telegram
+的語音 handler 依筆記類型找到卡片的 handler，再讀這份宣告；不再看欄位名稱猜
+（docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4）。
 """
 
 from collections.abc import Callable, Mapping
@@ -33,8 +35,6 @@ class RecordingTarget:
             評分提示詞的模板，例如 ``prompts/anki/Speaking_Trilingual_JA.j2``
         reference_field: the field holding the reference answers (a JSON list of ``{"content", "status", ...}``)
             存參考答案的欄位（``{"content", "status", ...}`` 的 JSON 串列）
-        target_language: the target language locale such as ``ja-JP``; ``None`` when the card does not say
-            目標語言的 locale，例如 ``ja-JP``；卡片沒有指定時為 ``None``
         action_params: extra parameters of the ``add_recording`` action besides ``recording``, for example
             ``{"lang": "JA"}``
             ``add_recording`` 動作除了 ``recording`` 之外要另外帶的參數，例如 ``{"lang": "JA"}``
@@ -42,7 +42,6 @@ class RecordingTarget:
 
     template: str
     reference_field: str
-    target_language: str | None = None
     action_params: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

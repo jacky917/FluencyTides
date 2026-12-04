@@ -28,9 +28,8 @@ describe('shared deep-link cases', () => {
     expect(deepLinkStart(href)).toBe(start)
   })
 
-  it('leaves recording and AI speech to Telegram', () => {
+  it('leaves recording to Telegram', () => {
     expect(WEB_DEEP_LINK_ACTIONS).not.toContain('rec')
-    expect(WEB_DEEP_LINK_ACTIONS).not.toContain('ttsaudio')
   })
 })
 
@@ -183,6 +182,46 @@ describe('planDeepLink: speaking card', () => {
     expect(plan('addaudio-References-3-SC_1', card, coach)).toMatchObject({ kind: 'error' })
   })
 
+  it('opens the AI voice dialog at the position the link names', () => {
+    const card = note({ Card_ID: 'SC_1', References: '[]', Prompt_Audios: '[]' }, { References: state([{ content: 'Hi' }]) })
+    expect(plan('ttsaudio-References-0-SC_1', card, coach)).toEqual({ kind: 'tts-audio', field: 'References', index: '0' })
+    expect(plan('ttsaudio-Prompt_Audios-none-SC_1', card, coach)).toEqual({ kind: 'tts-audio', field: 'Prompt_Audios', index: 'none' })
+    // 欄位不在（卡面比筆記舊）就說卡面過時；要念什麼、能不能念交給後端
+    expect(plan('ttsaudio-Answer_Audios-none-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    // 表達卡的連結位置一律是 none，原樣交給後端
+    const master = note({ Card_ID: 'SC_1', Answer_Audios: '[]' })
+    expect(plan('ttsaudio-Answer_Audios-none-SC_1', master, coach)).toEqual({ kind: 'tts-audio', field: 'Answer_Audios', index: 'none' })
+    const corrupted = note({ Card_ID: 'SC_1', References: '[' }, { References: broken })
+    const result = plan('ttsaudio-References-0-SC_1', corrupted, coach)
+    expect(result.kind === 'error' && result.message).toContain('資料格式壞了')
+  })
+
+  it('deletes the clip a long-pressed avatar points at, with the clip as seen', () => {
+    const maki = { audio: 'maki.mp3', speaker: '弦巻マキ', avatar: '' }
+    const kou = { audio: 'kou.mp3', speaker: '水奈瀬コウ', avatar: '' }
+    const card = note(
+      { Card_ID: 'SC_1' },
+      { References: state([{ content: 'はじめまして', audios: [maki, kou] }]), Prompt_Audios: state([maki]) },
+    )
+    const reference = plan('aud-References-0_1-SC_1', card, coach)
+    expect(reference).toMatchObject({ kind: 'run', request: {
+      action: 'delete_audio', params: { field_name: 'References', index: 0, audio_index: 1, expected: kou },
+      confirm: { destructive: true },
+    } })
+    expect(reference.kind === 'run' && reference.request.confirm?.message).toContain('水奈瀬コウ')
+    expect(reference.kind === 'run' && reference.request.confirm?.message).toContain('はじめまして')
+    expect(plan('aud-Prompt_Audios-0-SC_1', card, coach)).toMatchObject({ kind: 'run', request: {
+      params: { field_name: 'Prompt_Audios', index: 0, audio_index: null, expected: maki },
+    } })
+    // 位置格式要配合欄位：參考回答是「回答_語音」，其他是一個數字
+    expect(plan('aud-References-0-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    expect(plan('aud-Prompt_Audios-0_0-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    // 卡面過時：那段語音已經不在
+    const gone = plan('aud-References-0_5-SC_1', card, coach)
+    expect(gone.kind === 'error' && gone.message).toContain('已經不在')
+    expect(plan('aud-Answer_Audios-0-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+  })
+
   it('opens the trilingual slots the templates link to', () => {
     const trilingual = handler('speaking_trilingual', {
       action_schemas: { add_audio: { properties: { field_name: { enum: ['Prompt_Audios', 'References_JA'] } } } },
@@ -203,7 +242,10 @@ describe('planDeepLink: every intercepted action', () => {
   })
   const card = note(
     { Company: '[]', References: '[]', Recordings: '[]' },
-    { Company: state([{ company: 'QBC' }]), References: state([{ content: 'Hi' }]), Recordings: state([{ date: 'd' }]) },
+    {
+      Company: state([{ company: 'QBC' }]), References: state([{ content: 'Hi' }]), Recordings: state([{ date: 'd' }]),
+      Prompt_Audios: state([{ audio: 'a.mp3', speaker: 'AI', avatar: '' }]),
+    },
   )
   const links: Record<(typeof WEB_DEEP_LINK_ACTIONS)[number], string> = {
     padd: 'padd-Company-none-PP_1',
@@ -220,6 +262,8 @@ describe('planDeepLink: every intercepted action', () => {
     pmask: 'pmask-Company-on-PP_1',
     del: 'del-Recordings-0-PP_1',
     addaudio: 'addaudio-References-0-PP_1',
+    ttsaudio: 'ttsaudio-References-0-PP_1',
+    aud: 'aud-Prompt_Audios-0-PP_1',
   }
 
   it.each(WEB_DEEP_LINK_ACTIONS.map((action) => [action]))('routes %s', (action) => {
