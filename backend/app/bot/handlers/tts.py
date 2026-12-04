@@ -40,10 +40,12 @@ from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot.state import UserState, UserStateManager
+from app.bot.utils import audio_previews as previews
+from app.bot.utils.audio_previews import audio_previews
 from app.bot.utils.callback_reply import answer_callback
 from app.bot.utils.formatting import escape_tg
 from app.bot.utils.texts import (
@@ -266,13 +268,63 @@ async def _delete_preview(message: Message, flow: _TTSFlow) -> _TTSFlow:
 
     已經不在或太舊不能刪的訊息就不管它：試聽訊息只是方便用的。
     """
-    if flow.preview_id is None:
-        return flow
-    try:
-        await message.bot.delete_message(chat_id=message.chat.id, message_id=flow.preview_id)
-    except TelegramBadRequest as error:
-        logger.debug("AI 語音：刪掉試聽訊息失敗（%s）", error)
+    await audio_previews.discard(message.bot, message.chat.id, flow.preview_id)
     return replace(flow, preview_id=None)
+
+
+#: What the "generated" notice turns into when the preview is taken back, by reason (see ``audio_previews``).
+#: 試聽被撤回時，「生成好了」那則通知改成的內容，依原因（見 ``audio_previews``）。
+_WITHDRAWN_REASONS = {
+    previews.TIMEOUT: "超過 {minutes} 分鐘沒有存",
+    previews.OTHER_ACTION: "在 TG 做了別的操作",
+    previews.SHUTDOWN: "後端重新啟動",
+}
+
+
+def _on_withdrawn(
+    manager: UserStateManager, message: Message, flow: _TTSFlow, name: str
+) -> previews.OnWithdrawn:
+    """Return what to do once the flow's preview is taken back: end the flow and say so in the notice.
+
+    回傳流程的試聽被撤回之後要做的事：結束流程，並在通知裡說明。
+
+    Nothing is done while the flow is saving or generating again (that step ends or resumes the flow itself). The
+    clip is dropped: without the preview its "存進卡片" button is gone too.
+
+    流程正在存檔或重新生成時什麼都不做（由那個步驟自己結束或接續流程）。音檔丟掉：試聽沒了，「存進卡片」按鈕也跟著沒了。
+
+    Args:
+        manager: the user state manager
+            使用者狀態管理器
+        message: the notice ("✅ 生成好了…") to rewrite
+            要改寫的通知（「✅ 生成好了…」）
+        flow: the flow that sent the preview
+            傳出試聽的流程
+        name: the voice's name, escaped for Telegram
+            角色名，已為 Telegram 轉義
+    """
+    chat_id = message.chat.id
+
+    async def withdrawn(reason: str) -> None:
+        state = manager.get_state(chat_id)
+        if state is not None and state.extra.get("flow") == flow.flow_id:
+            if state.action != TTSPhase.PREVIEW:
+                return
+            _discard(_TTSFlow.from_state(state))
+            manager.clear_state(chat_id)
+        else:
+            _discard(flow)
+        why = _WITHDRAWN_REASONS.get(reason, "已經過期").format(minutes=round(previews.preview_seconds() / 60))
+        try:
+            await message.bot.edit_message_text(
+                f"⌛ 試聽（{name}）已撤回：{why}。卡片沒有變動，{TTS_RETRY}",
+                chat_id=chat_id,
+                message_id=message.message_id,
+            )
+        except TelegramAPIError as error:
+            logger.debug("AI 語音：改寫撤回通知失敗（%s）", error)
+
+    return withdrawn
 
 
 def _preview_keyboard(flow: _TTSFlow, save_label: str = "💾 存進卡片") -> InlineKeyboardMarkup:
@@ -494,6 +546,15 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
         )
         if _is_current(user_state_manager, chat_id, state):
             _store(user_state_manager, chat_id, state, TTSPhase.PREVIEW, replace(flow, preview_id=preview.message_id))
+        # Taken back after a while, or as soon as anything else happens in the chat (see audio_previews).
+        # 過一段時間，或聊天室裡一有別的操作就撤回（見 audio_previews）。
+        await audio_previews.track(
+            callback.message.bot,
+            chat_id,
+            preview.message_id,
+            own_prefix=flow.button(""),
+            on_withdrawn=_on_withdrawn(user_state_manager, callback.message, flow, name),
+        )
 
 
 #: Telegram accepts an audio thumbnail only as a JPEG under 200 kB (and at most 320×320).

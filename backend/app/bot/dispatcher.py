@@ -17,6 +17,7 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from app.bot.dependencies import ServiceInjectionMiddleware, WhitelistMiddleware
+from app.bot.utils.audio_previews import PreviewWithdrawMiddleware
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,8 @@ def setup_dispatcher() -> Dispatcher:
     # 1. 註冊 Middlewares (全域)
     # WhitelistMiddleware 必須在最外層，阻擋未授權者
     dp.update.outer_middleware(WhitelistMiddleware())
+    # 聊天室裡的試聽音檔（AI 語音）在使用者做別的事時立刻撤回，免得 Telegram 把它和之後的音檔接著播
+    dp.update.outer_middleware(PreviewWithdrawMiddleware())
     # ServiceInjectionMiddleware 確保 Handler 擁有 CardService
     dp.update.middleware(ServiceInjectionMiddleware())
 

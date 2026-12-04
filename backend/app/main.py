@@ -237,6 +237,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     
     # 停止 Telegram Bot
     if bot:
+        # 試聽音檔的流程只在記憶體裡、跟著關閉一起結束：先撤回，免得留在聊天室和之後的音檔接著播
+        from app.bot.utils.audio_previews import audio_previews
+
+        await audio_previews.shutdown()
         if settings.tg_webhook_url:
             logger.info("刪除 Telegram Webhook...")
             await bot.delete_webhook(drop_pending_updates=True)
