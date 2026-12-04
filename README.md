@@ -19,7 +19,7 @@ FluencyTides 是一套**個人語言學習自動化系統**，把「LLM 內容�
 | **Telegram 語音影子跟讀評測** | 卡片內嵌 Deep Link（`rec_` 前綴），使用者錄音後依能力路由建立的評分器評分（模型直接聽音檔、Whisper 轉文字後逐字比對、或 Whisper＋文字 LLM；三語卡與對話卡可設不同策略），結果寫回 Anki 卡片的 Recordings 欄位 | `bot/handlers/voice.py`（依筆記類型找 handler，讀它的 `RECORDING_EVAL`）→ `audio_evaluator/factory.py` |
 | **依用途選工具（能力路由）** | 每個用途（自他動詞子卡、讀音判斷、錄音評分…）可各自指定文字 LLM（端點、模型、思考深度）、錄音評分策略、聽音檔的模型與語音轉文字，存在資料庫、重啟後仍在；文字 LLM 與聽音檔的模型，選項來自 LLM 服務（`llm-service/`）的白名單（多家中轉站、Google 原生、claude-code / antigravity CLI），語音轉文字的選項來自後端 `.env` 的 `STT_MODELS`，沒設定時依序看：用途自己的設定 → 它的全域（文字用途看 `*`、錄音評分看 `*voice`）→ `.env`；全域可打開「全局生效」，讓那一邊的用途都改用全域。設定方式見 `backend/.env.example` 第 1、10、12、13 區與 `llm-service/llm_service/.env.example` | Telegram `/setconfig`（管理員）、網頁「Tool Settings」、`/api/v1/capability-routes` |
 
-輔助能力：MinIO 媒體存儲（`/api/v1/storage`，尚未接入生卡流程）、VOICEPEAK 語音合成與 FFmpeg 音檔拼接（已實作但尚未接線）。
+輔助能力：MinIO 媒體存儲（`/api/v1/storage`，尚未接入生卡流程）、FFmpeg 音檔拼接（已實作但尚未接線）。卡面的「AI 語音」按鈕透過 VoicePeakService 合成日文語音。
 
 ---
 

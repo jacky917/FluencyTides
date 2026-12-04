@@ -49,7 +49,7 @@
 | 11 | MySQL | `infrastructure/database/corpus_database.py:47` | aiomysql | **沒有連線逾時**（預設 `None`） | 無 | `pool_pre_ping` 重連 | SQLAlchemy 的例外；路由讀取失敗時退回 `.env` |
 | 12 | Elasticsearch | `infrastructure/database/elasticsearch_client.py:44` | AsyncElasticsearch | 30 秒 | 無 | 函式庫預設 | 原樣拋；**`app/` 沒有任何地方用它，只有腳本用** |
 
-還沒有網路請求的：`llm/anthropic_client.py`（一律拋「尚未實作」）、`infrastructure/voice/voicepeak_runner.py`（沒有任何地方呼叫）。
+還沒有網路請求的：`llm/anthropic_client.py`（一律拋「尚未實作」）、`infrastructure/voice/voicepeak_runner.py`（沒有任何地方呼叫；2026-12-02 已由 AI 語音的 `infrastructure/tts/` 取代並刪除，見 `tts_voicepeak_FEAT_2026-12-02.md`）。
 
 ### 2.2 重試疊了幾層
 
@@ -485,7 +485,7 @@ npx tsc -b
 
 後續工作和這一份的關係：
 
-- **AI 語音（TTS）**：引擎直接用 `call()`、`classify_httpx`／`classify_openai` 與 `TTS_*` 代碼；`on_retry` 用來顯示「重試中（2/3）」。
+- **AI 語音（TTS）**：引擎直接用 `call()`、`classify_httpx`／`classify_openai` 與 `TTS_*` 代碼；`on_retry` 用來顯示「重試中（2/3）」。2026-12-05 已接上：`main` 的 TTS 合進 `v2` 後，`TTSEngineError` 改成 `service = "TTS"` 的服務根類別、重試走 `call()`、VOICEPEAK 用 `new_async_client`（`tts_voicepeak_FEAT_2026-12-02.md` §11.5）。VOICEPEAK 的錯誤由引擎自己分類（422 要看欄位、訊息要給使用者看），所以用的是一個把 `TTSEngineError` 原樣變成失敗描述的小分類器，不是 `classify_httpx`。
 - **LLM 切成獨立服務**：P2 做完後，每個 LLM 客戶端只剩「呼叫 SDK」加「分類器」，可以連同 `outbound/` 整包搬過去；服務的錯誤回應直接沿用 §4.10 的格式，後端收到後還原成同樣的例外。
 
 ---

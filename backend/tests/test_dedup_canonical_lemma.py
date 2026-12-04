@@ -117,6 +117,35 @@ def _manager(repo, builder):
     return mgr
 
 
+class RecordingBuilder(FakeBuilder):
+    def __init__(self):
+        super().__init__()
+        self.kwargs = []
+
+    async def build(self, **kwargs):
+        self.kwargs.append(kwargs)
+        return await super().build(**kwargs)
+
+
+class TestDedupManagerOfficialZh:
+    def test_flag_reaches_the_context_builder(self):
+        """official_zh 要原樣傳給 ContextBuilder 的 include_official_zh。"""
+        for enabled in (True, False):
+            mgr = DedupManager(
+                session=None, voice_dir=None, avatar_dir=None, source_game="g", project="jp_verb_pair",
+                official_zh=enabled,
+            )
+            mgr.repo = FakeRepo()
+            mgr.builder = builder = RecordingBuilder()
+            asyncio.run(mgr.prepare_generation(1, "見る", dialogue="見て"))
+            assert builder.kwargs[0]["include_official_zh"] is enabled
+
+    def test_defaults_to_off(self):
+        mgr = _manager(FakeRepo(), RecordingBuilder())
+        asyncio.run(mgr.prepare_generation(1, "見る", dialogue="見て"))
+        assert mgr.builder.kwargs[0]["include_official_zh"] is False
+
+
 class TestDedupManagerTextLayer:
     def test_twin_of_logged_line_is_skipped(self):
         repo = FakeRepo(record=None, logged=["「話はまとまった。だったら、ほら早く帰りなさい」"])

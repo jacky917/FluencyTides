@@ -118,6 +118,9 @@ old/
 # 素材資料夾不論放在 repo 的哪一層都不會被加進去。
 story-assets/
 game-assets/
+# 口說卡的說話者頭像（角色圖）同樣不進版控：預設位置，以及 2026-12-02 以前放在原始碼裡的舊位置
+backend/data/avatars/
+backend/app/assets/avatars/
 
 # -------------------------
 # 個人卡片素材 (Personal card data)

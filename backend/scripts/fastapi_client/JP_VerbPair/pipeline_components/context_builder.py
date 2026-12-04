@@ -28,7 +28,9 @@ class ContextBuilder:
         avatar_dir: Path,
         source_game: str,
         context_prev: int,
-        context_next: int
+        context_next: int,
+        *,
+        include_official_zh: bool = False,
     ) -> list[dict]:
         """撈取上下文，進行 VN 對話合併，並映射本地媒體路徑（不進行上傳）。
 
@@ -49,6 +51,12 @@ class ContextBuilder:
             source_game: 檔名前綴用的遊戲代號（``game_id``）。Game id for filename prefixes.
             context_prev: 往前撈取的行數。Lines fetched before the target.
             context_next: 往後撈取的行數。Lines fetched after the target.
+            include_official_zh: 為 True 時每一塊多帶 ``official_translation``（官方繁體中文）。
+                合併的塊每一句都有官方中文才串接；只要其中一句沒有，整塊為 None，
+                交給後端讓 LLM 翻。When True, each block carries ``official_translation``
+                (the official Traditional Chinese text). A merged block joins its lines'
+                texts only when every line has one; otherwise it is None and the backend
+                falls back to the LLM.
 
         Returns:
             list[dict]: 供 API 使用的 context_dialogue 陣列；目標台詞不在語料庫時為空陣列
@@ -91,14 +99,17 @@ class ContextBuilder:
                 if avatar_path.exists():
                     avatar_tag = f"{source_game}_{avatar_path.name}"
 
-            raw_turns.append({
+            turn = {
                 "line_id": line_id,
                 "speaker": display_speaker,
                 "text": dialogue,
                 "audio": audio_tag,
                 "avatar": avatar_tag,
                 "is_target": (line_id == script_id)
-            })
+            }
+            if include_official_zh:
+                turn["official_translation"] = (line.text_zh_hant or "").strip() or None
+            raw_turns.append(turn)
 
         # 3. 合併未閉合的對話 (Visual Novel Script Merging)
         context_dialogue = []
@@ -120,6 +131,12 @@ class ContextBuilder:
                 last_block["is_target"] = last_block["is_target"] or turn["is_target"]
                 if turn["audio"]:
                     last_block["audio"] = turn["audio"]
+                if include_official_zh:
+                    # Concatenate the official text only when both parts have one; a partly
+                    # translated block goes to the LLM as a whole so the halves never mix.
+                    # 兩段都有官方中文才串接；只有一半有時整塊交給 LLM 翻，避免官方與 LLM 譯文混在同一句。
+                    prev_zh, next_zh = last_block.get("official_translation"), turn.get("official_translation")
+                    last_block["official_translation"] = prev_zh + next_zh if prev_zh and next_zh else None
             else:
                 context_dialogue.append(turn)
         

@@ -52,8 +52,11 @@ server {
         resolver 127.0.0.11 valid=10s ipv6=off;
         set $backend_upstream http://fluencytides-backend:8000;
         proxy_pass $backend_upstream;
-        # 三語對話卡的 LLM 草稿（POST /handlers/{name}/draft）常要 40–60 秒，預設 60 秒會被切斷
-        proxy_read_timeout 180s;
+        # 三語對話卡的 LLM 草稿（POST /handlers/{name}/draft）常要 40–60 秒，預設 60 秒會被切斷。
+        # AI 語音的生成（POST /handlers/{name}/notes/{id}/tts）在語音服務排隊時最多約 10 分鐘（後端
+        # TTS_ENGINES__VOICEPEAK__TIMEOUT 預設 600 秒，加上重試與轉 mp3），所以放到 720 秒；其他端點在後端
+        # 各有自己的逾時，這裡放寬只是不先替它們切斷。調高 TIMEOUT 時要一起調這裡與前端 synthesizeTts 的逾時。
+        proxy_read_timeout 720s;
 
         # S009 修復：由反向代理層注入 API 金鑰，瀏覽器端完全不接觸金鑰。
         # 若改在前端 axios 帶 header，金鑰會被打包進 JS bundle，任何人開 F12 都看得到。

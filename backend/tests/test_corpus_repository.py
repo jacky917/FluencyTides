@@ -44,7 +44,7 @@ _DDL = (
        avatar_file TEXT)""",
     """CREATE TABLE game_lines (id INTEGER PRIMARY KEY, game_id TEXT, scene_id INTEGER, story_order INTEGER,
        kind TEXT, chapter_label TEXT, speaker_id INTEGER, text_ja_jp TEXT, ruby_ja_jp TEXT, voice_file TEXT,
-       status TEXT, in_corpus INTEGER)""",
+       status TEXT, in_corpus INTEGER, text_zh_hant TEXT)""",
     """CREATE TABLE game_bgm_tracks (track_id INTEGER PRIMARY KEY, game_id TEXT, code TEXT, archive_index INTEGER,
        gallery_no INTEGER, title_ja_jp TEXT, title_zh_hant TEXT)""",
     "CREATE TABLE game_line_bgm (line_id INTEGER, ord INTEGER, track_id INTEGER, PRIMARY KEY (line_id, ord))",
@@ -136,6 +136,19 @@ class TestReadLayer:
         assert [line.id for line in ctx] == [10, 11, 53197, 13, 15]
         assert [line.id for line in _call(session_factory, cr.get_context, 13, 1, 1)] == [53197, 13, 15]
         assert _call(session_factory, cr.get_context, 12, 2, 2) == []
+
+    def test_lines_carry_the_official_chinese_text(self, session_factory):
+        """text_zh_hant 讀進 CorpusLine；空字串與 NULL 都是 None。"""
+        async def fill(session):
+            await session.execute(text("UPDATE game_lines SET text_zh_hant = '「看」' WHERE id = 10"))
+            await session.execute(text("UPDATE game_lines SET text_zh_hant = '' WHERE id = 11"))
+            await session.commit()
+
+        _call(session_factory, fill)
+        lines = _call(session_factory, cr.get_lines, [10, 11, 53197])
+        assert [lines[i].text_zh_hant for i in (10, 11, 53197)] == ["「看」", None, None]
+        ctx = _call(session_factory, cr.get_context, 53197, 5, 5)
+        assert [line.text_zh_hant for line in ctx[:3]] == ["「看」", None, None]
 
     def test_iter_lines_and_chapters(self, session_factory):
         async def collect(session, chapter=None):

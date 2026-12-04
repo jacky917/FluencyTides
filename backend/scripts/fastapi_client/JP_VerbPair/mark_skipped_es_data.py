@@ -19,7 +19,7 @@ This maintenance variant only marks existing log rows and never creates
 cards: sentences without a record are logged and skipped, because the
 main script's fugashi validation is not wired in here.
 
-此腳本負責從 Anki 中掃描 `日本語::自他動詞::Master` 牌組，針對每張母卡片中的動詞欄位，
+此腳本負責從 Anki 中掃描 `<JP_VERB_PAIR_ROOT_DECK>::<遊戲日文名稱>::Master`（預設 `日本語::自他動詞::サノバウィッチ::Master`）牌組，針對每張母卡片中的動詞欄位，
 向 Elasticsearch 檢索遊戲台詞，並呼叫 FastAPI 後端自動產生對應的 Context 與 Cloze 兩種類型的子卡片。
 
 主要特色：
@@ -67,14 +67,13 @@ from scripts.common.database.corpus_repository import (
     require_media_dirs,
 )
 from scripts.common.database.log_repository import PROJECT_JP_VERB_PAIR
+from scripts.common.game_decks import master_deck
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.dedup_manager import DedupManager
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.backend_api_client import BackendAPIClient
 from scripts.fastapi_client.JP_VerbPair.pipeline_components.anki_media_uploader import AnkiMediaUploader
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 logger = logging.getLogger(__name__)
-
-MASTER_DECK = "日本語::自他動詞::Master"
 
 def _clean_verb_field(raw: str) -> list[str]:
     """從 Anki 欄位中的原始動詞字串，解析出可查詢的乾淨動詞列表。
@@ -292,11 +291,17 @@ async def main() -> None:
     anki_client = AnkiClient()
     
     try:
-        logger.info(f"🔍 正在從 {MASTER_DECK} 抓取所有母卡片...")
-        note_ids = await anki_client.find_notes(f'"deck:{MASTER_DECK}"')
+        # 先讀遊戲設定：母卡依遊戲分開放（<根牌組>::<遊戲日文名稱>::Master）。
+        # Read the game first: masters are kept per game.
+        async with corpus_async_session_factory() as game_session:
+            game = await get_game_profile(game_session, args.game)
+        master_deck_name = master_deck(settings.JP_VERB_PAIR_ROOT_DECK, game.title_ja_jp)
+
+        logger.info(f"🔍 正在從 {master_deck_name} 抓取所有母卡片...")
+        note_ids = await anki_client.find_notes(f'"deck:{master_deck_name}"')
         
         if not note_ids:
-            logger.error(f"❌ 找不到任何母卡片！請確認 {MASTER_DECK} 中至少有一張卡片。")
+            logger.error(f"❌ 找不到任何母卡片！請確認 {master_deck_name} 中至少有一張卡片。")
             return
             
         logger.info(f"📦 總共找到 {len(note_ids)} 張母卡片。")
@@ -310,7 +315,6 @@ async def main() -> None:
         
         async with corpus_async_session_factory() as session:
             # 遊戲設定從 game_profiles 讀（D9 的 H）
-            game = await get_game_profile(session, args.game)
             # 資料夾不存在時直接中止（FileNotFoundError 由外層記錄後以結束碼 1 離開），
             # 不讓整批卡片都沒有音檔與頭像
             voice_dir, avatar_dir = require_media_dirs(game)

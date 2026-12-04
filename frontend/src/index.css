@@ -118,6 +118,14 @@
   --color-status-good: var(--status-good);
   --color-status-warning: var(--status-warning);
 
+  /* 變更的對照（GitHub 的 diff 配色）：+ 新增、− 刪除，修改是一條 − 加一條 + */
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-foreground: var(--diff-add-foreground);
+  --color-diff-add-border: var(--diff-add-border);
+  --color-diff-remove: var(--diff-remove);
+  --color-diff-remove-foreground: var(--diff-remove-foreground);
+  --color-diff-remove-border: var(--diff-remove-border);
+
   /* 儀表板的圖表色（儀表板計畫書 D8、D9） */
   --color-chart-bar: var(--chart-bar);
   --color-chart-bar-today: var(--chart-bar-today);
@@ -194,6 +202,18 @@
     --status-warning: #fab219;
 
     /*
+     * 變更的對照（GitHub 的 diff 配色）：底、符號與文字、左邊的色條。新增是綠色 +，刪除是紅色 −，修改是一條 −
+     * 加一條 +（components/shared/DiffCard.tsx）。
+     * Diff colours as on GitHub: background, sign and text, left bar.
+     */
+    --diff-add: #dafbe1;
+    --diff-add-foreground: #116329;
+    --diff-add-border: #2da44e;
+    --diff-remove: #ffebe9;
+    --diff-remove-foreground: #a40e26;
+    --diff-remove-border: #cf222e;
+
+    /*
      * 圖表色（dataviz 預設色盤，已用驗證腳本對白底與暗色底檢查）：複習長條是單一數列（藍），今天還在進行中，
      * 用同色系裡和背景對比較低的一階（亮色主題較淡、暗色主題較暗）；卡片狀態依類別色盤的固定順序
      * （藍、橘、青、紫、黃），旁邊一定有名稱與數字。
@@ -261,6 +281,13 @@
     --warning-border: rgb(250 178 25 / 0.4);
     --status-good: #0ca30c;
     --status-warning: #fab219;
+
+    --diff-add: rgb(46 160 67 / 0.15);
+    --diff-add-foreground: #7ee787;
+    --diff-add-border: #2ea043;
+    --diff-remove: rgb(248 81 73 / 0.15);
+    --diff-remove-foreground: #ff7b72;
+    --diff-remove-border: #f85149;
 
     --chart-bar: #3987e5;
     --chart-bar-today: #184f95;

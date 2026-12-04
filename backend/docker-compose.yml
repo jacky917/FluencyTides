@@ -34,6 +34,10 @@ services:
       # 只讀：後端只讀不寫，素材由匯入腳本在主機上放好。素材有版權，只放在主機，絕不進版控。
       # 2026-11-22 拿掉 SQLite 的 /app/data 掛載時一起被拿掉，之後正式站的縮圖與語音都讀不到（回 503）
       - /DATA/AppData/FluencyTides/backend/data/story-assets:/app/data/story-assets:ro
+      # 口說卡的說話者頭像（TG 的系統頭像、網頁的頭像選單），容器裡的預設位置，不用設 .env 的 AVATARS_DIR。
+      # 可寫：TG 傳來的自訂照片也存在這裡（原本存在容器裡，每次重建容器都會不見）。
+      # 頭像是角色圖，有版權，只放在主機，絕不進版控。主機上的資料夾要讓容器的執行身分寫得進去
+      - /DATA/AppData/FluencyTides/backend/data/avatars:/app/data/avatars
 
     # 明確指定加入自訂網路
     networks:
@@ -54,6 +58,10 @@ services:
           description:
             en_US: Story Flowchart Assets (read-only)
             zh_CN: 劇情流程圖素材（唯讀）
+        - container: /app/data/avatars
+          description:
+            en_US: Speaker Avatars
+            zh_CN: 說話者頭像
 
 # 【x-casaos 目前不生效】正式站改由 Portainer Git stack 部署（2026-10-20 起），CasaOS 讀不到
 # Portainer 存放的 compose 檔，不會把這組容器列為自己的 app；CasaOS 主畫面改用「外部連結」

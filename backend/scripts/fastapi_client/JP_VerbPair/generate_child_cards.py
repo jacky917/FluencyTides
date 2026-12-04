@@ -4,7 +4,7 @@ Batch child-card generator for intransitive/transitive verb pairs: scans
 master cards in Anki, searches Elasticsearch for game dialogue lines, and
 calls the FastAPI backend to create Context and Cloze child cards.
 
-此腳本負責從 Anki 中掃描 `日本語::自他動詞::Master` 牌組，針對每張母卡片中的動詞欄位，
+此腳本負責從 Anki 中掃描 `<JP_VERB_PAIR_ROOT_DECK>::<遊戲日文名稱>::Master`（預設 `日本語::自他動詞::サノバウィッチ::Master`）牌組，針對每張母卡片中的動詞欄位，
 向 Elasticsearch 檢索遊戲台詞，並呼叫 FastAPI 後端自動產生對應的 Context 與 Cloze 兩種類型的子卡片。
 
 主要特色：
@@ -60,6 +60,8 @@ from scripts.common.database.corpus_repository import (
     require_media_dirs,
 )
 from scripts.common.database.log_repository import PROJECT_JP_VERB_PAIR
+from scripts.common.game_decks import game_root_deck, master_deck
+from scripts.fastapi_client.JP_VerbPair.pipeline_components.official_zh import official_zh_enabled
 from scripts.common.llm_label import build_llm_model_label
 from scripts.common.database.canonicalize_verb_lemma import load_keyword_map
 from scripts.common.jp_moan_filter import REJECTION_MOAN, is_moan_sentence
@@ -78,8 +80,6 @@ from scripts.fastapi_client.JP_CoreVerb.pipeline_components.candidate_validator 
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
 logger = logging.getLogger(__name__)
-
-MASTER_DECK = "日本語::自他動詞::Master"
 
 # 純假名判定（讀音導出用）。Kana-only pattern for reading derivation.
 _KANA_ONLY = re.compile(r'^[ぁ-ゖー]+$')
@@ -426,7 +426,7 @@ async def process_verb_group(
                             
                 payload = {
                     "master_note_id": master_note_id,
-                    "deck_name": "日本語::自他動詞",
+                    "deck_name": game_root_deck(settings.JP_VERB_PAIR_ROOT_DECK, game_name_jp),
                     "target_verb": kd["keyword"],  # 使用當下的關鍵字
                     "source_game": game_name_jp,
                     "context_dialogue": context_dialogue
@@ -619,11 +619,17 @@ async def main() -> None:
     anki_client = AnkiClient()
     
     try:
-        logger.info(f"🔍 正在從 {MASTER_DECK} 抓取所有母卡片...")
-        note_ids = await anki_client.find_notes(f'"deck:{MASTER_DECK}"')
+        # 先讀遊戲設定：母卡依遊戲分開放（<根牌組>::<遊戲日文名稱>::Master），要先知道日文名稱才找得到。
+        # Read the game first: masters are kept per game, so the Japanese title is needed to find them.
+        async with corpus_async_session_factory() as game_session:
+            game = await get_game_profile(game_session, args.game)
+        master_deck_name = master_deck(settings.JP_VERB_PAIR_ROOT_DECK, game.title_ja_jp)
+
+        logger.info(f"🔍 正在從 {master_deck_name} 抓取所有母卡片...")
+        note_ids = await anki_client.find_notes(f'"deck:{master_deck_name}"')
         
         if not note_ids:
-            logger.error(f"❌ 找不到任何母卡片！請確認 {MASTER_DECK} 中至少有一張卡片。")
+            logger.error(f"❌ 找不到任何母卡片！請確認 {master_deck_name} 中至少有一張卡片。")
             return
             
         logger.info(f"📦 總共找到 {len(note_ids)} 張母卡片。")
@@ -662,13 +668,16 @@ async def main() -> None:
         async with corpus_async_session_factory() as session:
             # 遊戲設定從 game_profiles 讀（D9 的 H）：source_game 是 game_id（媒體前綴），
             # game_name_jp 是卡片與提示詞上的日文標題，es_source 是 ES 文件的 source 欄。
-            game = await get_game_profile(session, args.game)
             # 資料夾不存在時直接中止（FileNotFoundError 由外層記錄後以結束碼 1 離開），
             # 不讓整批卡片都沒有音檔與頭像
             voice_dir, avatar_dir = require_media_dirs(game)
             source_game = game.game_id
             game_name_jp = game.title_ja_jp
             logger.info(f"🎮 遊戲: {game.game_id}（{game_name_jp}），語音 {voice_dir}，頭像 {avatar_dir}")
+            # Lines of games in JP_OFFICIAL_ZH_GAMES use the official Chinese text; the LLM only fills gaps.
+            # 台詞翻譯：列在 JP_OFFICIAL_ZH_GAMES 的遊戲改用官方繁體中文，缺的才讓 LLM 翻。
+            official_zh = await official_zh_enabled(session, game.game_id, settings.official_zh_games)
+            logger.info(f"🈶 台詞翻譯: {'官方繁體中文（缺的才由 LLM 翻）' if official_zh else '全部由 LLM 翻'} (JP_OFFICIAL_ZH_GAMES)")
 
             # 初始化生成管線模組
             dedup_manager = DedupManager(
@@ -679,6 +688,7 @@ async def main() -> None:
                 context_prev=settings.JP_VERB_PAIR_CONTEXT_PREV,
                 context_next=settings.JP_VERB_PAIR_CONTEXT_NEXT,
                 project=PROJECT_JP_VERB_PAIR,
+                official_zh=official_zh,
             )
 
             # 啟動防線：DB 若仍有以假名擴展關鍵字或帶標音拼寫存放的 verb_lemma，

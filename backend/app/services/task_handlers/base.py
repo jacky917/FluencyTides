@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -261,7 +261,7 @@ class BaseHandler(ABC):
             網頁欄位搜尋的欄位按鈕；開放 ``CAPABILITIES.search`` 時必須宣告
         RECORDING_EVAL: how this handler's cards are recorded and scored (the route key, and per field the
             prompt, reference answers and target language); ``None`` means the cards cannot be recorded
-            這個 handler 的卡片怎麼錄音評分（用途鍵，以及每個欄位的提示詞、參考答案與目標語言）；
+            這個 handler 的卡片怎麼錄音評分（用途鍵，以及每個欄位的提示詞與參考答案；語言見 ``field_language``）；
             ``None`` 表示卡片不能錄音評分
         ACTION_PARAMS: the parameter model of each named action (an ``ActionParams`` subclass); every action in
             ``CAPABILITIES.actions`` must have one, so the web API can validate before writing (card_face_deep_links
@@ -707,6 +707,65 @@ class BaseHandler(ABC):
         if note_type not in self.supported_models:
             raise InvalidNoteQueryError(f"{note_type} 不歸「{self.title}」負責")
         return [note_type]
+
+    def field_language(self, field_name: str, fields: Mapping[str, Any]) -> str | None:
+        """Return the language of one field of a note of this handler, as a BCP-47 tag such as ``ja-JP``.
+
+        回傳這個 handler 某張筆記某個欄位的語言，形式是 BCP-47 標籤，例如 ``ja-JP``。
+
+        The one place each note type says what language its content is in, because the types store it differently (a
+        ``Target_Language`` field, a field-name suffix, or nothing, in which case the text is judged). Recording
+        evaluation uses it to tell the scorer and Whisper the target language; the AI voice uses it to pick the voices.
+        ``field_name`` may be the content field or the field that holds its audio or recordings (for example
+        ``References_JA`` or ``Recordings_JA``). Shared rules are in ``shared/field_language.py``.
+
+        每種筆記類型說明自己內容是什麼語言的唯一地方，因為各類型存語言的方式不同（``Target_Language`` 欄位、欄位名稱
+        後綴，或沒有存而要看文字判斷）。錄音評分用它告訴評分模型與 Whisper 目標語言；AI 語音用它挑角色。
+        ``field_name`` 可以是內容欄位，也可以是放它的音檔或錄音的欄位（例如 ``References_JA``、``Recordings_JA``）。
+        共用的規則在 ``shared/field_language.py``。
+
+        Args:
+            field_name: the field
+                欄位
+            fields: the note's fields, ``{name: {"value": ...}}``
+                筆記欄位，``{名稱: {"value": ...}}``
+
+        Returns:
+            the language tag; ``None`` when this handler does not know (the default)
+            語言標籤；這個 handler 不知道時為 ``None``（預設）
+        """
+        return None
+
+    def tts_text(self, field_name: str, index: str, fields: Mapping[str, Any]) -> str | None:
+        """Return the text the card face's "AI 語音" button reads for audio that goes into ``field_name``.
+
+        回傳卡面「AI 語音」按鈕要念的文字（音檔會放進 ``field_name``）。
+
+        Overridden by handlers whose card faces have the button; the language comes from :meth:`field_language`.
+
+        卡面有這個按鈕的 handler 覆寫它；語言由 ``field_language`` 決定。
+
+        Args:
+            field_name: the field the audio goes into, as on the card's ``ttsaudio`` link
+                音檔要放進的欄位，和卡面 ``ttsaudio`` 連結上的一樣
+            index: the slot index from the link (``none``, ``last``, a number or a language code)
+                連結上的位置（``none``、``last``、數字或語言碼）
+            fields: the note's fields, ``{name: {"value": ...}}``
+                筆記欄位，``{名稱: {"value": ...}}``
+
+        Returns:
+            the plain text, not blank; ``None`` when this position has no AI voice (the default)
+            純文字，不是空白；這個位置沒有 AI 語音時為 ``None``（預設）
+
+        Raises:
+            AnkiFieldCorruptedError: if a JSON field cannot be parsed
+                若 JSON 欄位解析不了
+            JsonItemChangedError: if the index points at an answer that does not exist
+                若位置指到不存在的回答
+            TTSNoTextError: if the position has no text
+                若這個位置沒有文字
+        """
+        return None
 
     def item_segments(self, field_name: str, items: list[object]) -> list[str | None] | None:
         """Return the card-face segment of each item of a ``segmented`` list (person_list_reorder plan D3).
