@@ -454,13 +454,7 @@ function ReviewStep({ draft, params }: { draft: ServerDraft; params: FillResultP
                 proposal={proposal}
                 heading={proposalHeading(proposal, titles)}
                 labels={params.labels[proposalField(proposal)]}
-                label={
-                  proposal.kind === 'history_add'
-                    ? 'AI 建議：新增一筆'
-                    : proposal.kind === 'history_end'
-                      ? 'AI 建議：劃掉'
-                      : 'AI 建議'
-                }
+                before={proposal.kind === 'field' ? currentValue(section.field) : undefined}
                 selected={state.selected[index] ?? false}
                 required={proposal.kind === 'display_name' && params.mode === 'create'}
                 saved={params.saved.includes(index)}
