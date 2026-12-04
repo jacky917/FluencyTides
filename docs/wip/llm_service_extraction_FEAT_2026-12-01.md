@@ -1523,6 +1523,7 @@ networks:
 | N3 `codex` | **沒有做，等你決定**（見 §14.3） | | 開發機沒有 Codex CLI，官方文件也沒有寫清楚模型與 effort 的旗標、失敗時的輸出；不實際執行就寫，等於用猜的 |
 | L5 給其他應用的部分 | ✅ 完成（2026-12-03）；命令列類的純文字還沒開放 | `eb93273` | 服務 1052 個測試、範例 18 個。FluencyTides 後端沒有動 |
 | 總結審查的修正 | ✅ 完成（2026-12-03） | `a95b1f1` | 審查（五個面向）的 Critical 2 項、Important 16 項（編號 3–18）全部修掉；行為的變化見 §14.1 的「審查」列。後端 3418 個測試、服務 1088 個、範例 25 個 |
+| 跟上 `main` | ✅ 完成（2026-12-05） | `9f46d3a`、`b425790`（`v2`）；`99cb34a`（本分支） | `main` 領先的 PR #80–#86（含 AI 語音）先合進 `v2`，TTS 照它的 D7 換成共用層，再把 `v2` 合進本分支。後端 3769 個測試、服務 1095 個。見 §14.8 |
 
 ### 14.1 和計畫不同的地方
 
@@ -1967,6 +1968,37 @@ LLM_ANTIGRAVITY_EFFORT=high
 | 測試站 | 測試前端改從 `/DATA/AppData/FluencyTides-v2/frontend/api-key.env`（權限 600，只有這一行）讀同一把；正式那把換了要重新複製。`compose-app.yml` 改之前備份成 `compose-app.yml.bak_20261205_apikey` |
 
 驗過的：正式與測試的後端，不帶金鑰或帶錯的金鑰都回 401，經前端回 200；桌機用腳本的標頭連正式後端回 200，拿掉金鑰回 401；正式後端重新部署後 Telegram webhook 照常綁定，測試後端的 Telegram 仍然關著。
+
+### 14.8 跟上 `main`：先合進 `v2`，再合進本分支（2026-12-05）
+
+`v2` 從 `main` 的 `45c59f0` 開出之後，`main` 又多了 40 個 commit（PR #80–#86，主要是 AI 語音）。為了不改動既有 commit 的編號，用 merge 而不是 rebase：
+
+| 步驟 | 分支 | commit | 內容 |
+|---|---|---|---|
+| 1 | `v2` | `9f46d3a` | `main` 合進 `v2`；沒有文字衝突，但 TTS 的 51 個測試失敗（見下） |
+| 2 | `v2` | `b425790` | TTS 換成 `v2` 的共用對外請求層（`tts_voicepeak_FEAT_2026-12-02.md` D7、§11.5）。後端 3904 個測試全過 |
+| 3 | `feat/llm-service` | `99cb34a` | `v2` 合進本分支；衝突只有 `backend/app/core/config.py` |
+
+步驟 1 為什麼會壞：`main` 上的 TTS 自帶錯誤類型與重試層，等著 `v2` 合回時再換。`v2` 的 `FluencyTidesError.kind` 是唯讀 property，TTS 的錯誤設 `self.kind` 就失敗；VOICEPEAK 自己建 httpx 客戶端，也違反 `v2`「httpx 客戶端只在共用工廠建立」的守門測試。步驟 2 照 D7 換掉：`TTSEngineError` 改成共用層裡 `service = "TTS"` 的服務根類別，重試走 `call()`，VOICEPEAK 用 `new_async_client`。錯誤代碼與 HTTP 狀態碼都沒變。
+
+步驟 3 的 `config.py` 怎麼解：
+
+| 地方 | 本分支 | `v2` | 結果 |
+|---|---|---|---|
+| 類別說明的欄位清單 | `LLM_SERVICE_URL`、`LLM_SERVICE_API_KEY`、`LLM_PROVIDER`、`LLM_MODEL_NAME`（`VOICEPEAK_*` 還在） | `LLM_API_KEY`、`LLM_BASE_URL`（已拆走）、`TTS_ENGINES`、`TTS_DEFAULT_VOICES` | 留本分支的 LLM 欄位，加上 TTS 兩個；`VOICEPEAK_*`、`LLM_API_KEY`、`LLM_BASE_URL` 都不留 |
+| `env_nested_delimiter="__"` | 拿掉（`LLM_ENDPOINTS` 搬到服務） | 留著（TTS 也要用） | 留著，註解改成只有 `TTS_ENGINES`、`TTS_DEFAULT_VOICES` |
+
+驗過的：
+
+- `TTS_ENGINES__VOICEPEAK__BASE_URL` 照樣組成 `{"voicepeak": {"base_url": …}}`
+- 後端 3769 passed、8 skipped；`ruff check` 通過
+- LLM 服務 1095 passed
+
+沒做的：
+
+- 都只在本機 commit，`v2` 與本分支都沒有 push
+- 正式機的測試容器還是舊的映像（後端 `d31ff00`），沒有用合併後的程式重建
+- 沒有連真的 VoicePeakService 測 TTS
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 
