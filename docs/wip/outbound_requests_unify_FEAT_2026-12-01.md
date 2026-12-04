@@ -49,7 +49,7 @@
 | 11 | MySQL | `infrastructure/database/corpus_database.py:47` | aiomysql | **沒有連線逾時**（預設 `None`） | 無 | `pool_pre_ping` 重連 | SQLAlchemy 的例外；路由讀取失敗時退回 `.env` |
 | 12 | Elasticsearch | `infrastructure/database/elasticsearch_client.py:44` | AsyncElasticsearch | 30 秒 | 無 | 函式庫預設 | 原樣拋；**`app/` 沒有任何地方用它，只有腳本用** |
 
-還沒有網路請求的：`llm/anthropic_client.py`（一律拋「尚未實作」）、`infrastructure/voice/voicepeak_runner.py`（沒有任何地方呼叫）。
+還沒有網路請求的：`llm/anthropic_client.py`（一律拋「尚未實作」）、`infrastructure/voice/voicepeak_runner.py`（沒有任何地方呼叫；2026-12-02 已由 AI 語音的 `infrastructure/tts/` 取代並刪除，見 `tts_voicepeak_FEAT_2026-12-02.md`）。
 
 ### 2.2 重試疊了幾層
 

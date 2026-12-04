@@ -104,6 +104,12 @@ function produced(): Record<string, ActionRequest> {
     { date: '2026-11-02', score: 91, transcript: 'Hi', comment: '', audio: '' },
   ]
   const coachNote = noteOf('SC_1', { Recordings: listState(recordings) })
+  const maki = { audio: 'maki.mp3', speaker: '弦巻マキ', avatar: '弦巻マキ.jpg' }
+  const audioNote = noteOf('SC_1', {
+    References: listState([{ content: 'Nice to meet you.', audios: [maki] }]), Prompt_Audios: listState([maki]),
+  })
+  const expression = handlerInfo('expression_correction')
+  const masterNote = noteOf('EM_1', { Answer_Audios: listState([{ audio: 'a.mp3', speaker: 'AI', avatar: 'none' }]) })
 
   const clip = { audio: 'clip.mp3', speaker: ' Ann ', avatar: '' }
   const reference: AudioTarget = { key: 'References:0', label: '', field_name: 'References', index: '0' }
@@ -127,6 +133,9 @@ function produced(): Record<string, ActionRequest> {
     'link.pmask_on': linkRequest('pmask-Display_Name-on-PP_1', personNote, person),
     'link.pmask_off': linkRequest('pmask-Display_Name-off-PP_1', personNote, person),
     'link.del': linkRequest('del-Recordings-last-SC_1', coachNote, coach),
+    'link.aud_reference': linkRequest('aud-References-0_0-SC_1', audioNote, coach),
+    'link.aud_prompt': linkRequest('aud-Prompt_Audios-0-SC_1', audioNote, coach),
+    'link.aud_expression': linkRequest('aud-Answer_Audios-0-EM_1', masterNote, expression),
     'toggle.hidden': { handler: PERSON, action: 'set_toggle', params: toggleParams({ name: 'hidden', title: '', field: 'Photo', on: false }) },
     'lists.delete_entry': {
       handler: COACH, action: 'delete_entry',

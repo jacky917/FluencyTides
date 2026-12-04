@@ -3,22 +3,20 @@
 應用程式配置管理模組。
 
 Centralizes all environment variables via Pydantic V2 BaseSettings, covering
-connection info for AnkiConnect, Cloudflare Access, MinIO, LLM, VOICEPEAK and
+connection info for AnkiConnect, Cloudflare Access, MinIO, LLM, speech synthesis and
 other external services.
 
 使用 Pydantic V2 BaseSettings 集中管理所有環境變數，
-涵蓋 AnkiConnect、Cloudflare Access、MinIO、LLM、VOICEPEAK
+涵蓋 AnkiConnect、Cloudflare Access、MinIO、LLM、語音合成
 等外部服務的連線資訊。
 
 Refactored from old/Anki/utils/config_manager.py with these improvements:
 - Adopted Pydantic V2 syntax (SettingsConfigDict).
 - Centralized env vars for all services (previously scattered per module).
-- Added VOICEPEAK speech-synthesis settings fields.
 
 重構自 old/Anki/utils/config_manager.py，改進：
 - 使用 Pydantic V2 語法（SettingsConfigDict）。
 - 集中管理所有服務的環境變數（舊版散落在各模組中）。
-- 新增 VOICEPEAK 語音合成引擎的設定欄位。
 
 Design decisions:
 - A global singleton ``settings`` is created when this module is imported,
@@ -139,20 +137,19 @@ class Settings(BaseSettings):
             OpenAI 相容 API 端點 URL
         LLM_MODEL_NAME: the LLM model name
             LLM 模型名稱
-        VOICEPEAK_EXECUTABLE_PATH: the path to the VOICEPEAK CLI executable
-            VOICEPEAK CLI 執行檔路徑
-        VOICEPEAK_DEFAULT_NARRATOR: the default VOICEPEAK narrator character
-            VOICEPEAK 預設旁白角色
-        VOICEPEAK_CHARACTERS_CONFIG_PATH: the path to the character configuration JSON file
-            角色設定 JSON 檔案路徑
+        TTS_ENGINES: the speech engines, ``TTS_ENGINES__<ID>__<FIELD>``
+            語音引擎，``TTS_ENGINES__<ID>__<欄位>``
+        TTS_DEFAULT_VOICES: the starred voices of each language, ``TTS_DEFAULT_VOICES__<LANG>`` (the first is the
+            default)
+            各語言標星號的角色，``TTS_DEFAULT_VOICES__<語言>``（第一個是預設）
     """
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
-        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；目前只有
-        # LLM_ENDPOINTS 是巢狀欄位，其他設定不受影響。此後新增的設定名不可含 "__"
+        # LLM_ENDPOINTS__<ID>__<欄位> → LLM_ENDPOINTS[<id>].<欄位>；巢狀欄位只有 LLM_ENDPOINTS、
+        # TTS_ENGINES、TTS_DEFAULT_VOICES，其他設定不受影響。此後新增的設定名不可含 "__"
         env_nested_delimiter="__",
     )
 
@@ -236,6 +233,35 @@ class Settings(BaseSettings):
             "只有在本機跑建卡管線時需要；正式機不跑管線，可以不設"
         ),
     )
+    JP_OFFICIAL_ZH_GAMES: str = Field(
+        default="SenrenBanka,SabbatOfTheWitch",
+        description=(
+            "子卡台詞翻譯改用官方繁體中文（game_lines.text_zh_hant）的遊戲（逗號分隔的 game_id）；"
+            "預設千恋＊万花與魔女的夜宴兩款都開。"
+            "列在這裡的遊戲，有官方中文的句子一律用官方中文，缺的才讓 LLM 翻；沒列的遊戲照舊全部由 LLM 翻。"
+            "只有本機建卡腳本讀這個設定"
+        ),
+    )
+
+    @property
+    def official_zh_games(self) -> frozenset[str]:
+        """The game ids in JP_OFFICIAL_ZH_GAMES, with blanks dropped; empty if unset.
+
+        JP_OFFICIAL_ZH_GAMES 解析成的 game_id 集合，略過空白項；未設定時為空集合。
+        """
+        return frozenset(g.strip() for g in self.JP_OFFICIAL_ZH_GAMES.split(",") if g.strip())
+
+    # ====================================================================
+    # 口說卡的說話者頭像
+    # ====================================================================
+    AVATARS_DIR: str = Field(
+        default="",
+        description=(
+            "說話者頭像的資料夾（TG 與網頁的頭像清單、TG 傳來的自訂照片都在這裡）。頭像是角色圖，有版權，"
+            "不進版控，要自己放進去。留空時用 <backend>/data/avatars（容器裡是 /app/data/avatars，"
+            "正式機把主機資料夾掛在這裡，不用設）；相對路徑從 backend 目錄算起。後端要能寫入（存 TG 的自訂照片）"
+        ),
+    )
 
     # ====================================================================
     # JP_VerbPair 卡片專屬設定
@@ -247,6 +273,13 @@ class Settings(BaseSettings):
     JP_VERB_PAIR_CONTEXT_NEXT: int = Field(
         default=10,
         description="JP_VerbPair: 目標句往後抓取的對話句數",
+    )
+    JP_VERB_PAIR_ROOT_DECK: str = Field(
+        default="日本語::自他動詞",
+        description=(
+            "自他動詞的根牌組。母卡與子卡放在 <根牌組>::<遊戲日文名稱>::Master／Context／Cloze 底下"
+            "（遊戲名稱取自 game_profiles.title_ja_jp）"
+        ),
     )
     JP_VERB_PAIR_MAX_CARDS_PER_VERB: int = Field(
         default=20,
@@ -290,9 +323,12 @@ class Settings(BaseSettings):
         default=8,
         description="目標句最短長度（字元數），過短的句子缺乏文脈價值",
     )
-    JP_CORE_VERB_MASTER_DECK: str = Field(
-        default="日本語::核心動詞::Master",
-        description="核心動詞母卡片所在的 Anki 牌組名稱",
+    JP_CORE_VERB_ROOT_DECK: str = Field(
+        default="日本語::核心動詞",
+        description=(
+            "核心動詞的根牌組。母卡與子卡放在 <根牌組>::<遊戲日文名稱>::Master／Context／Cloze 底下"
+            "（遊戲名稱取自 game_profiles.title_ja_jp）"
+        ),
     )
 
     # ====================================================================
@@ -701,24 +737,22 @@ class Settings(BaseSettings):
     )
 
     # ====================================================================
-    # VOICEPEAK 語音合成設定
+    # AI 語音（TTS）：計畫書 tts_voicepeak_FEAT_2026-12-02.md §4.1
     # ====================================================================
-    VOICEPEAK_EXECUTABLE_PATH: str = Field(
-        default="voicepeak",
+    # 型別比照 LLM_ENDPOINTS 寫成 dict[str, Any] | Any：巢狀變數照常組成字典，格式錯誤交給
+    # app/infrastructure/tts/registry.py 逐組驗證後停用那一組，不讓 Settings() 失敗
+    TTS_ENGINES: dict[str, Any] | Any = Field(
+        default_factory=dict,
         description=(
-            "VOICEPEAK CLI 執行檔的完整路徑或命令名稱。"
-            "若已加入 PATH 環境變數，可直接使用 'voicepeak'。"
+            "語音引擎：TTS_ENGINES__<ID>__<欄位>；TYPE 不寫時等於 ID（對應 app/infrastructure/tts/engines/<TYPE>.py）。"
+            "VOICEPEAK：TTS_ENGINES__VOICEPEAK__BASE_URL / TIMEOUT / SPEED / LANGUAGES / ENABLED"
         ),
     )
-    VOICEPEAK_DEFAULT_NARRATOR: str = Field(
-        default="Japanese Male Child",
-        description="VOICEPEAK 預設旁白角色名稱（CLI 英文 ID）",
-    )
-    VOICEPEAK_CHARACTERS_CONFIG_PATH: str = Field(
-        default="characters.json",
+    TTS_DEFAULT_VOICES: dict[str, Any] | Any = Field(
+        default_factory=dict,
         description=(
-            "角色設定 JSON 檔案路徑（相對或絕對路徑）。"
-            "此檔案定義了角色顯示名稱、CLI ID 與情緒映射。"
+            "各語言標星號的角色：TTS_DEFAULT_VOICES__<ZH|JA|EN>=<引擎 ID>:<角色 ID>[,…]，例如 voicepeak:maki,voicepeak:kou；"
+            "第一個是預先選好的預設角色，標星號的排在沒標的右邊"
         ),
     )
 

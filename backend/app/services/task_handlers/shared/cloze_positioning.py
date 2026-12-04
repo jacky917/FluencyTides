@@ -6,7 +6,7 @@ Extracted from ``jp_verbs/verb_pair.py`` and shared by the JP_VerbPair and JP_Co
 source of truth:
 
 1. ``assemble_dialog_turns``: deterministically assembles the LINE-style dialog structure in Python from the
-   translation map the LLM returned (including truncation and bubble alignment).
+   final translations and the kept range (including truncation and bubble alignment).
 2. ``position_cloze``: blanks the original sentence with a right-to-left positioning strategy, with two
    built-in fallbacks (particle stripping and whole-phrase matching of ``target_particle_verb``), failing
    fast with ``ClozePositioningError`` when all of them fail; it also supports optional cross-validation
@@ -15,7 +15,7 @@ source of truth:
 本模組自 ``jp_verbs/verb_pair.py`` 抽出，供 JP_VerbPair 與 JP_CoreVerb
 兩個 creator 共用，維持單一事實來源：
 
-1. ``assemble_dialog_turns``：依 LLM 回傳的翻譯映射，
+1. ``assemble_dialog_turns``：依最終翻譯與保留範圍，
    在 Python 端確定性地組裝 LINE 風格對話結構（含截斷與氣泡對齊）。
 2. ``position_cloze``：以「從右往左定位」策略在原文中執行挖空，
    內建助詞剝除與 ``target_particle_verb`` 整體匹配兩層 Fallback，
@@ -35,56 +35,72 @@ logger = logging.getLogger(__name__)
 def assemble_dialog_turns(
     context_dialogue: list[dict],
     translation_map: dict[int, str],
+    kept_range: tuple[int, int] | None = None,
 ) -> list[dict]:
     """Assemble the deterministic dialog structure in Python.
 
     在 Python 中組裝確定性的對話結構（Deterministic Dialog）。
 
-    Truncates the context to the sentence range the LLM kept (from the smallest to the largest id in
-    ``translation_map``, always widened to include the target sentence), then for each sentence assigns the
-    speaker's bubble alignment, extracts the bare audio file name, and aligns the translation. An empty
-    ``translation_map`` keeps the whole context. The target sentence's speaker is aligned right, everyone else
-    left, and the narrator (``"-"``) always center; a sentence missing from ``translation_map`` gets the
-    translation ``"(翻譯遺失)"``. Line breaks in text and translations are replaced with spaces.
+    Truncates the context to the kept sentence range, always widened to include the target sentence, then for
+    each sentence assigns the speaker's bubble alignment, extracts the bare audio file name, and aligns the
+    translation. The range is ``kept_range`` when given, otherwise the smallest to the largest id in
+    ``translation_map``; with neither, the whole context is kept. Range ends outside the context are clamped.
+    The target sentence's speaker is aligned right, everyone else left, and the narrator (``"-"``) always
+    center; a sentence missing from ``translation_map`` gets the translation ``"(翻譯遺失)"``. Line breaks in
+    text and translations are replaced with spaces. Widening, clamping, and missing translations are each
+    logged as a warning.
 
-    依據 LLM 決定保留的句子範圍（``translation_map`` 的最小到最大 id，一定擴展到包含目標句）截斷上下文，
-    並為每一句配置說話者氣泡對齊方向、抽取音檔純檔名、對齊翻譯。``translation_map`` 為空時保留全部
-    上下文。目標句的說話者靠右、其他人靠左，旁白（``"-"``）永遠置中；``translation_map`` 沒有的句子
-    翻譯為 ``"(翻譯遺失)"``。原文與翻譯中的換行一律換成空格。
+    依保留的句子範圍截斷上下文（一定擴展到包含目標句），並為每一句配置說話者氣泡對齊方向、抽取音檔純檔名、
+    對齊翻譯。範圍有給 ``kept_range`` 時用它，否則用 ``translation_map`` 的最小到最大 id；兩者都沒有時
+    保留全部上下文。超出上下文的範圍端點會被夾回。目標句的說話者靠右、其他人靠左，旁白（``"-"``）永遠
+    置中；``translation_map`` 沒有的句子翻譯為 ``"(翻譯遺失)"``。原文與翻譯中的換行一律換成空格。
+    範圍被擴展、被夾回，或有句子缺翻譯時，各記一筆 warning。
 
     Args:
         context_dialogue: the raw context dialog; each item is a dict with speaker, text, is_target, audio,
             and avatar
             原始上下文對話陣列，每個元素為包含 speaker / text / is_target / audio / avatar 的 dict
-        translation_map: the translation map returned by the LLM, keyed by the original 0-based dialog index,
-            with the sentence's Traditional Chinese translation as the value
-            LLM 回傳的翻譯映射，key 為原始對話索引（0-based）、value 為該句的繁體中文翻譯
+        translation_map: the final translations keyed by the original 0-based dialog index, with the
+            sentence's Traditional Chinese translation as the value
+            最終翻譯映射，key 為原始對話索引（0-based）、value 為該句的繁體中文翻譯
+        kept_range: ``(start_id, end_id)``, both inclusive; ``None`` derives the range from
+            ``translation_map``
+            ``(start_id, end_id)``，含頭尾；``None`` 時改由 ``translation_map`` 推出範圍
 
     Returns:
         the assembled dialog turns, each with speaker, avatar, text, translation, align, is_target, and audio
         組裝完成的對話回合清單，每個元素包含 speaker / avatar / text / translation / align / is_target / audio
     """
     dialog_turns = []
+    missing_ids: list[int] = []
 
-    if not translation_map:
-        # 如果 LLM 什麼都沒回傳，只好印出全部 (雖然理論上不該發生)
+    if kept_range is None and translation_map:
+        kept_ids = sorted(translation_map)
+        kept_range = (kept_ids[0], kept_ids[-1])
+
+    if kept_range is None or not context_dialogue:
+        # 沒有任何範圍依據，只好印出全部 (雖然理論上不該發生)
+        if context_dialogue:
+            logger.warning("沒有保留範圍也沒有任何翻譯，保留全部 %d 句上下文", len(context_dialogue))
         truncated_dialogue = context_dialogue
         start_offset = 0
     else:
-        # 找出 LLM 決定保留的句子範圍
-        kept_ids = sorted(list(translation_map.keys()))
-        min_id = kept_ids[0]
-        max_id = kept_ids[-1]
+        # 找出決定保留的句子範圍
+        min_id, max_id = kept_range
 
         # 確保目標句一定被保留
         target_id = next((i for i, b in enumerate(context_dialogue) if b.get("is_target")), -1)
-        if target_id != -1:
+        if target_id != -1 and not min_id <= target_id <= max_id:
+            logger.warning("保留範圍 %d～%d 沒有包含目標句 %d，已擴展到包含目標句", min_id, max_id, target_id)
             min_id = min(min_id, target_id)
             max_id = max(max_id, target_id)
 
         # 安全邊界檢查
-        min_id = max(0, min_id)
-        max_id = min(len(context_dialogue) - 1, max_id)
+        last_id = len(context_dialogue) - 1
+        if min_id < 0 or max_id > last_id:
+            logger.warning("保留範圍 %d～%d 超出上下文 0～%d，已夾回", min_id, max_id, last_id)
+            min_id = max(0, min_id)
+            max_id = min(last_id, max_id)
 
         # 截斷多餘的上下文，只保留 min_id 到 max_id 之間的句子
         truncated_dialogue = context_dialogue[min_id:max_id + 1]
@@ -127,6 +143,8 @@ def assemble_dialog_turns(
             align = "left"
 
         # 組合原文與翻譯
+        if original_id not in translation_map:
+            missing_ids.append(original_id)
         translation = translation_map.get(original_id, "(翻譯遺失)").replace("\n", " ")
 
         dialog_turns.append({
@@ -138,6 +156,9 @@ def assemble_dialog_turns(
             "is_target": is_target,
             "audio": audio_filename
         })
+
+    if missing_ids:
+        logger.warning("%d 句沒有翻譯，卡片上會顯示「(翻譯遺失)」：%s", len(missing_ids), missing_ids)
 
     return dialog_turns
 

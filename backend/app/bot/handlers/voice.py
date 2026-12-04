@@ -33,16 +33,18 @@ Phase 9 更新：不再呼叫已移除的 ``card_service.process_voice_evaluatio
 
 The card's handler is found by note type (``handler_registry.handler_for_note_type``), and everything about the
 evaluation comes from its ``RECORDING_EVAL`` declaration: the route key that decides the strategy and models, and,
-for the field being recorded, the prompt, the reference answers, the target language, and the extra parameters of
-``add_recording`` (docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4). A card whose handler declares nothing
+for the field being recorded, the prompt, the reference answers and the extra parameters of ``add_recording``
+(docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4); the target language comes from the handler's
+``field_language``. A card whose handler declares nothing
 cannot be recorded. The evaluator is obtained for every message from the current settings (cached per setting
 combination), so a settings change (TG ``/setconfig`` or the web tool settings) takes effect on the next voice
 message. Each saved recording also records when and how it was
 scored (D5).
 
 卡片的 handler 依筆記類型找到（``handler_registry.handler_for_note_type``），評分的一切都來自它的
-``RECORDING_EVAL`` 宣告：決定評分策略與模型的用途鍵，以及這個欄位的提示詞、參考答案、目標語言與
-``add_recording`` 要另外帶的參數（docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4）。handler 沒有宣告的
+``RECORDING_EVAL`` 宣告：決定評分策略與模型的用途鍵，以及這個欄位的提示詞、參考答案與
+``add_recording`` 要另外帶的參數（docs/wip/recording_eval_settings_FEAT_2026-11-26.md D4）；目標語言來自 handler 的
+``field_language``。handler 沒有宣告的
 卡片不能錄音評分。評分器每則語音都依目前的設定取得（依設定組合快取），改設定（TG ``/setconfig``、網頁工具設定）後下一則語音即生效。
 每筆存下的錄音也記下評分的時間與方式（D5）。
 """
@@ -301,6 +303,7 @@ async def process_voice_handler(
 
     # ── Step 2.1: 錄音評分依卡片的 handler 宣告（RECORDING_EVAL）決定怎麼評 ──
     target: RecordingTarget | None = None
+    target_language: str | None = None
     route_key = ""
     if state.action == "recording":
         state_field_name = str(state.extra.get("field_name", "") or "")
@@ -337,6 +340,8 @@ async def process_voice_handler(
             user_state_manager.clear_state(chat_id)
             return
         route_key = spec.route.key
+        # 目標語言由各卡的 handler 統一回答（field_language）：口說教練卡沒填 Target_Language 時從題目判斷
+        target_language = handler.field_language(state_field_name, fields)
         ref_field_name = target.reference_field
         if ref_field_name not in fields:
             # 宣告的欄位不在筆記上是宣告錯誤：不能當成「沒有參考答案」照樣評分（stt_diff 會誤報、LLM 失去比對基準）
@@ -438,7 +443,7 @@ async def process_voice_handler(
                 prompt_text=prompt_text,
                 context_text=context_text,
                 reference_answers=reference_answers,
-                target_language=target.target_language,
+                target_language=target_language,
                 template_name=target.template,
                 reference_familiarity=reference_familiarity,
             )

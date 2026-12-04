@@ -7,8 +7,11 @@ furigana-stripped verb form, and new note_ids are written back.
 
 行為：
 
-1. 讀取動詞清單 `core_verbs.json`（``--file`` 可覆寫，預設同目錄）。
-2. 快速跳過（note_id 快路徑）：條目已有 ``note_id`` → 以 ``notesInfo``
+1. 讀取動詞清單 `core_verbs.json`（``--file`` 可覆寫，預設同目錄）。母卡依遊戲分開放
+   （``--game`` 指定，預設 SabbatOfTheWitch），每款遊戲的 note id 記在條目的
+   ``note_ids``（``{game_id: note_id}``）；舊格式的單一 ``note_id`` 視為預設遊戲的綁定，
+   回寫時轉成新格式。
+2. 快速跳過（note_id 快路徑）：條目已有該遊戲的 note id → 以 ``notesInfo``
    驗證該卡仍存在 → 直接跳過（零搜尋成本）。卡已被手動刪除 →
    清掉失效 note_id，改走慢路徑。
 3. 慢路徑（無 note_id 或已失效）：撈出牌組內全部母卡，以「去標音」後的
@@ -21,7 +24,7 @@ furigana-stripped verb form, and new note_ids are written back.
 5. 摘要輸出：``新建 N / 快速跳過 K / 補綁 note_id M / 失效清除 R``。
 
 使用方式：
-    python scripts/local_anki/JP_CoreVerb/create_master_card.py [--dry-run]
+    python scripts/local_anki/JP_CoreVerb/create_master_card.py [--game SenrenBanka] [--dry-run]
 """
 
 import argparse
@@ -38,8 +41,11 @@ if str(_backend_dir) not in sys.path:
 import scripts.common.env  # noqa
 
 from app.core.config import settings
+from scripts.common.database.corpus_repository import DEFAULT_GAME_ID
+from scripts.common.game_decks import game_tag, load_game_title, master_deck
 from scripts.common.verb_lemma import canonical_verb_lemma
 from app.infrastructure.anki.client import AnkiClient
+from app.infrastructure.database.corpus_database import dispose_corpus_engine
 from app.infrastructure.utils.id_generator import generate_unique_card_id
 
 logging.basicConfig(level=logging.INFO, format='%(message)s')
@@ -68,6 +74,86 @@ def strip_furigana(word: str) -> str:
             Plain verb form with furigana and whitespace removed.
     """
     return canonical_verb_lemma(word)
+
+
+def bound_note_id(entry: dict, game_id: str) -> int | None:
+    """Return the master note id this entry has for ``game_id``, or ``None``.
+
+    回傳這個條目在 ``game_id`` 這款遊戲的母卡 note id；沒有綁定時為 ``None``。
+
+    The entry keeps one note id per game in ``note_ids``. The old single ``note_id`` field belongs to the default
+    game, because every master used to be the default game's.
+
+    條目把每款遊戲的 note id 放在 ``note_ids``。舊格式的單一 ``note_id`` 屬於預設遊戲，因為以前所有母卡都是
+    預設遊戲的。
+
+    Args:
+        entry: one entry of ``core_verbs.json``
+            ``core_verbs.json`` 的一個條目
+        game_id: the game id
+            遊戲代號
+
+    Returns:
+        the bound note id, or ``None``
+        綁定的 note id；沒有則為 ``None``
+    """
+    note_ids = entry.get("note_ids") or {}
+    if note_ids.get(game_id):
+        return int(note_ids[game_id])
+    if game_id == DEFAULT_GAME_ID and entry.get("note_id"):
+        return int(entry["note_id"])
+    return None
+
+
+def _migrate_legacy_note_id(entry: dict) -> dict:
+    """Move the old ``note_id`` into ``note_ids`` under the default game, in place.
+
+    把舊格式的 ``note_id`` 就地搬進 ``note_ids``（歸在預設遊戲底下）。
+
+    Args:
+        entry: one entry of ``core_verbs.json``
+            ``core_verbs.json`` 的一個條目
+
+    Returns:
+        the ``note_ids`` dict of the entry
+        該條目的 ``note_ids`` 字典
+    """
+    note_ids = dict(entry.get("note_ids") or {})
+    legacy = entry.pop("note_id", None)
+    if legacy and DEFAULT_GAME_ID not in note_ids:
+        note_ids[DEFAULT_GAME_ID] = int(legacy)
+    entry["note_ids"] = note_ids
+    return note_ids
+
+
+def bind_note_id(entry: dict, game_id: str, note_id: int) -> None:
+    """Record the master note id of ``game_id`` in the entry, converting the old format.
+
+    把 ``game_id`` 的母卡 note id 記進條目，並順便轉成新格式。
+
+    Args:
+        entry: one entry of ``core_verbs.json``, modified in place
+            ``core_verbs.json`` 的一個條目，就地修改
+        game_id: the game id
+            遊戲代號
+        note_id: the master note id
+            母卡 note id
+    """
+    _migrate_legacy_note_id(entry)[game_id] = int(note_id)
+
+
+def clear_note_id(entry: dict, game_id: str) -> None:
+    """Remove the binding of ``game_id`` from the entry, converting the old format.
+
+    移除條目裡 ``game_id`` 的綁定，並順便轉成新格式。
+
+    Args:
+        entry: one entry of ``core_verbs.json``, modified in place
+            ``core_verbs.json`` 的一個條目，就地修改
+        game_id: the game id
+            遊戲代號
+    """
+    _migrate_legacy_note_id(entry).pop(game_id, None)
 
 
 def load_core_verbs(json_path: Path) -> list[dict]:
@@ -161,7 +247,7 @@ async def fetch_deck_word_map(client: AnkiClient, deck: str) -> dict[str, int]:
     return word_map
 
 
-async def create_master_note(client: AnkiClient, deck: str, word: str) -> int | None:
+async def create_master_note(client: AnkiClient, deck: str, word: str, game_title: str) -> int | None:
     """在指定牌組建立一張核心動詞母卡。
 
     Create one core-verb master card in the given deck.
@@ -171,6 +257,8 @@ async def create_master_note(client: AnkiClient, deck: str, word: str) -> int | 
         deck: 目標牌組名。Target deck name.
         word: furigana 標音格式的核心動詞（直接存入 ``Word`` 欄位）。
             Core verb in furigana notation (stored into ``Word`` as-is).
+        game_title: 遊戲日文名稱，用來打 ``Game::`` 標籤。
+            Japanese game title, used for the ``Game::`` tag.
 
     Returns:
         int | None: 建卡成功時回傳 Anki note_id；失敗時回傳 None。
@@ -191,7 +279,7 @@ async def create_master_note(client: AnkiClient, deck: str, word: str) -> int | 
         "options": {
             "allowDuplicate": True
         },
-        "tags": ["CoreVerb", "ManualCreated"]
+        "tags": ["CoreVerb", "ManualCreated", game_tag(game_title)]
     }
     results = await client._invoke("addNotes", notes=[note])
     if results and results[0]:
@@ -205,6 +293,8 @@ async def process_verbs(
     entries: list[dict],
     deck: str,
     dry_run: bool,
+    game_id: str = DEFAULT_GAME_ID,
+    game_title: str = "",
 ) -> tuple[dict[str, int], bool]:
     """逐條處理動詞清單：快路徑驗證、慢路徑查重、必要時建卡並回寫 note_id。
 
@@ -217,6 +307,9 @@ async def process_verbs(
         entries: core_verbs.json 的條目列表（就地修改 note_id）。
             Entries from core_verbs.json (note_id mutated in place).
         deck: 母卡牌組名。Master-card deck name.
+        game_id: 母卡屬於哪款遊戲，決定讀寫條目裡哪一個 note id。The game the masters belong to;
+            selects which note id of an entry is read and written.
+        game_title: 遊戲日文名稱（打 ``Game::`` 標籤用）。Japanese game title for the ``Game::`` tag.
         dry_run: True 時不建卡、不改動 Anki，只列印將發生的動作
                  （但仍會就地清除失效 note_id 供列印說明；不會寫檔）。
                  If True, print planned actions without touching Anki.
@@ -235,7 +328,7 @@ async def process_verbs(
     changed = False
 
     # --- 快路徑：一次性批次驗證所有已綁定的 note_id ---
-    bound_ids = [int(e["note_id"]) for e in entries if e.get("note_id")]
+    bound_ids = [nid for nid in (bound_note_id(e, game_id) for e in entries) if nid]
     alive_ids = await verify_existing_note_ids(client, bound_ids)
 
     # 慢路徑的牌組查重映射採惰性載入（全部條目都走快路徑時零搜尋成本）
@@ -249,7 +342,7 @@ async def process_verbs(
         clean_word = strip_furigana(word)
 
         # 快路徑：note_id 仍有效 → 直接跳過
-        note_id = entry.get("note_id")
+        note_id = bound_note_id(entry, game_id)
         if note_id:
             if int(note_id) in alive_ids:
                 counters["fast_skipped"] += 1
@@ -259,7 +352,7 @@ async def process_verbs(
             counters["invalid_cleared"] += 1
             changed = True
             logger.info(f"🧹 [{clean_word}] note_id {note_id} 已失效，清除後改走慢路徑。")
-            entry.pop("note_id", None)
+            clear_note_id(entry, game_id)
 
         # 慢路徑：以去標音乾淨形在牌組內全量比對查重
         if word_map is None:
@@ -271,7 +364,7 @@ async def process_verbs(
         if existing_nid:
             counters["rebound"] += 1
             changed = True
-            entry["note_id"] = existing_nid
+            bind_note_id(entry, game_id, existing_nid)
             logger.info(f"🔗 [{clean_word}] 牌組中已存在 (note_id: {existing_nid})，補綁 note_id。")
             continue
 
@@ -282,11 +375,11 @@ async def process_verbs(
             continue
 
         logger.info(f"🚀 [{clean_word}] 準備寫入 Anki (Word: {word})")
-        new_nid = await create_master_note(client, deck, word)
+        new_nid = await create_master_note(client, deck, word, game_title)
         if new_nid:
             counters["created"] += 1
             changed = True
-            entry["note_id"] = new_nid
+            bind_note_id(entry, game_id, new_nid)
             # 同步進映射，避免清單內重複條目在同一輪重複建卡
             word_map[clean_word] = new_nid
             logger.info(f"✅ [{clean_word}] 母卡建立成功！ Note ID: {new_nid}")
@@ -328,14 +421,19 @@ async def main() -> None:
         help=f"動詞清單 JSON 路徑 (預設: {DEFAULT_JSON_PATH})",
     )
     parser.add_argument(
+        "--game", default=DEFAULT_GAME_ID,
+        help=f"母卡屬於哪款遊戲（game_profiles.game_id，預設 {DEFAULT_GAME_ID}）；決定牌組與 Game:: 標籤",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="只列印將發生的動作，不建卡、不寫回檔案",
     )
     args = parser.parse_args()
 
-    # 牌組名從 settings 讀取；設定尚未存在時退回計劃書預設值
-    deck = getattr(settings, "JP_CORE_VERB_MASTER_DECK", "日本語::核心動詞::Master")
+    # 牌組是 <根牌組>::<遊戲日文名稱>::Master，日文名稱從 game_profiles 讀
+    game_title = await load_game_title(args.game)
+    deck = master_deck(settings.JP_CORE_VERB_ROOT_DECK, game_title)
 
     entries = load_core_verbs(args.file)
     logger.info(f"📋 讀入 {len(entries)} 個動詞條目 (來源: {args.file})")
@@ -343,7 +441,9 @@ async def main() -> None:
 
     client = AnkiClient()
     try:
-        counters, changed = await process_verbs(client, entries, deck, args.dry_run)
+        counters, changed = await process_verbs(
+            client, entries, deck, args.dry_run, game_id=args.game, game_title=game_title,
+        )
 
         if args.dry_run:
             logger.info("💤 dry-run 模式：不寫回 core_verbs.json。")
@@ -365,6 +465,7 @@ async def main() -> None:
         raise
     finally:
         await client.close()
+        await dispose_corpus_engine()
 
 if __name__ == "__main__":
     if sys.platform == 'win32':

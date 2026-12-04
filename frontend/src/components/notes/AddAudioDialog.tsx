@@ -163,8 +163,8 @@ export function AddAudioDialog({ handlerName, noteId, targets, initialTarget, on
   )
 }
 
-/** 一個頭像選項（內建頭像顯示圖片）。One avatar option. */
-function AvatarOption({ filename, label, selected, disabled, onSelect }: {
+/** 一個頭像選項（內建頭像顯示圖片；AI 語音的角色選擇也用它）。One avatar option. */
+export function AvatarOption({ filename, label, selected, disabled, onSelect }: {
   filename?: string
   label: string
   selected: boolean
@@ -178,7 +178,7 @@ function AvatarOption({ filename, label, selected, disabled, onSelect }: {
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        'flex w-20 flex-col items-center gap-1 rounded-md border p-1 text-xs disabled:opacity-50',
+        'flex w-24 flex-col items-center gap-1 rounded-md border p-1 text-xs disabled:opacity-50',
         selected ? 'border-primary ring-2 ring-primary' : 'hover:bg-accent',
       )}
     >

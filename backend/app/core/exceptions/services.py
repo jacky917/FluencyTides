@@ -492,10 +492,12 @@ class MediaConverterUnavailableError(ServiceBaseError):
 
     需要轉檔，但後端找不到或無法啟動 ffmpeg。
 
-    media_upload plan D2. This is a server problem; trying another file does not help. Formats that
-    need no conversion (mp3, ogg, wav) are not affected.
+    media_upload plan D2. This is a server problem; trying another file does not help. Uploads that
+    need no conversion (mp3, ogg, wav) are not affected, but synthesized speech (``stage_as_mp3``) always
+    needs it, so the AI voice does not work at all without ffmpeg.
 
-    media_upload 計畫書 D2。這是伺服器的問題，換一個檔案沒有用；不需轉檔的格式（mp3、ogg、wav）不受影響。
+    media_upload 計畫書 D2。這是伺服器的問題，換一個檔案沒有用；不需轉檔的上傳（mp3、ogg、wav）不受影響，但合成的語音
+    （``stage_as_mp3``）一定要轉，所以沒有 ffmpeg 時 AI 語音完全不能用。
     """
     error_code = "MEDIA_CONVERTER_UNAVAILABLE"
     status_code = 503
