@@ -1692,7 +1692,7 @@ cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-servic
 | 容器 | `fluencytides-v2-backend` | `fluencytides-v2-frontend` |
 | 映像 | `fluencytides-v2/backend:d31ff00` | `fluencytides-v2/frontend:d31ff00` |
 | 網址（區網） | `http://192.168.50.172:18000` | `http://192.168.50.172:18080` |
-| 設定 | 正式的 `backend/.env`（只讀，不改）加上 `/DATA/AppData/FluencyTides-v2/backend/override.env` | `API_SECRET_KEY` 空白，和正式站一樣 |
+| 設定 | 正式的 `backend/.env`（只讀，不改）加上 `/DATA/AppData/FluencyTides-v2/backend/override.env` | `API_SECRET_KEY` 從 2026-12-05 起有值（見 §14.7 最後），前端由 `/DATA/AppData/FluencyTides-v2/frontend/api-key.env` 帶同一把 |
 | log | `/DATA/AppData/FluencyTides-v2/backend/logs` | |
 
 `override.env` 蓋掉的鍵：`TG_BOT_TOKEN`、`TG_WEBHOOK_DOMAIN` 設成空的（有 token 就會改到正式 bot 的 webhook）；`LLM_SERVICE_URL=http://llm-service:8100`、`LLM_SERVICE_API_KEY` 指到測試用的 LLM 服務；`STT_LLM_MODEL_NAME=gemini-3.1-flash-lite`。`TG_ADMIN_CHAT_ID` 不能設成空字串（是整數欄位，後端會起不來），token 空著就不會發警報，所以沒有蓋它。
@@ -1956,6 +1956,17 @@ LLM_ANTIGRAVITY_EFFORT=high
 **順帶看到的**
 
 後端的 log 每個請求都警告 `API_SECRET_KEY` 沒有設定、跳過認證檢查。測試後端讀的是正式站的 `.env`，所以正式站的後端也是這樣，這和這次的拆分無關。
+
+2026-12-05 已補上（和這次的拆分無關，順手處理）：
+
+| 項目 | 怎麼做的 |
+|---|---|
+| 正式的後端 | 你在 `/DATA/AppData/FluencyTides/backend/.env` 填了一把隨機的 64 字元金鑰，在 Portainer 重新部署 |
+| 正式的前端 | 你在 Portainer 的 `fluencytides-frontend` stack 設了同一把 `API_SECRET_KEY`，nginx 轉發時代為帶上 |
+| 桌機的 `backend/.env` | 換成同一把，舊檔備份成 `backend/.env.bak_20261204_234032_apikey`；生成腳本用它當 `X-API-Key` |
+| 測試站 | 測試前端改從 `/DATA/AppData/FluencyTides-v2/frontend/api-key.env`（權限 600，只有這一行）讀同一把；正式那把換了要重新複製。`compose-app.yml` 改之前備份成 `compose-app.yml.bak_20261205_apikey` |
+
+驗過的：正式與測試的後端，不帶金鑰或帶錯的金鑰都回 401，經前端回 200；桌機用腳本的標頭連正式後端回 200，拿掉金鑰回 401；正式後端重新部署後 Telegram webhook 照常綁定，測試後端的 Telegram 仍然關著。
 
 ### 14.3 N3（Codex 命令列）為什麼沒有做，以及要做的話需要什麼
 
