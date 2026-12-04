@@ -237,9 +237,10 @@ class Settings(BaseSettings):
         ),
     )
     JP_OFFICIAL_ZH_GAMES: str = Field(
-        default="SenrenBanka",
+        default="SenrenBanka,SabbatOfTheWitch",
         description=(
-            "子卡台詞翻譯改用官方繁體中文（game_lines.text_zh_hant）的遊戲（逗號分隔的 game_id）。"
+            "子卡台詞翻譯改用官方繁體中文（game_lines.text_zh_hant）的遊戲（逗號分隔的 game_id）；"
+            "預設千恋＊万花與魔女的夜宴兩款都開。"
             "列在這裡的遊戲，有官方中文的句子一律用官方中文，缺的才讓 LLM 翻；沒列的遊戲照舊全部由 LLM 翻。"
             "只有本機建卡腳本讀這個設定"
         ),

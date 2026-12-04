@@ -229,6 +229,23 @@ class TestContextBuilder:
         parts[1] = _line(2, "ちょっと", None, None)
         assert self._build(monkeypatch, tmp_path, parts, 1, True)[0]["official_translation"] is None
 
+    def test_sabbat_lines_carry_official_text(self, monkeypatch, tmp_path):
+        """魔女的夜宴的台詞也帶官方中文（2026-12-04 起兩款都開）。Sabbat lines carry it too."""
+        lines = [
+            CorpusLine(id=1, game_id="SabbatOfTheWitch", chapter="chapter　1-1", speaker="柊史", dialogue="「うん？」",
+                       text="「うん？」", voice_file=None, avatar_file=None, story_order=1, kind="line",
+                       text_zh_hant="「嗯？」"),
+        ]
+
+        async def fake_get_context(session, script_id, prev, nxt):
+            return lines
+
+        monkeypatch.setattr(context_builder, "get_context", fake_get_context)
+        blocks = asyncio.run(context_builder.ContextBuilder().build(
+            None, 1, tmp_path, tmp_path, "SabbatOfTheWitch", 5, 5, include_official_zh=True,
+        ))
+        assert blocks[0]["official_translation"] == "「嗯？」"
+
     def test_no_official_key_when_disabled(self, monkeypatch, tmp_path):
         blocks = self._build(monkeypatch, tmp_path, [_line(1, "「おはよう」", "「早安」")], 1, False)
         assert "official_translation" not in blocks[0]
@@ -251,6 +268,15 @@ class TestOfficialZhSettings:
         with caplog.at_level(logging.WARNING):
             assert self._enabled(monkeypatch, "SenrenBanka", frozenset({"SenrenBanka"})) is True
             assert self._enabled(monkeypatch, "SabbatOfTheWitch", frozenset({"SenrenBanka"})) is False
+        assert caplog.text == ""
+
+    def test_both_games_are_enabled_by_default(self, monkeypatch, caplog):
+        """預設兩款都開（2026-12-04）。Both games are on by default."""
+        default = Settings.model_construct().official_zh_games
+        assert default == frozenset({"SenrenBanka", "SabbatOfTheWitch"})
+        with caplog.at_level(logging.WARNING):
+            assert self._enabled(monkeypatch, "SabbatOfTheWitch", default) is True
+            assert self._enabled(monkeypatch, "SenrenBanka", default) is True
         assert caplog.text == ""
 
     def test_misspelt_game_id_is_logged(self, monkeypatch, caplog):

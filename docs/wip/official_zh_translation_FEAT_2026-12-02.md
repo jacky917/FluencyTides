@@ -6,7 +6,7 @@
 | **性質** | 產卡流程調整：腳本多送官方中文，後端一律用官方中文組卡，只有缺官方中文的句子才讓 LLM 翻 |
 | **狀態** | 🚧 實作中（分支 `feat/game-decks`）；§8 已決定 |
 | **範圍** | `scripts/common/database/corpus_repository.py`、`scripts/fastapi_client/JP_VerbPair/pipeline_components/context_builder.py`（兩種卡共用）、`app/services/task_handlers/jp_verbs/{verb_pair,core_verb}.py`、`app/services/task_handlers/shared/cloze_positioning.py`、`app/schemas/llm/{jp_verb_pair,jp_core_verb}.py`、`app/templates/prompts/anki/JP_{VerbPair,CoreVerb}_Child.j2`、測試 |
-| **不動** | 資料庫結構、Anki 筆記類型與欄位、卡片模板、故事圖、`Dialog_JSON` 的說話者名稱（維持日文）、魔女的夜宴已產出的卡 |
+| **不動** | 資料庫結構、Anki 筆記類型與欄位、卡片模板、故事圖、`Dialog_JSON` 的說話者名稱（維持日文）。魔女的夜宴已產出的卡另由遷移腳本換成官方中文（`sabbat_official_zh_migration_FEAT_2026-12-04.md`） |
 | **前置調查** | 2026-12-02 千恋＊万花試產（`build/senren_trial_20261202/`），使用者選「直接用官方中文」 |
 
 ---
@@ -54,7 +54,7 @@ LLM 仍然負責：情境概要（Summary）、要保留哪一段對話、挖空
 
 ### D1 哪款遊戲用官方中文：設定 `JP_OFFICIAL_ZH_GAMES`
 
-- 新設定 `JP_OFFICIAL_ZH_GAMES`（逗號分隔的 `game_id`），預設 `SenrenBanka`。先只改千恋＊万花（Q1），之後要加魔女的夜宴，改設定就好，不用改程式。
+- 新設定 `JP_OFFICIAL_ZH_GAMES`（逗號分隔的 `game_id`），預設 `SenrenBanka,SabbatOfTheWitch`。原本先只改千恋＊万花，2026-12-04 起魔女的夜宴也開（Q1），只改設定，不用改程式。
 - 只有本機產卡腳本讀這個設定，正式機 `.env` 不用改；本機 `.env` 與 `.env.example` 一併加上。
 
 ### D2 腳本把官方中文跟著每一塊對話一起送
@@ -135,8 +135,8 @@ context.kept_range: { start_id: int, end_id: int }   # 要保留的連續對話�
 
 | # | 問題 | 決定 |
 |---|---|---|
-| Q1 | 兩款遊戲都改用官方中文嗎？ | **先改一款**：千恋＊万花。用設定控制（D1） |
+| Q1 | 兩款遊戲都改用官方中文嗎？ | **兩款都改**（2026-12-04；原本先只改千恋＊万花）。用設定控制（D1） |
 | Q2 | 某一塊沒有官方中文時怎麼辦？ | **缺的走 LLM 保底；有的在程式裡強制用官方中文**，LLM 沒有機會蓋掉（D3） |
 | Q3 | 提示詞要不要附上官方中文給 LLM 參考？ | **要附**（D5） |
-| Q4 | 已經產出的卡要不要回填？ | **只處理千恋＊万花試產的 20 套**（刪掉、部署後重產），其他都不動 |
+| Q4 | 已經產出的卡要不要回填？ | 千恋＊万花試產的 20 套刪掉、部署後重產；魔女的夜宴既有的卡（2026-12-04 決定）由遷移腳本換成官方中文，見 [sabbat_official_zh_migration_FEAT_2026-12-04.md](sabbat_official_zh_migration_FEAT_2026-12-04.md) |
 | Q5 | `Dialog_JSON` 的說話者名稱要不要改成中文？ | **繼續用日文** |
