@@ -21,6 +21,18 @@
       "handler": "speaking_coach", "action": "delete_entry",
       "params": { "field_name": "Recordings", "index": 1, "expected": { "date": "2026-11-02", "score": 91, "transcript": "Hi", "comment": "", "audio": "" } }
     },
+    "link.aud_reference": {
+      "handler": "speaking_coach", "action": "delete_audio",
+      "params": { "field_name": "References", "index": 0, "audio_index": 0, "expected": { "audio": "maki.mp3", "speaker": "弦巻マキ", "avatar": "弦巻マキ.jpg" } }
+    },
+    "link.aud_prompt": {
+      "handler": "speaking_coach", "action": "delete_audio",
+      "params": { "field_name": "Prompt_Audios", "index": 0, "audio_index": null, "expected": { "audio": "maki.mp3", "speaker": "弦巻マキ", "avatar": "弦巻マキ.jpg" } }
+    },
+    "link.aud_expression": {
+      "handler": "expression_correction", "action": "delete_audio",
+      "params": { "field_name": "Answer_Audios", "index": 0, "audio_index": null, "expected": { "audio": "a.mp3", "speaker": "AI", "avatar": "none" } }
+    },
     "toggle.hidden": { "handler": "person_profile", "action": "set_toggle", "params": { "name": "hidden", "field": "Photo", "on": true } },
     "lists.delete_entry": {
       "handler": "speaking_coach", "action": "delete_entry",

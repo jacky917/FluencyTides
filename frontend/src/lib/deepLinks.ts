@@ -14,7 +14,7 @@
 import type { GenericNoteDetail, HandlerInfo } from '../types/api'
 import { fieldValues } from './cardFields'
 import type { ActionConfirm, NoteFocus } from './noteActions'
-import { NOT_DELETABLE, audioTargets, deleteEntryParams, entryPreview, speakingFieldTitle } from './noteActions'
+import { NOT_DELETABLE, audioTargets, deleteAudioParams, deleteEntryParams, entryPreview, speakingFieldTitle } from './noteActions'
 
 /**
  * 從卡面連結的網址取出 TG 的 `start` 參數：`https://t.me/<bot>?start=…`（也收 `telegram.me`）或
@@ -43,7 +43,7 @@ export function deepLinkStart(href: unknown): string | null {
 
 /** 後端認得的動作前綴（和 `DeepLinkParser` 相同）。The prefixes the backend knows. */
 const KNOWN_ACTIONS = [
-  'rec', 'recording', 'del', 'addaudio', 'ttsaudio',
+  'rec', 'recording', 'del', 'addaudio', 'ttsaudio', 'aud',
   'pview', 'padd', 'pdel', 'pdone', 'pend', 'psec', 'pedit', 'pphoto', 'ptopic', 'pmask', 'pitm', 'pfld',
 ] as const
 
@@ -87,7 +87,7 @@ export function parseDeepLink(payload: string): DeepLink | null {
  */
 export const WEB_DEEP_LINK_ACTIONS = [
   'padd', 'psec', 'pitm', 'pdone', 'pend', 'pdel', 'pedit', 'pfld', 'pview', 'pphoto', 'ptopic', 'pmask', 'del', 'addaudio',
-  'ttsaudio',
+  'ttsaudio', 'aud',
 ] as const satisfies readonly CardAction[]
 
 /** 網頁處理的動作。An action the web handles. */
@@ -152,6 +152,7 @@ export function parseItemRef(raw: string): { index: number; fingerprint: string 
  *   `pend`：劃掉（直接做，可以取消劃掉）；`pmask`：切換內文遮名字；`ptopic`：AI 分析與話題。
  * - `del`：刪掉口說卡的一筆（先確認，帶上看到的那一筆）；`addaudio`：加音檔對話框，預選那個位置。
  * - `ttsaudio`：AI 語音對話框（選角色、生成、試聽、存進卡片）。
+ * - `aud`：長按卡面語音頭像，刪掉那段語音（先確認，帶上看到的那段）；參考回答的位置是 `{回答}_{語音}`。
  * Card_ID 對不上目前的筆記、欄位壞掉時是錯誤（這時已經攔下，不會再開 TG）。
  * Plans what the web does for a deep link, the same as TG does.
  * @param link - 拆開的連結。The link.
@@ -254,12 +255,52 @@ export function planDeepLink(link: DeepLink, context: DeepLinkContext): DeepLink
       if (state && state.error !== null) return { kind: 'error', message: broken(field, state.error) }
       return hasField(field) ? { kind: 'tts-audio', field, index } : { kind: 'error', message: STALE }
     }
+    case 'aud':
+      return planDeleteAudio(lists, field, index)
     default: {
       // 名單內的動作都要有處理：漏寫時這裡的型別檢查不過
       const unhandled: never = action
       return { kind: 'error', message: `${NO_EFFECT}（${String(unhandled)}）` }
     }
   }
+}
+
+/** 欄位的語音放在參考回答裡（`References`、`References_XX`），和後端 `audio_actions.in_references` 相同。 */
+const inReferences = (field: string) => field === 'References' || field.startsWith('References_')
+
+/** 是不是一般的物件（不是陣列、不是 null）。Whether a value is a plain object. */
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * `aud`（長按卡面語音頭像）：找出那段語音，確認後以 `delete_audio` 刪掉（和 TG 的語音選單相同）。
+ * Plans deleting the clip a long-pressed avatar points at.
+ * @param lists - 筆記的 JSON 欄位。The note's JSON fields.
+ * @param field - 欄位。The field.
+ * @param index - 連結上的位置：`k`，參考回答的欄位是 `{回答}_{語音}`。The position on the link.
+ * @returns 要做的事。The plan.
+ */
+function planDeleteAudio(lists: NonNullable<GenericNoteDetail['json_fields']>, field: string, index: string): DeepLinkPlan {
+  const title = speakingFieldTitle(field)
+  const match = inReferences(field) ? /^(\d+)_(\d+)$/.exec(index) : /^(\d+)$/.exec(index)
+  const state = lists[field]
+  if (!match || !state) return { kind: 'error', message: STALE }
+  if (state.error !== null) return { kind: 'error', message: broken(field, state.error) }
+  const position = Number(match[1])
+  const audioIndex = match[2] === undefined ? null : Number(match[2])
+  const holder = state.items[position]
+  const clip = audioIndex === null ? holder : isRecord(holder) && Array.isArray(holder.audios) ? holder.audios[audioIndex] : undefined
+  if (!isRecord(clip)) return { kind: 'error', message: '這段語音已經不在了（卡面可能還沒更新），請重新整理卡片後再試。' }
+  const speaker = typeof clip.speaker === 'string' && clip.speaker ? clip.speaker : '（未填）'
+  const answer = audioIndex !== null && isRecord(holder) && typeof holder.content === 'string' ? `\n回答：${holder.content}` : ''
+  return { kind: 'run', request: {
+    action: 'delete_audio', params: deleteAudioParams(field, position, audioIndex, clip), label: '刪除語音',
+    success: `已刪除${title}的語音（${speaker}）`,
+    confirm: {
+      title: `刪除${title}的語音`, message: `確定要刪除這段語音嗎？此操作無法復原。\n說話者：${speaker}${answer}`,
+      confirmLabel: '刪除', destructive: true,
+    },
+  } }
 }
 
 /**
