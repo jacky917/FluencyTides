@@ -1693,12 +1693,15 @@ cd /root/fluencytides-v2 && GIT_SHA=c35a664 docker compose -f compose-llm-servic
 | 容器 | `fluencytides-v2-backend` | `fluencytides-v2-frontend` |
 | 映像 | `fluencytides-v2/backend:d31ff00` | `fluencytides-v2/frontend:d31ff00` |
 | 網址（區網） | `http://192.168.50.172:18000` | `http://192.168.50.172:18080` |
+| 網址（外網） | 沒有開 | `https://ft-dev.jacky917.com`（2026-12-05 加的 Cloudflare 隧道紀錄，指到 `localhost:18080`，前面有 Zero Trust） |
 | 設定 | 正式的 `backend/.env`（只讀，不改）加上 `/DATA/AppData/FluencyTides-v2/backend/override.env` | `API_SECRET_KEY` 從 2026-12-05 起有值（見 §14.7 最後），前端由 `/DATA/AppData/FluencyTides-v2/frontend/api-key.env` 帶同一把 |
 | log | `/DATA/AppData/FluencyTides-v2/backend/logs` | |
 
 `override.env` 蓋掉的鍵：`TG_BOT_TOKEN`、`TG_WEBHOOK_DOMAIN` 設成空的（有 token 就會改到正式 bot 的 webhook）；`LLM_SERVICE_URL=http://llm-service:8100`、`LLM_SERVICE_API_KEY` 指到測試用的 LLM 服務；`STT_LLM_MODEL_NAME=gemini-3.1-flash-lite`。`TG_ADMIN_CHAT_ID` 不能設成空字串（是整數欄位，後端會起不來），token 空著就不會發警報，所以沒有蓋它。
 
 前端的 nginx 寫死轉給 `fluencytides-backend`；測試後端在 `fluencytides_v2_net` 上的別名就是這個，所以測試前端只會轉到測試後端。
+
+外網只開前端：網頁打的 `/api` 由前端的 nginx 轉給測試後端，和網頁同一個網址，後端不需要自己的隧道紀錄。加 `ft-dev.jacky917.com` 時伺服器上沒有要改的設定：nginx 不看 Host，後端沒有檢查 Host，CORS 只放行 `localhost:5173`（同網址的請求用不到），`TG_WEBHOOK_DOMAIN` 是空的。
 
 驗過的：
 
