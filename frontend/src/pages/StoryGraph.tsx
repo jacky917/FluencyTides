@@ -165,20 +165,22 @@ export default function StoryGraph() {
 
   return (
     <div className={cn('flex flex-col gap-2', PAGE_HEIGHT)}>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <h2 className="mr-2 text-xl font-bold tracking-tight">{m.titles['zh-Hant'] ?? m.titles['ja-JP'] ?? m.game_id}</h2>
+      {/* 手機寬度排成兩列：標題＋聲音＋主題、搜尋＋卡片篩選（用 order 換位、空的 basis-full 換列）；寬螢幕照原順序 */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-2">
+        <h2 className="order-1 min-w-0 flex-1 truncate text-xl font-bold tracking-tight sm:order-none sm:mr-2 sm:flex-none">{m.titles['zh-Hant'] ?? m.titles['ja-JP'] ?? m.game_id}</h2>
+        <div className="order-3 basis-full sm:hidden" aria-hidden="true" />
         {cardTypes.length > 0 && (
-          <select className={cn("h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={params.kind ?? ''} aria-label="卡片類型篩選"
+          <select className={cn("order-5 h-8 shrink-0 rounded-md border bg-background px-2 text-sm sm:order-none", FIELD_FOCUS)} value={params.kind ?? ''} aria-label="卡片類型篩選"
             onChange={(e) => update({ kind: e.target.value || null })}>
             <option value="">全部卡片</option>
             {cardTypes.map((t) => <option key={t.card_type} value={t.card_type}>{t.label}</option>)}
           </select>
         )}
         {cardTypes.length > 0 && (
-          <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); update({ verb: verbInput.trim() }) }}>
-            <div className="relative">
+          <form className="order-4 flex min-w-0 flex-1 items-center gap-1 sm:order-none sm:flex-none" onSubmit={(e) => { e.preventDefault(); update({ verb: verbInput.trim() }) }}>
+            <div className="relative min-w-0 flex-1 sm:flex-none">
               <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-muted-foreground" />
-              <input className={cn("h-8 w-40 rounded-md border bg-background pl-7 pr-7 text-sm", FIELD_FOCUS)} list="story-verbs" placeholder="搜尋動詞（例：見る）"
+              <input className={cn("h-8 w-full rounded-md sm:w-40 border bg-background pl-7 pr-7 text-sm", FIELD_FOCUS)} list="story-verbs" placeholder="搜尋動詞（例：見る）"
                 value={verbInput} onChange={(e) => setVerbInput(e.target.value)} aria-label="搜尋動詞"
                 onBlur={() => verbInput.trim() !== params.verb && update({ verb: verbInput.trim() })} />
               {params.verb && (
@@ -203,19 +205,19 @@ export default function StoryGraph() {
           </form>
         )}
         {annotations.isError && (
-          <span role="alert" className="flex items-center gap-1 text-xs text-destructive"
+          <span role="alert" className="order-6 flex items-center gap-1 text-xs text-destructive sm:order-none"
             title={describeApiError(annotations.error).message}>
             <AlertTriangle className="h-3.5 w-3.5" />卡片統計與動詞搜尋讀取失敗（不是沒有卡）
           </span>
         )}
         {themeFailed && (
-          <span role="alert" className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+          <span role="alert" className="order-6 flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400 sm:order-none">
             <AlertTriangle className="h-3.5 w-3.5" />主題 {themeId} 讀取失敗，暫用預設主題
           </span>
         )}
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+        <div className="order-2 ml-auto flex min-w-0 items-center gap-2 sm:order-none">
           <StoryAudioControl bgm={bgm} voices={m.capabilities.voices === true} />
-          <select className={cn("h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={themeId} aria-label="主題"
+          <select className={cn("h-8 min-w-0 max-w-[9rem] rounded-md border bg-background px-2 text-sm sm:max-w-none", FIELD_FOCUS)} value={themeId} aria-label="主題"
             onChange={(e) => choose(e.target.value === m.default_theme ? null : e.target.value)}>
             {(themes.data ?? [{ id: themeId, label: themeId }]).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select>

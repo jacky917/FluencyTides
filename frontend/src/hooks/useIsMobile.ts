@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react'
 const MOBILE_BREAKPOINT = 768
 
 /**
- * 視窗是否比 `md` 窄；視窗大小改變時更新。
- * Whether the viewport is narrower than `md`, updated on resize.
- * @returns 是否為手機寬度。Whether the viewport is mobile-sized.
+ * 視窗是否比斷點窄（預設 `md`）；視窗大小改變時更新。
+ * Whether the viewport is narrower than a breakpoint (`md` by default), updated on resize.
+ * @param breakpoint - 斷點寬度（px），例 640 是 Tailwind `sm`。The breakpoint width in px.
+ * @returns 是否比斷點窄。Whether the viewport is narrower.
  */
-export function useIsMobile(): boolean {
-  const query = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`
+export function useIsMobile(breakpoint: number = MOBILE_BREAKPOINT): boolean {
+  const query = `(max-width: ${breakpoint - 1}px)`
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)
 
   useEffect(() => {
