@@ -34,6 +34,7 @@ from app.schemas.story import EdgeEffect, SavesConfig, StoryEdge, StoryGraph, St
 from app.services.story.assets import StoryAssetStore, safe_key_parts  # noqa: E402
 from app.services.story.errors import StoryAssetUnavailableError  # noqa: E402
 from app.services.story.graph_index import GraphIndex  # noqa: E402
+from app.services.story.registry import get_story_game  # noqa: E402
 from app.services.story.repository import BuildRecord, CardLink, LineBgm, LineRecord  # noqa: E402
 from app.services.story.service import StoryService  # noqa: E402
 from scripts.story.common.scene_graph import build_story_graph  # noqa: E402
@@ -199,6 +200,18 @@ def test_games_and_manifest(setup):
     assert manifest["build_id"] == 7
     assert [s["id"] for s in manifest["save_slots"]] == ["quick", "1"]
     assert manifest["route_presets"] == ["nene"] and manifest["default_theme"] == "sabbat-night"
+
+
+def test_default_theme_falls_back_to_the_adapter(setup, monkeypatch):
+    client, repo, _ = setup
+    assert get_story_game("DracuRiot").default_theme == "dracu-night"
+    repo.config = {k: v for k, v in CONFIG.items() if k != "default_theme"}
+    assert client.get(BASE).json()["default_theme"] is None
+    monkeypatch.setattr(get_story_game(GAME), "default_theme", "dracu-night")
+    assert client.get(BASE).json()["default_theme"] == "dracu-night"
+    # 上線版本的設定優先於適配器
+    repo.config = CONFIG
+    assert client.get(BASE).json()["default_theme"] == "sabbat-night"
 
 
 def test_unknown_game_is_404(setup):

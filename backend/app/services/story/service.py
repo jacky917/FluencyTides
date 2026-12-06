@@ -226,6 +226,10 @@ class StoryService:
 
         回傳一款遊戲上線版本的 manifest。
 
+        ``default_theme`` comes from the build config, or from the game adapter when the config names none.
+
+        ``default_theme`` 取自上線版本的設定；設定沒有指定時取遊戲適配器的。
+
         Args:
             game_id: the game id
                 遊戲代號
@@ -249,7 +253,8 @@ class StoryService:
             card_types=config.annotations.cards.card_types if config.annotations.cards else [],
             save_slots=config.saves.slots if config.saves and caps.saves else [],
             save_install_hint=config.saves.install_hint if config.saves else None,
-            route_presets=list(config.route_presets), default_theme=config.default_theme, stats=build.stats)
+            route_presets=list(config.route_presets),
+            default_theme=config.default_theme or get_story_game(game_id).default_theme, stats=build.stats)
 
     async def graph(self, game_id: str, build_id: int | None) -> tuple[int, dict[str, Any]]:
         """Return the whole graph of a build.
