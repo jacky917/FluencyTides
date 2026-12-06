@@ -1,14 +1,17 @@
-"""Game adapter for 《ドラクリオット！》 (DracuRiot!): only the asset location and default theme so far.
+"""Game adapter for 《ドラクリオット！》 (DracuRiot!): only the differences from the default.
 
-《ドラクリオット！》的遊戲適配器：目前只有素材的位置與預設主題。
+《ドラクリオット！》的遊戲適配器：只放和預設不同的部分。
 
-The game has no story flowchart yet, but the card scripts find its voices and avatars through the adapter's
-``asset_root()``, so it is registered with its vendor. Its flowchart theme is ``dracu-night`` (紅月之夜), set here
-because no build config exists yet. Flowchart-specific behavior is added here when its extractor is written.
+- The flowchart theme is ``dracu-night`` (紅月之夜); a build config that names a theme still wins.
+- Saves use the default variables: the branch flags set along the path (``SetBranchFlags("com03*select3", 1)``,
+  the ``effects`` of choice links) are ``f`` variables with the same keys in a real save. The route counters
+  (``miu_flag`` and so on) and ``sel3_azu``-style flags are also in ``f`` but are not in the corpus, so a save
+  does not carry them (see docs/wip/dracu_riot_flowchart_FEAT_2026-12-06.md).
 
-這款遊戲還沒有劇情流程圖，但建卡腳本靠適配器的 ``asset_root()`` 找語音與頭像，所以先註冊它的廠商。
-流程圖主題是 ``dracu-night``（紅月之夜），因為還沒有上線版本的設定，所以設在這裡。
-流程圖專屬的行為等寫擷取器時再加在這裡。
+- 流程圖主題是 ``dracu-night``（紅月之夜）；上線版本的設定有指定主題時以設定為準。
+- 存檔用預設的變數：路徑上設定的分歧旗標（``SetBranchFlags("com03*select3", 1)``，選項連接的 ``effects``）
+  就是真實存檔 ``f`` 裡同名的變數。路線計數（``miu_flag`` 等）與 ``sel3_azu`` 這類旗標也在 ``f`` 裡，
+  但語料庫沒有，所以存檔不帶（見 docs/wip/dracu_riot_flowchart_FEAT_2026-12-06.md）。
 """
 
 from __future__ import annotations

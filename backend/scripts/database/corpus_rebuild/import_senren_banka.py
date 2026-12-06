@@ -51,6 +51,10 @@ GAME_PROFILE = {
     "avatar_dir": "avatars",
     "legacy_source": None,
 }
+#: ``game_profiles`` 的欄位，依 INSERT 的順序；profile 依名稱取值，不依 dict 的順序。
+#: The ``game_profiles`` columns in INSERT order; profile values are taken by name.
+PROFILE_COLUMNS = ("game_id", "title_ja_jp", "title_zh_hant", "engine", "languages", "voice_dir", "avatar_dir",
+                   "legacy_source")
 #: 壓縮後素材的資料夾（docs/wip/game_assets_layout_FEAT_2026-12-06.md D2），從 repo 根目錄算；
 #: 在 worktree 裡跑時 build 不在那裡，要用 --material 指定。
 #: The compressed-asset folder, from the repo root; pass --material when running in a worktree.
@@ -345,38 +349,43 @@ def _insert(cur, table: str, rows: list[dict], json_cols: tuple[str, ...] = ()) 
         cur.executemany(sql, data[i:i + 2000])
 
 
-def references(cur) -> dict[str, int]:
-    """這款遊戲的台詞被紀錄表引用的筆數。Rows in record tables that reference this game's content."""
-    ids = f"SELECT id FROM game_lines WHERE game_id = '{GAME_ID}'"
+def references(cur, game_id: str = GAME_ID) -> dict[str, int]:
+    """這款遊戲的台詞被紀錄表引用的筆數。Rows in record tables that reference this game's content.
+
+    ``game_id`` 來自匯入器的 profile（不是使用者輸入）；仍先確認只有英數字，再放進 SQL。
+    """
+    if not game_id.isalnum():
+        raise SystemExit(f"❌ game_id 只能是英數字：{game_id!r}")
+    ids = f"SELECT id FROM game_lines WHERE game_id = '{game_id}'"
     out = {}
     for name, sql in (
-        ("card_gen_log", f"SELECT COUNT(*) FROM card_gen_log WHERE game_id = '{GAME_ID}'"),
-        ("nlp_line_terms", f"SELECT COUNT(*) FROM nlp_line_terms WHERE game_id = '{GAME_ID}'"),
+        ("card_gen_log", f"SELECT COUNT(*) FROM card_gen_log WHERE game_id = '{game_id}'"),
+        ("nlp_line_terms", f"SELECT COUNT(*) FROM nlp_line_terms WHERE game_id = '{game_id}'"),
         ("nlp_line_readings", f"SELECT COUNT(*) FROM nlp_line_readings WHERE line_id IN ({ids})"),
         ("rel_links", "SELECT COUNT(*) FROM rel_links r WHERE "
-                      f"(r.src_type = 'script_line' AND r.src_id IN (SELECT CAST(id AS CHAR) FROM game_lines WHERE game_id = '{GAME_ID}')) OR "
-                      f"(r.dst_type = 'script_line' AND r.dst_id IN (SELECT CAST(id AS CHAR) FROM game_lines WHERE game_id = '{GAME_ID}'))"),
+                      f"(r.src_type = 'script_line' AND r.src_id IN (SELECT CAST(id AS CHAR) FROM game_lines WHERE game_id = '{game_id}')) OR "
+                      f"(r.dst_type = 'script_line' AND r.dst_id IN (SELECT CAST(id AS CHAR) FROM game_lines WHERE game_id = '{game_id}'))"),
     ):
         cur.execute(sql)
         out[name] = cur.fetchone()[0]
     return out
 
 
-def delete_game(cur, drop_story_builds: bool) -> None:
+def delete_game(cur, drop_story_builds: bool, game_id: str = GAME_ID) -> None:
     """依外鍵順序刪掉這款遊戲的內容表列。Delete this game's content rows in FK order."""
-    cur.execute("SELECT COUNT(*) FROM story_builds WHERE game_id = %s", (GAME_ID,))
+    cur.execute("SELECT COUNT(*) FROM story_builds WHERE game_id = %s", (game_id,))
     if cur.fetchone()[0]:
         if not drop_story_builds:
             raise SystemExit("❌ 已有這款遊戲的流程圖建置（story_builds），重匯會改變台詞 id；加 --drop-story-builds 一起刪掉")
-        cur.execute("DELETE FROM story_builds WHERE game_id = %s", (GAME_ID,))  # story_node_lines 會連帶刪除
-    cur.execute("DELETE r FROM game_line_revisions r JOIN game_lines l ON l.id = r.line_id WHERE l.game_id = %s", (GAME_ID,))
-    cur.execute("DELETE b FROM game_line_bgm b JOIN game_lines l ON l.id = b.line_id WHERE l.game_id = %s", (GAME_ID,))
-    cur.execute("DELETE FROM game_lines WHERE game_id = %s", (GAME_ID,))
-    cur.execute("DELETE FROM game_scene_links WHERE game_id = %s", (GAME_ID,))
-    cur.execute("DELETE FROM game_speakers WHERE game_id = %s", (GAME_ID,))
-    cur.execute("DELETE FROM game_bgm_tracks WHERE game_id = %s", (GAME_ID,))
-    cur.execute("DELETE s FROM game_scenes s JOIN game_script_files f ON f.file_id = s.file_id WHERE f.game_id = %s", (GAME_ID,))
-    cur.execute("DELETE FROM game_script_files WHERE game_id = %s", (GAME_ID,))
+        cur.execute("DELETE FROM story_builds WHERE game_id = %s", (game_id,))  # story_node_lines 會連帶刪除
+    cur.execute("DELETE r FROM game_line_revisions r JOIN game_lines l ON l.id = r.line_id WHERE l.game_id = %s", (game_id,))
+    cur.execute("DELETE b FROM game_line_bgm b JOIN game_lines l ON l.id = b.line_id WHERE l.game_id = %s", (game_id,))
+    cur.execute("DELETE FROM game_lines WHERE game_id = %s", (game_id,))
+    cur.execute("DELETE FROM game_scene_links WHERE game_id = %s", (game_id,))
+    cur.execute("DELETE FROM game_speakers WHERE game_id = %s", (game_id,))
+    cur.execute("DELETE FROM game_bgm_tracks WHERE game_id = %s", (game_id,))
+    cur.execute("DELETE s FROM game_scenes s JOIN game_script_files f ON f.file_id = s.file_id WHERE f.game_id = %s", (game_id,))
+    cur.execute("DELETE FROM game_script_files WHERE game_id = %s", (game_id,))
 
 
 def _next_id(cur, table: str, col: str) -> int:
@@ -384,21 +393,37 @@ def _next_id(cur, table: str, col: str) -> int:
     return cur.fetchone()[0]
 
 
-def write(c: Content, database: str, drop_story_builds: bool) -> dict:
-    """寫入（單一交易）。Write everything in one transaction."""
+def write(c: Content, database: str, drop_story_builds: bool, profile: dict | None = None) -> dict:
+    """寫入（單一交易）。Write everything in one transaction.
+
+    ``profile`` 是 ``game_profiles`` 的一列，預設是千戀＊萬花；其他遊戲的匯入器（例 ``import_dracu_riot``）
+    傳自己的，刪除、引用檢查與寫入都只碰那款遊戲。
+    ``profile`` defaults to Senren*Banka; other importers pass their own.
+    """
+    profile = GAME_PROFILE if profile is None else profile
+    if set(profile) != set(PROFILE_COLUMNS):
+        raise SystemExit(f"❌ profile 欄位不符：缺 {sorted(set(PROFILE_COLUMNS) - set(profile))}，"
+                         f"多 {sorted(set(profile) - set(PROFILE_COLUMNS))}")
+    game_id = profile["game_id"]
+    if not c.lines:
+        raise SystemExit("❌ 沒有任何台詞，不寫入（避免清空這款遊戲）")
+    # 內容和 profile 不是同一款遊戲時，連線前就停（否則會先刪掉 profile 那款遊戲的列）
+    others = {x["game_id"] for rows in (c.files, c.speakers, c.tracks, c.links, c.lines) for x in rows} - {game_id}
+    if others:
+        raise SystemExit(f"❌ 內容的 game_id {sorted(others)} 和 profile 的 {game_id} 不同，不寫入")
     conn = connect(database)
     try:
         with conn.cursor() as cur:
-            refs = references(cur)
+            refs = references(cur, game_id)
             if any(refs.values()):
                 raise SystemExit(f"❌ 這款遊戲的台詞已被紀錄表引用，不能重匯：{refs}")
-            delete_game(cur, drop_story_builds)
+            delete_game(cur, drop_story_builds, game_id)
             cur.execute(
                 "INSERT INTO game_profiles (game_id, title_ja_jp, title_zh_hant, engine, languages, voice_dir, avatar_dir, legacy_source) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE title_ja_jp=VALUES(title_ja_jp), "
                 "title_zh_hant=VALUES(title_zh_hant), engine=VALUES(engine), languages=VALUES(languages), "
                 "voice_dir=VALUES(voice_dir), avatar_dir=VALUES(avatar_dir), legacy_source=VALUES(legacy_source)",
-                tuple(_json(v) if k == "languages" else v for k, v in GAME_PROFILE.items()))
+                tuple(_json(profile[k]) if k == "languages" else profile[k] for k in PROFILE_COLUMNS))
             off = {t: _next_id(cur, t, col) for t, col in (
                 ("game_script_files", "file_id"), ("game_scenes", "scene_id"), ("game_speakers", "speaker_id"),
                 ("game_bgm_tracks", "track_id"), ("game_scene_links", "link_id"), ("game_lines", "id"))}
@@ -417,7 +442,7 @@ def write(c: Content, database: str, drop_story_builds: bool) -> dict:
                 "speaker_id": None if x["speaker_id"] is None else x["speaker_id"] + po} for x in c.lines], ("attrs",))
             cur.executemany("INSERT INTO game_line_bgm (line_id, ord, track_id) VALUES (%s, %s, %s)",
                             [(lid + io, o, tid + to) for lid, o, tid in c.line_bgm])
-            cur.execute("SELECT COUNT(*), MIN(id), MAX(id) FROM game_lines WHERE game_id = %s", (GAME_ID,))
+            cur.execute("SELECT COUNT(*), MIN(id), MAX(id) FROM game_lines WHERE game_id = %s", (game_id,))
             n, lo_id, hi_id = cur.fetchone()
             if n != len(c.lines):
                 raise RuntimeError(f"寫入後台詞數 {n} ≠ {len(c.lines)}")
