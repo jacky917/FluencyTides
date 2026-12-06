@@ -386,7 +386,7 @@ class _Media:
 
 def test_synthesize_checks_a_client_style_and_runs_a_job():
     service = JobService()
-    style = {"kind": "voicepeak", "segments": [{"emotions": {"tsukkomi": 0.6}}, {"emotions": {}, "speed": 0.9}]}
+    style = {"kind": "voicepeak", "segments": [{"emotions": {"tsukkomi": 0.6}}, {"emotions": {}, "speed": -20}]}
     audio = run(tts_service.synthesize(MASTER, "voicepeak:maki", style=style, registry=voicepeak_registry(service), media=_Media()))
     assert audio.speaker == "弦巻マキ"
     (body,) = service.bodies("/v1/voicepeak/jobs")
@@ -505,8 +505,10 @@ def test_api_recommend_style(client, vp_registry, two_sentences):
     assert body["style"] == {
         "kind": "voicepeak",
         "segments": [
-            {"emotions": {"tsukkomi": 0.65}, "speed": 1.1, "pitch": 20.0, "pause": 1.0, "volume": 1.0},
-            {"emotions": {"amayakashi": 0.4}, "speed": 1.0, "pitch": 0.0, "pause": 1.0, "volume": 1.0},
+            # The LLM's engine values (speed 1.1, pitch 20) reach the web on the -100～+100 scale.
+            # LLM 給的引擎值（語速 1.1、音高 20）以 -100～+100 的刻度交給網頁。
+            {"emotions": {"tsukkomi": 0.65}, "speed": 10.0, "pitch": 6.66666667, "pause": 0.0, "volume": 0.0},
+            {"emotions": {"amayakashi": 0.4}, "speed": 0.0, "pitch": 0.0, "pause": 0.0, "volume": 0.0},
         ],
     }
     prompt = llm.generate_structured_data.await_args.kwargs["user_prompt"]
@@ -546,7 +548,7 @@ def test_api_synthesize_with_style(client, vp_registry, vp_service, mp3, two_sen
         {"kind": "other", "segments": [{}, {}]},
         {"kind": "voicepeak", "segments": [{}]},
         {"kind": "voicepeak", "segments": [{"emotions": {"genki": 0.5}}, {}]},
-        {"kind": "voicepeak", "segments": [{"speed": 9}, {}]},
+        {"kind": "voicepeak", "segments": [{"speed": 150}, {}]},
     ],
 )
 def test_api_synthesize_rejects_a_bad_style(client, vp_registry, vp_service, mp3, two_sentences, style):

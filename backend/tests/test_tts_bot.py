@@ -784,7 +784,9 @@ def test_a_recommendation_is_shown_and_then_used(vp, monkeypatch):
     assert texts_sent[0] == "⏳ 推薦念法中…（弦巻マキ）"
     shown = cb.message.edit_text.await_args
     assert "念法建議（弦巻マキ）" in shown.args[0]
-    assert "喜び 0.4／話速 1.05、ピッチ +20" in shown.args[0] and "💬 初次見面，帶點開心。" in shown.args[0]
+    # The LLM's speed 1.05 and pitch 20 are shown on the -100～+100 scale (+5, +6.67 → +7).
+    # LLM 給的語速 1.05、音高 20 以 -100～+100 的刻度顯示（+5、+6.67 → +7）。
+    assert "喜び 0.4／話速 +5、ピッチ +7" in shown.args[0] and "💬 初次見面，帶點開心。" in shown.args[0]
     fid = flow.flow_id
     assert [data for _, data in buttons(shown.kwargs["reply_markup"])] == [
         f"tts:{fid}:go", f"tts:{fid}:plain:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
@@ -796,6 +798,9 @@ def test_a_recommendation_is_shown_and_then_used(vp, monkeypatch):
     assert sent(cb.message.edit_text)[0] == "⏳ 生成語音中…（弦巻マキ，帶念法）"
     [job] = vp.bodies("/v1/voicepeak/jobs")
     assert job["voice"] == "maki"
+    # The stored style went through the shown scale and back: the job reads the LLM's own values.
+    # 存著的念法經過顯示刻度再換回來：job 念的是 LLM 原本的數值。
+    assert {key: job["blocks"][0][key] for key in ("speed", "pitch")} == {"speed": 1.05, "pitch": 20.0}
     assert vp.count("/v1/audio/speech") == 0
     assert flow.state.action == TTSPhase.PREVIEW
     assert "style" not in flow.state.extra and flow.state.extra["style_on"] == "1"

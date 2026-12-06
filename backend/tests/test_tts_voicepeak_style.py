@@ -19,7 +19,10 @@ from app.infrastructure.tts.engines.voicepeak import (
     VoicePeakSegment,
     VoicePeakSettings,
     VoicePeakStyle,
+    _Range,
+    from_display,
     label_of,
+    to_display,
 )
 from app.infrastructure.tts.errors import TTSEngineError
 from app.infrastructure.tts.retry import run_with_retry
@@ -45,6 +48,7 @@ CATALOG = {
 
 JOB = "df95f478-2021-4b9b-9d0f-5031fa44af76"
 TWO = ["もう、何やってるの！", "仕方ないなあ。"]
+ONE = TWO[:1]
 
 
 class JobService:
@@ -262,11 +266,44 @@ def test_parse_logs_the_sentences_it_fills_with_defaults(caplog):
 
 def test_check_reads_back_its_own_json_and_fills_left_out_parameters():
     engine = engine_for(JobService())
-    data = {"kind": "voicepeak", "segments": [{"emotions": {"tsukkomi": 0.6}, "pitch": 30}, {}]}
+    # Clients send the parameters on the -100～+100 scale: pitch +10 is a tenth of the way to 300, speed -50 is
+    # halfway down to 0.5.
+    # 用戶端送的參數是 -100～+100 的刻度：音高 +10 是往 300 走十分之一，語速 -50 是往 0.5 走一半。
+    data = {"kind": "voicepeak", "segments": [{"emotions": {"tsukkomi": 0.6}, "pitch": 10, "speed": -50}, {}]}
     checked = run(engine.check_style("maki", TWO, data))
-    assert checked.segments[0] == segment({"tsukkomi": 0.6}, pitch=30.0)
+    assert checked.segments[0] == segment({"tsukkomi": 0.6}, pitch=30.0, speed=0.75)
     assert checked.segments[1] == segment()
     assert run(engine.check_style("maki", TWO, checked.to_json())) == checked
+
+
+def test_to_json_shows_the_parameters_on_a_scale_centred_on_the_default():
+    shown = style(segment({"happy": 0.2}, speed=0.75, pitch=-150.0, pause=2.0, volume=1.0)).to_json()
+    assert shown == {
+        "kind": "voicepeak",
+        "segments": [{"emotions": {"happy": 0.2}, "speed": -50.0, "pitch": -50.0, "pause": 100.0, "volume": 0.0}],
+    }
+
+
+def test_an_engine_value_survives_the_round_trip_through_the_shown_scale():
+    engine = engine_for(JobService())
+    tuned = style(segment(speed=0.95, pitch=20.0, pause=1.1, volume=0.35))
+    assert run(engine.check_style("maki", ONE, tuned.to_json())).segments == tuned.segments
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [(1.0, 0.0), (0.5, -100.0), (2.0, 100.0), (0.75, -50.0), (1.5, 50.0), (0.95, -10.0), (1.1, 10.0)],
+)
+def test_the_shown_scale_puts_the_default_in_the_middle_of_an_uneven_range(value, shown):
+    span = _Range(0.5, 2.0, 1.0)
+    assert to_display(value, span, 1.0) == shown
+    assert from_display(shown, span, 1.0) == value
+
+
+def test_a_default_at_the_end_of_its_range_leaves_that_side_flat():
+    span = _Range(1.0, 2.0, 1.0)
+    assert to_display(1.0, span, 1.0) == 0.0
+    assert from_display(-60.0, span, 1.0) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -278,7 +315,8 @@ def test_check_reads_back_its_own_json_and_fills_left_out_parameters():
         ({"kind": "voicepeak", "segments": [{"emotions": {"genki": 0.5}}, {}]}, "沒有「元気」"),
         ({"kind": "voicepeak", "segments": [{"emotions": {"happy": 1.5}}, {}]}, "第 1 句的「喜び」要在 0～1 之間"),
         ({"kind": "voicepeak", "segments": [{"emotions": {"happy": True}}, {}]}, "「喜び」"),
-        ({"kind": "voicepeak", "segments": [{}, {"pitch": 400}]}, "第 2 句的「ピッチ」要在 -300～300 之間"),
+        ({"kind": "voicepeak", "segments": [{}, {"pitch": 400}]}, "第 2 句的「ピッチ」要在 -100～+100 之間"),
+        ({"kind": "voicepeak", "segments": [{}, {"speed": True}]}, "第 2 句的「話速」要在 -100～+100 之間"),
     ],
 )
 def test_check_refuses_what_does_not_fit_instead_of_correcting_it(data, words):
@@ -296,7 +334,9 @@ def test_the_summary_lists_only_what_is_adjusted():
     lines = engine.style_summary(
         style(segment({"happy": 0.2, "tsukkomi": 0.6}, speed=1.1, pitch=30.0), segment(), segment(pitch=-20.0))
     )
-    assert lines == ["ツッコミ 0.6、喜び 0.2／話速 1.1、ピッチ +30", "", "ピッチ -20"]
+    # Parameters are shown on the -100～+100 scale as signed whole numbers (pitch -20 is -6.67, shown as -7).
+    # 參數以 -100～+100 的刻度顯示成帶正負號的整數（音高 -20 是 -6.67，顯示 -7）。
+    assert lines == ["ツッコミ 0.6、喜び 0.2／話速 +10、ピッチ +10", "", "ピッチ -7"]
 
 
 def test_a_style_knows_whether_it_changes_anything():
