@@ -3,11 +3,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { AddAudioDialog } from '../components/notes/AddAudioDialog'
+import { AudioMenuDialog } from '../components/notes/AudioMenuDialog'
 import { TtsAudioDialog } from '../components/notes/TtsAudioDialog'
 import { ConfirmDialog } from '../components/shared/ConfirmDialog'
 import { FieldChooser } from '../components/notes/FieldChooser'
 import { describeApiError, isBackendError, retryTransient } from '../lib/apiError'
-import { parseDeepLink, planDeepLink, sectionFocus, type PlannedAction } from '../lib/deepLinks'
+import { parseDeepLink, planDeepLink, sectionFocus, type AudioMenu, type PlannedAction } from '../lib/deepLinks'
 import { audioTargets, type ActionConfirm, type NoteFocus } from '../lib/noteActions'
 import type { GenericNoteDetail, HandlerInfo } from '../types/api'
 import { useNoteAction } from './useNoteAction'
@@ -28,13 +29,14 @@ type Pending =
   | { kind: 'choose-field'; title: string; fields: { name: string; title: string }[]; note: GenericNoteDetail }
   | { kind: 'add-audio'; handler: HandlerInfo; note: GenericNoteDetail; initialTarget: string }
   | { kind: 'tts-audio'; handlerName: string; noteId: number; field: string; index: string }
+  | { kind: 'audio-menu'; handler: HandlerInfo; note: GenericNoteDetail; menu: AudioMenu }
 
 /** 攔下後網頁做不到時的提示標題。The toast title when the web cannot do it. */
 const NO_EFFECT_TITLE = '這個按鈕在這裡沒有作用'
 
 /**
  * 卡面深連結在網頁的處理（§7.3）：卡面 iframe 攔下名單內的連結後交給 `handle`，這裡讀最新的筆記與 handler、
- * 比對 Card_ID，再依 `planDeepLink` 呼叫 P2 的能力（編輯視窗定位、具名動作、加音檔、AI 話題）。
+ * 比對 Card_ID，再依 `planDeepLink` 呼叫 P2 的能力（編輯視窗定位、具名動作、加音檔、「⋯」選單、AI 話題）。
  * 攔下之後就不會再開 TG，所以每一種做不到的情況都要提示。回傳的 `element` 要畫在頁面上（確認視窗等）。
  * Handles the card faces' deep links on the web; every failure is reported, since the link no longer opens TG.
  * @returns `handle` 與要畫出的對話框。The handler and the dialogs to render.
@@ -122,6 +124,9 @@ export function useCardDeepLinks({ noteId, openFields, openTopics }: CardDeepLin
             case 'tts-audio':
               setPending({ kind: 'tts-audio', handlerName, noteId, field: plan.field, index: plan.index })
               break
+            case 'audio-menu':
+              setPending({ kind: 'audio-menu', handler, note, menu: plan.menu })
+              break
             case 'topics':
               openTopics(noteId)
               break
@@ -169,6 +174,16 @@ export function useCardDeepLinks({ noteId, openFields, openTopics }: CardDeepLin
         targets={audioTargets(pending.handler, pending.note)}
         initialTarget={pending.initialTarget}
         onClose={close}
+      />
+    )
+  } else if (pending?.kind === 'audio-menu') {
+    const { handler, note, menu } = pending
+    element = (
+      <AudioMenuDialog
+        menu={menu}
+        onCancel={close}
+        onUpload={() => menu.upload !== null && setPending({ kind: 'add-audio', handler, note, initialTarget: menu.upload })}
+        onDelete={(clip) => setPending({ kind: 'confirm', handlerName: handler.name, noteId: note.note_id, request: clip.request })}
       />
     )
   } else if (pending?.kind === 'tts-audio') {

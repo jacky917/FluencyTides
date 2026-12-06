@@ -43,7 +43,7 @@ export function deepLinkStart(href: unknown): string | null {
 
 /** 後端認得的動作前綴（和 `DeepLinkParser` 相同）。The prefixes the backend knows. */
 const KNOWN_ACTIONS = [
-  'rec', 'recording', 'del', 'addaudio', 'ttsaudio', 'aud',
+  'rec', 'recording', 'del', 'addaudio', 'ttsaudio', 'aud', 'amenu',
   'pview', 'padd', 'pdel', 'pdone', 'pend', 'psec', 'pedit', 'pphoto', 'ptopic', 'pmask', 'pitm', 'pfld',
 ] as const
 
@@ -87,7 +87,7 @@ export function parseDeepLink(payload: string): DeepLink | null {
  */
 export const WEB_DEEP_LINK_ACTIONS = [
   'padd', 'psec', 'pitm', 'pdone', 'pend', 'pdel', 'pedit', 'pfld', 'pview', 'pphoto', 'ptopic', 'pmask', 'del', 'addaudio',
-  'ttsaudio', 'aud',
+  'ttsaudio', 'aud', 'amenu',
 ] as const satisfies readonly CardAction[]
 
 /** 網頁處理的動作。An action the web handles. */
@@ -113,8 +113,30 @@ export type DeepLinkPlan =
   | { kind: 'run'; request: PlannedAction }
   | { kind: 'add-audio'; initialTarget: string }
   | { kind: 'tts-audio'; field: string; index: string }
+  | { kind: 'audio-menu'; menu: AudioMenu }
   | { kind: 'topics' }
   | { kind: 'error'; message: string }
+
+/** 「⋯」選單的一段語音：按鈕文字，以及刪掉它的動作（先確認）。A clip of the more menu. */
+export interface AudioMenuClip {
+  label: string
+  request: PlannedAction & { confirm: ActionConfirm }
+}
+
+/**
+ * 卡面頭像列的「⋯」選單（`amenu`）：上傳語音、刪除語音，和 TG 的「⋯」選單相同。
+ * The more menu of an avatar row: upload a clip, delete a clip.
+ */
+export interface AudioMenu {
+  /** 標題：欄位。The heading: the field. */
+  title: string
+  /** 參考回答的欄位是那筆回答，其他是 null。The answer, for a reference field. */
+  subtitle: string | null
+  /** 加音檔對話框預選的位置（`audioTargets` 的 key）；不能上傳時是 null。Where an upload goes, or null. */
+  upload: string | null
+  /** 這一列的語音。The row's clips. */
+  clips: AudioMenuClip[]
+}
 
 /** {@link planDeepLink} 需要的資料。What {@link planDeepLink} needs. */
 export interface DeepLinkContext {
@@ -152,7 +174,8 @@ export function parseItemRef(raw: string): { index: number; fingerprint: string 
  *   `pend`：劃掉（直接做，可以取消劃掉）；`pmask`：切換內文遮名字；`ptopic`：AI 分析與話題。
  * - `del`：刪掉口說卡的一筆（先確認，帶上看到的那一筆）；`addaudio`：加音檔對話框，預選那個位置。
  * - `ttsaudio`：AI 語音對話框（選角色、生成、試聽、存進卡片）。
- * - `aud`：長按卡面語音頭像，刪掉那段語音（先確認，帶上看到的那段）；參考回答的位置是 `{回答}_{語音}`。
+ * - `aud`：舊卡面的長按語音頭像，刪掉那段語音（先確認，帶上看到的那段）；參考回答的位置是 `{回答}_{語音}`。
+ * - `amenu`：頭像列的「⋯」，打開語音選單（上傳、刪除）；參考回答的位置是回答，音檔清單是 `none`。
  * Card_ID 對不上目前的筆記、欄位壞掉時是錯誤（這時已經攔下，不會再開 TG）。
  * Plans what the web does for a deep link, the same as TG does.
  * @param link - 拆開的連結。The link.
@@ -257,6 +280,8 @@ export function planDeepLink(link: DeepLink, context: DeepLinkContext): DeepLink
     }
     case 'aud':
       return planDeleteAudio(lists, field, index)
+    case 'amenu':
+      return planAudioMenu(context, field, index)
     default: {
       // 名單內的動作都要有處理：漏寫時這裡的型別檢查不過
       const unhandled: never = action
@@ -300,6 +325,49 @@ function planDeleteAudio(lists: NonNullable<GenericNoteDetail['json_fields']>, f
       title: `刪除${title}的語音`, message: `確定要刪除這段語音嗎？此操作無法復原。\n說話者：${speaker}${answer}`,
       confirmLabel: '刪除', destructive: true,
     },
+  } }
+}
+
+/**
+ * `amenu`（頭像列的「⋯」）：這一列能不能上傳、有哪些語音可以刪（和 TG 的「⋯」選單相同）。
+ * 參考回答的欄位位置是回答的序號，音檔清單（`Prompt_Audios` 等）是 `none`。
+ * Plans the more menu of an avatar row.
+ * @param context - 目前的筆記與 handler。The note and handler.
+ * @param field - 欄位。The field.
+ * @param index - 連結上的位置。The position on the link.
+ * @returns 要做的事。The plan.
+ */
+function planAudioMenu({ note, handler }: DeepLinkContext, field: string, index: string): DeepLinkPlan {
+  const lists = note.json_fields ?? {}
+  const references = inReferences(field)
+  const fits = references ? /^\d+$/.test(index) : index === 'none'
+  const state = lists[field]
+  if (!fits || !state) return { kind: 'error', message: STALE }
+  if (state.error !== null) return { kind: 'error', message: broken(field, state.error) }
+  const position = references ? Number(index) : null
+  const holder = position === null ? null : state.items[position]
+  if (position !== null && !isRecord(holder)) {
+    return { kind: 'error', message: '這筆回答已經不在了（卡面可能還沒更新），請重新整理卡片後再試。' }
+  }
+  const clipList: unknown[] = !isRecord(holder) ? state.items : Array.isArray(holder.audios) ? holder.audios : []
+  const clips: AudioMenuClip[] = []
+  clipList.forEach((clip, j) => {
+    if (!isRecord(clip)) return
+    const plan = planDeleteAudio(lists, field, position === null ? String(j) : `${position}_${j}`)
+    if (plan.kind !== 'run' || !plan.request.confirm) return
+    const speaker = typeof clip.speaker === 'string' && clip.speaker ? clip.speaker : '（未填）'
+    clips.push({ label: `${j + 1}. ${speaker}`, request: { ...plan.request, confirm: plan.request.confirm } })
+  })
+  // 卡面的音檔清單連結用 `none`，`audioTargets` 的位置叫 `last`（和 addaudio 相同）
+  const slot = position === null ? 'last' : String(position)
+  const upload = audioTargets(handler, note).find((t) => t.field_name === field && t.index === slot)?.key ?? null
+  if (upload === null && clips.length === 0) return { kind: 'error', message: STALE }
+  const content = isRecord(holder) && typeof holder.content === 'string' ? holder.content : ''
+  return { kind: 'audio-menu', menu: {
+    title: `${speakingFieldTitle(field)}的語音`,
+    subtitle: position === null ? null : `回答 ${position + 1}：${content}`,
+    upload,
+    clips,
   } }
 }
 

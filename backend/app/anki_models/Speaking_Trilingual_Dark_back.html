@@ -15,6 +15,7 @@
 <div id="references-data-ZH" style="display:none;">{{References_ZH}}</div>
 <div id="references-data-JA" style="display:none;">{{References_JA}}</div>
 <div id="references-data-EN" style="display:none;">{{References_EN}}</div>
+<div id="title-data" style="display:none;">{{Title}}</div>
 
 <script>
     (function () {
@@ -307,6 +308,109 @@
         }
 
         // ============================
+        // 複製例句：把卡片情境與這句例句整理成純文字，方便貼到別的地方問 LLM
+        // ============================
+        var COPY_LANG_NAMES = { ZH: '中文', JA: '日文', EN: '英文' };
+        var COPY_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+        var COPIED_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>';
+        var COPY_FAILED_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>';
+
+        /**
+         * 欄位 HTML 轉純文字：換行標籤變成換行，多餘空行收成一行。
+         * 欄位裡的語音標記在腳本執行前已被 Anki 換成播放鈕（沒有文字），不必另外處理。
+         * 注意：模板裡不可出現「方括號＋sound＋冒號＋任何字＋方括號」的字樣（註解、正規表示式都不行），
+         * Anki 會把它當成語音標記去找檔案，出現「遺失檔案」（tests/test_template_sound_tags.py 會擋）。
+         */
+        function htmlToText(html) {
+            var withBreaks = String(html || '')
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/<\/(div|p|li|h[1-6])>/gi, '\n');
+            var div = document.createElement('div');
+            div.innerHTML = withBreaks;
+            return (div.textContent || '')
+                .replace(/ /g, ' ')
+                .replace(/[ \t]+\n/g, '\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        }
+
+        /** 依選擇器取元素內容的純文字；找不到時為空字串。 */
+        function fieldText(selector) {
+            var el = document.querySelector(selector);
+            return el ? htmlToText(el.innerHTML) : '';
+        }
+
+        /** 組出複製用的文字：卡片標題、情境提示、文脈、這句例句與它的說明、熟識度。 */
+        function buildCopyText(ref, suffix) {
+            var langName = COPY_LANG_NAMES[suffix] || suffix;
+            var blocks = [];
+            function add(label, text) {
+                if (text) blocks.push('【' + label + '】\n' + text);
+            }
+            add('卡片', fieldText('#title-data'));
+            add('情境提示', fieldText('.prompt-content'));
+            add('文脈', fieldText('.context-section .section-content'));
+            add('例句（' + langName + '）', htmlToText(ref.content || ''));
+            add('說明', htmlToText(ref.note ? String(ref.note) : ''));
+            var familiarity = readFamiliarity(ref);
+            if (familiarity !== null) add('熟識度', familiarity + '／9（0＝最正式，9＝最親密隨意）');
+            return '以下是我在練習的三語對話卡（中／日／英）其中一句' + langName + '例句：\n\n' + blocks.join('\n\n');
+        }
+
+        /** 寫入剪貼簿：先用 Clipboard API，不行再退回 execCommand（舊版 Anki、手機 WebView）。 */
+        function copyToClipboard(text, done) {
+            function legacyCopy() {
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;';
+                document.body.appendChild(ta);
+                ta.select();
+                ta.setSelectionRange(0, text.length);
+                var ok = false;
+                try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+                document.body.removeChild(ta);
+                return ok;
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(function () {
+                    done(true);
+                }, function () {
+                    done(legacyCopy());
+                });
+            } else {
+                done(legacyCopy());
+            }
+        }
+
+        /** 例句右上角的複製鈕；點了不會觸發外層的狀態切換。 */
+        function buildCopyButton(ref, suffix) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ref-copy-btn';
+            btn.title = '複製卡片情境與這句例句（可貼去問 LLM）';
+            btn.innerHTML = COPY_ICON;
+            var resetTimer = null;
+            btn.onclick = function (e) {
+                e.stopPropagation();
+                e.preventDefault();
+                copyToClipboard(buildCopyText(ref, suffix), function (ok) {
+                    btn.innerHTML = ok ? COPIED_ICON : COPY_FAILED_ICON;
+                    btn.classList.remove('copied', 'copy-failed');
+                    btn.classList.add(ok ? 'copied' : 'copy-failed');
+                    btn.title = ok ? '已複製' : '複製失敗';
+                    if (resetTimer) clearTimeout(resetTimer);
+                    resetTimer = setTimeout(function () {
+                        btn.innerHTML = COPY_ICON;
+                        btn.classList.remove('copied', 'copy-failed');
+                        btn.title = '複製卡片情境與這句例句（可貼去問 LLM）';
+                    }, 1500);
+                });
+            };
+            return btn;
+        }
+
+        // ============================
         // 單筆參考範本 (含語音頭像列與狀態切換)
         // ============================
         function buildReferenceItem(ref, index, suffix) {
@@ -326,6 +430,7 @@
                 '<span class="status-dot ' + statusDot + '"></span>' +
                 '<span class="ref-date">' + escapeHtml(ref.date || '') + '</span>' +
                 (familiarity === null ? '' : familiarityBar(familiarity));
+            header.appendChild(buildCopyButton(ref, suffix));
             refItem.appendChild(header);
 
             var content = document.createElement('div');
@@ -348,14 +453,17 @@
 
                 for (var j = 0; j < refAudios.length; j++) {
                     if (typeof scCreateAvatarBtn === 'function') {
-                        avatarRow.appendChild(scCreateAvatarBtn(refAudios[j], j, 'References_' + suffix, index + '_' + j));
+                        avatarRow.appendChild(scCreateAvatarBtn(refAudios[j], j));
                     }
                 }
                 if (typeof scCreateTgBtn === 'function') {
-                    var addBtn = scCreateTgBtn('addaudio', 'References_' + suffix, index, '＋', '透過 Telegram 上傳現成語音');
+                    // 「⋯」（更多）放最右邊：TG 選單裡上傳語音（語音訊息或 mp3）、刪除語音
                     var ttsBtn = scCreateTgBtn('ttsaudio', 'References_' + suffix, index, 'AI', '透過 AI TTS 生成語音');
-                    if (addBtn) avatarRow.appendChild(addBtn);
+                    // 「⋯」用內嵌 SVG 畫三個點（卡片上不能載入圖示字型；emoji 的「⋯」在各平台粗細不一）
+                    var moreIcon = '<svg class="more-icon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="2.2" fill="currentColor"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><circle cx="19" cy="12" r="2.2" fill="currentColor"/></svg>';
+                    var toolBtn = scCreateTgBtn('amenu', 'References_' + suffix, index, moreIcon, '語音管理：上傳語音（語音訊息或 mp3）、刪除語音');
                     if (ttsBtn) avatarRow.appendChild(ttsBtn);
+                    if (toolBtn) avatarRow.appendChild(toolBtn);
                 }
                 refItem.appendChild(avatarRow);
             }

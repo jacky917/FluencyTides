@@ -104,35 +104,6 @@ html, body {
     transform: scale(0.95);
 }
 
-/* 長按語音頭像 3 秒開 TG 的語音選單（刪除）：按住時外圈轉紅、慢慢變粗，滿 3 秒開選單。
-   對話卡、三語卡、兩張表達卡的樣式各有一份，改這裡時一起改 */
-.avatar-btn.lp-audio {
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
-    touch-action: pan-y;
-}
-
-/* 比播放中（.playing 的綠色脈動）優先：正在播的頭像也看得到長按的進度 */
-.avatar-btn.lp-audio.lp-active {
-    border-color: #e74c3c;
-    box-shadow: 0 0 0 5px rgba(231, 76, 60, 0.85);
-    animation: none;
-    transform: none;
-    transition: border-color 3s linear, box-shadow 3s linear;
-}
-
-.lp-reveal {
-    align-self: center;
-    padding: 1px 8px;
-    border-radius: 999px;
-    border: 1px solid #c0392b;
-    color: #f5b7b1;
-    font-size: 12px;
-    text-decoration: none;
-    white-space: nowrap;
-}
-
 /* 播放中的圓圈動畫 */
 .avatar-btn.playing {
     border-color: #2ecc71;
@@ -474,6 +445,44 @@ html, body {
 /* 9：最熱情，刻度帶一圈淡光暈 */
 .fam-9 .fam-seg.on {
     box-shadow: 0 0 5px rgba(255, 31, 61, 0.55);
+}
+
+/* 例句右上角的複製鈕：沒有熟識度時自己靠右，有的話排在刻度條右邊 */
+.ref-copy-btn {
+    margin-left: auto;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid #444;
+    border-radius: 6px;
+    background-color: transparent;
+    color: #95a5a6;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.fam-bar + .ref-copy-btn {
+    margin-left: 10px;
+}
+
+.ref-copy-btn:hover {
+    color: #ecf0f1;
+    border-color: #666;
+    background-color: #333;
+}
+
+.ref-copy-btn.copied {
+    color: #2ecc71;
+    border-color: #2ecc71;
+}
+
+.ref-copy-btn.copy-failed {
+    color: #ff4444;
+    border-color: #ff4444;
 }
 
 /* 參考範本內的語音列 */

@@ -222,6 +222,46 @@ describe('planDeepLink: speaking card', () => {
     expect(plan('aud-Answer_Audios-0-SC_1', card, coach)).toMatchObject({ kind: 'error' })
   })
 
+  it('opens the wrench menu of an avatar row: upload, and its clips to delete', () => {
+    const maki = { audio: 'maki.mp3', speaker: '弦巻マキ', avatar: '' }
+    const kou = { audio: 'kou.mp3', speaker: '水奈瀬コウ', avatar: '' }
+    const card = note(
+      { Card_ID: 'SC_1' },
+      { References: state([{ content: 'はじめまして', audios: [maki, kou] }, { content: 'Hi' }]), Prompt_Audios: state([maki]) },
+    )
+    const reference = plan('amenu-References-0-SC_1', card, coach)
+    expect(reference).toMatchObject({ kind: 'audio-menu', menu: {
+      title: expect.stringContaining('語音'), subtitle: '回答 1：はじめまして', upload: 'References:0',
+    } })
+    const clips = reference.kind === 'audio-menu' ? reference.menu.clips : []
+    expect(clips.map((clip) => clip.label)).toEqual(['1. 弦巻マキ', '2. 水奈瀬コウ'])
+    // 刪除帶上看到的那段（和長按的 aud 相同），而且先確認
+    expect(clips[1].request).toMatchObject({
+      action: 'delete_audio', params: { field_name: 'References', index: 0, audio_index: 1, expected: kou }, confirm: { destructive: true },
+    })
+    // 正面語音：位置是 none，上傳加在最後
+    const prompt = plan('amenu-Prompt_Audios-none-SC_1', card, coach)
+    expect(prompt).toMatchObject({ kind: 'audio-menu', menu: { subtitle: null, upload: 'Prompt_Audios:last' } })
+    expect(prompt.kind === 'audio-menu' && prompt.menu.clips[0].request.params).toEqual(
+      { field_name: 'Prompt_Audios', index: 0, audio_index: null, expected: maki },
+    )
+    // 沒有語音的回答只能上傳
+    expect(plan('amenu-References-1-SC_1', card, coach)).toMatchObject({ kind: 'audio-menu', menu: { upload: 'References:1', clips: [] } })
+  })
+
+  it('refuses a wrench that does not match the row', () => {
+    const card = note({ Card_ID: 'SC_1' }, { References: state([{ content: 'Hi' }]), Prompt_Audios: state([]) })
+    // 位置格式要配合欄位：參考回答是回答的序號，音檔清單是 none
+    expect(plan('amenu-References-none-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    expect(plan('amenu-Prompt_Audios-0-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    const gone = plan('amenu-References-3-SC_1', card, coach)
+    expect(gone.kind === 'error' && gone.message).toContain('已經不在')
+    expect(plan('amenu-Answer_Audios-none-SC_1', card, coach)).toMatchObject({ kind: 'error' })
+    const corrupted = note({ Card_ID: 'SC_1' }, { References: broken })
+    const result = plan('amenu-References-0-SC_1', corrupted, coach)
+    expect(result.kind === 'error' && result.message).toContain('資料格式壞了')
+  })
+
   it('opens the trilingual slots the templates link to', () => {
     const trilingual = handler('speaking_trilingual', {
       action_schemas: { add_audio: { properties: { field_name: { enum: ['Prompt_Audios', 'References_JA'] } } } },
@@ -264,6 +304,7 @@ describe('planDeepLink: every intercepted action', () => {
     addaudio: 'addaudio-References-0-PP_1',
     ttsaudio: 'ttsaudio-References-0-PP_1',
     aud: 'aud-Prompt_Audios-0-PP_1',
+    amenu: 'amenu-Prompt_Audios-none-PP_1',
   }
 
   it.each(WEB_DEEP_LINK_ACTIONS.map((action) => [action]))('routes %s', (action) => {

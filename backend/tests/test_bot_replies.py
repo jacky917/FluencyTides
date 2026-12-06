@@ -208,13 +208,14 @@ def test_card_not_found_does_not_blame_anki_being_closed():
     assert _sent(message.answer) == [texts.CARD_NOT_FOUND]
 
 
-def test_add_audio_prompt_says_only_voice_messages_work():
-    """上傳模式只收語音訊息：明說不收 mp3 檔與時限，欄位用中文名。"""
+def test_add_audio_prompt_says_voice_messages_and_audio_files_work():
+    """上傳模式收語音訊息與 mp3 等音檔：明說可以傳哪些與時限，欄位用中文名。"""
     manager = UserStateManager()
     message, _ = _start("addaudio-References-0-SC_1", manager=manager)
     [reply] = _sent(message.answer)
     _assert_tg_html(reply)
-    assert "不收 mp3" in reply and f"{settings.TG_STATE_EXPIRE_MINUTES} 分鐘" in reply
+    assert "語音訊息" in reply and "mp3" in reply and "不收" not in reply
+    assert f"{settings.TG_STATE_EXPIRE_MINUTES} 分鐘" in reply
     assert "參考範本" in reply and "SC_1" not in reply
     assert manager.get_state(CHAT_ID).action == "add_audio"
 

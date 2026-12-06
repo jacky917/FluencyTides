@@ -10,6 +10,8 @@
     { "payload": "addaudio-Prompt_Audios-JA-ST_1", "parsed": { "action": "addaudio", "field": "Prompt_Audios", "index": "JA", "card_id": "ST_1" } },
     { "payload": "aud-Prompt_Audios-1-SC_1", "parsed": { "action": "aud", "field": "Prompt_Audios", "index": "1", "card_id": "SC_1" } },
     { "payload": "aud-References_ZH-12_3-9f1c2e4a-1b2c-4d5e-8f90-123456789abc", "parsed": { "action": "aud", "field": "References_ZH", "index": "12_3", "card_id": "9f1c2e4a-1b2c-4d5e-8f90-123456789abc" } },
+    { "payload": "amenu-Prompt_Audios-none-SC_1", "parsed": { "action": "amenu", "field": "Prompt_Audios", "index": "none", "card_id": "SC_1" } },
+    { "payload": "amenu-References_JA-3-st-1786801473454-7ac961c7", "parsed": { "action": "amenu", "field": "References_JA", "index": "3", "card_id": "st-1786801473454-7ac961c7" } },
     { "payload": "ttsaudio-References-0-SC_1", "parsed": { "action": "ttsaudio", "field": "References", "index": "0", "card_id": "SC_1" } },
     { "payload": "pview-Display_Name-none-PP_20261024_123456_abcd", "parsed": { "action": "pview", "field": "Display_Name", "index": "none", "card_id": "PP_20261024_123456_abcd" } },
     { "payload": "padd-Followups_JSON-none-PP_1", "parsed": { "action": "padd", "field": "Followups_JSON", "index": "none", "card_id": "PP_1" } },

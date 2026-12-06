@@ -7,6 +7,7 @@ Handles ``/start`` (with its deep links), ``/help``, and ``/sync``. The deep lin
 - Workflow B: /start rec-{FieldName}-{Index}-{Card_ID} — start the recording evaluation flow
 - Workflow C: /start del-{FieldName}-{Index}-{Card_ID} — delete a specific JSON entry
 - /start addaudio-{FieldName}-{Index}-{Card_ID} — upload an existing audio file
+- /start amenu-{FieldName}-{Index}-{Card_ID} — the more menu of an avatar row (upload, delete a clip)
 - Person-card links (pview, padd, …) — handed to ``person_profile.handle_person_link``
 
 Workflow A (/newcard, card creation) lives in ``newcard_menu.py``.
@@ -16,6 +17,7 @@ Workflow A (/newcard, card creation) lives in ``newcard_menu.py``.
 - Workflow B: /start rec-{FieldName}-{Index}-{Card_ID} — 啟動錄音評分流程
 - Workflow C: /start del-{FieldName}-{Index}-{Card_ID} — 刪除特定 JSON 條目
 - /start addaudio-{FieldName}-{Index}-{Card_ID} — 上傳現成音檔
+- /start amenu-{FieldName}-{Index}-{Card_ID} — 頭像列的「⋯」選單（上傳、刪除一段語音）
 - 人脈卡連結（pview、padd…）— 交給 ``person_profile.handle_person_link``
 
 Workflow A（/newcard 新增卡片）在 ``newcard_menu.py``。
@@ -67,6 +69,7 @@ from app.schemas.tg.deep_link import (
     PersonLinkAction,
     RecordAudioAction,
     AddAudioAction,
+    AudioManageAction,
     TTSAudioAction,
     AudioMenuAction,
 )
@@ -101,6 +104,8 @@ async def command_start_handler(
     - rec-{FieldName}-{Index}-{Card_ID}: Workflow B, start recording
     - del-{FieldName}-{Index}-{Card_ID}: Workflow C, delete an entry
     - addaudio-{FieldName}-{Index}-{Card_ID}: upload an existing audio file
+    - amenu-{FieldName}-{Index}-{Card_ID}: the more menu of an avatar row, handled by ``audio_menu.start_audio_manage``
+    - aud-{FieldName}-{Index}-{Card_ID}: one clip's menu (old card faces), handled by ``audio_menu.start_audio_menu``
     - person-card prefixes (pview, padd, …): handled by ``person_profile.handle_person_link``
     - ttsaudio-{FieldName}-{Index}-{Card_ID}: AI voice, handled by ``tts.start_tts``
     - gen_…: reply that the feature is not available yet
@@ -113,6 +118,8 @@ async def command_start_handler(
     - rec-{FieldName}-{Index}-{Card_ID}: Workflow B 啟動錄音
     - del-{FieldName}-{Index}-{Card_ID}: Workflow C 刪除條目
     - addaudio-{FieldName}-{Index}-{Card_ID}: 上傳現成音檔
+    - amenu-{FieldName}-{Index}-{Card_ID}: 頭像列的「⋯」選單，交給 ``audio_menu.start_audio_manage``
+    - aud-{FieldName}-{Index}-{Card_ID}: 一段語音的選單（舊卡面），交給 ``audio_menu.start_audio_menu``
     - 人脈卡前綴（pview、padd…）: 交給 ``person_profile.handle_person_link``
     - ttsaudio-{FieldName}-{Index}-{Card_ID}: AI 語音，交給 ``tts.start_tts``
     - gen_…: 回覆功能尚未開放
@@ -246,21 +253,11 @@ async def command_start_handler(
             await message.answer(ANKI_UNREACHABLE)
             return
 
-        # 切換使用者狀態為 add_audio
-        chat_id = message.chat.id
-        user_state_manager.set_state(
-            chat_id,
-            UserState(
-                action="add_audio",
-                card_id=action.card_id,
-                extra={"field_name": action.field_name, "index": action.index}
-            ),
-        )
+        # 切換使用者狀態為 add_audio：收語音訊息，也收 mp3 等音檔（voice.py）
+        from app.bot.handlers.audio_menu import begin_add_audio
 
-        # 只處理 Telegram 的「語音訊息」（F.voice）；以檔案傳送的 mp3 等不會被處理，所以明說
         await message.answer(
-            f"📤 <b>上傳到{field_label(action.field_name)}</b>\n"
-            f"請傳一則語音訊息（不收 mp3 等檔案，{state_minutes()} 分鐘內有效）。"
+            begin_add_audio(user_state_manager, message.chat.id, action.card_id, action.field_name, action.index)
         )
         return
 
@@ -283,6 +280,17 @@ async def command_start_handler(
 
     if isinstance(action, GenerateCardAction):
         await message.answer("🚧 這個連結的功能尚未開放。")
+        return
+
+    if isinstance(action, AudioManageAction):
+        # 卡面頭像列的「⋯」：上傳語音、刪除其中一段
+        if note_service is None:
+            logger.error("「⋯」連結沒有注入 note_service（middleware 沒接上）")
+            await message.answer("❌ 這個連結暫時無法處理，請稍後再試。")
+            return
+        from app.bot.handlers.audio_menu import start_audio_manage
+
+        await start_audio_manage(message, anki_client, note_service, action)
         return
 
     if isinstance(action, AudioMenuAction):

@@ -92,6 +92,23 @@ class AudioMenuAction(DeepLinkAction):
     card_id: str = Field(..., description="目標 Anki Card ID")
 
 
+class AudioManageAction(DeepLinkAction):
+    """The action that opens the more menu of an avatar row (upload, or delete one of its clips).
+
+    開啟一列頭像的「⋯」選單的動作（上傳，或刪除其中一段語音）。
+
+    ``index`` is the same as the old "＋" (``addaudio``): ``none`` for an audio list, the answer's position for the
+    reference fields.
+
+    ``index`` 和舊的「＋」（``addaudio``）相同：音檔清單是 ``none``，參考回答的欄位是第幾筆回答。
+    """
+
+    action_type: Literal["audio_manage"] = "audio_manage"
+    field_name: str = Field(..., description="頭像列的欄位（例如 Prompt_Audios、References_JA）")
+    index: str = Field(..., description="音檔清單是 none；參考回答的欄位是第幾筆回答")
+    card_id: str = Field(..., description="目標 Anki Card ID")
+
+
 class PersonLinkAction(DeepLinkAction):
     """A deep link from a person profile card.
 
