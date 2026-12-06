@@ -41,4 +41,5 @@ class SabbatOfTheWitch(StoryGame):
     魔女的夜宴。
     """
 
+    vendor = "yuzusoft"
     config_model = SabbatConfig

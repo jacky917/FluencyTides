@@ -33,7 +33,7 @@ Example:
         $ python backend/scripts/fastapi_client/JP_CoreVerb/generate_child_cards.py --limit 0 --dry-run
 
     指定遊戲（預設 SabbatOfTheWitch；名稱、語音與頭像資料夾從 ``game_profiles`` 讀，
-    資料夾相對於 ``.env`` 的 ``GAME_ASSETS_ROOT``）::
+    資料夾相對於遊戲素材根目錄，也就是 ``.env`` 的 ``STORY_ASSETS_DIR`` 接上 ``story/<廠商>/<遊戲代號>``）::
 
         $ python backend/scripts/fastapi_client/JP_CoreVerb/generate_child_cards.py --limit 0 --game SabbatOfTheWitch
 """

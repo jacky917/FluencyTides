@@ -16,10 +16,10 @@ writes a build package (docs/wip/senren_banka_corpus_import_FEAT_2026-11-08.md D
 用法 / Usage::
 
     python backend/scripts/story/extractors/senren_banka.py --out build/senren_banka \\
-        --template "build/story-assets/story/SenrenBanka/templates/quick.bmp" \\
-        --thumbs "build/story-assets/story/SenrenBanka/thumbs" \\
-        --voices "build/story-assets/story/SenrenBanka/voices" \\
-        --bgm "build/story-assets/story/SenrenBanka/bgm" --enable-bgm-audio
+        --template "build/story-assets/story/yuzusoft/SenrenBanka/templates/quick.bmp" \\
+        --thumbs "build/story-assets/story/yuzusoft/SenrenBanka/thumbs" \\
+        --voices "build/story-assets/story/yuzusoft/SenrenBanka/voices" \\
+        --bgm "build/story-assets/story/yuzusoft/SenrenBanka/bgm" --enable-bgm-audio
 """
 
 from __future__ import annotations
@@ -49,15 +49,18 @@ from scripts.story.common.scene_graph import (  # noqa: E402
 
 from app.infrastructure.krkr import savestruct  # noqa: E402
 from app.schemas.story import BuildManifest  # noqa: E402
-from app.services.story.registry import get_story_game  # noqa: E402
+from app.services.story.registry import get_story_game, require_story_game  # noqa: E402
 
 GAME_ID = "SenrenBanka"
 EXTRACTOR = "senren_banka@1"
 #: 壓縮後素材的資料夾（docs/wip/game_assets_layout_FEAT_2026-12-06.md D2），從 repo 根目錄算；
 #: 在 worktree 裡跑時 build 不在那裡，要用 --material 指定。
 #: The compressed-asset folder, from the repo root; pass --material when running in a worktree.
-DEFAULT_MATERIAL = Path(__file__).resolve().parents[4] / "build" / "story-assets" / "story" / "SenrenBanka"
-TEMPLATE_KEY = f"story/{GAME_ID}/templates/quick.bmp"
+DEFAULT_MATERIAL = (Path(__file__).resolve().parents[4] / "build" / "story-assets"
+                    / require_story_game(GAME_ID).asset_root())
+#: The save template, relative to the game's asset root (the adapter's ``asset_root()``).
+#: 存檔樣板，相對於遊戲素材根目錄（適配器的 ``asset_root()``）。
+TEMPLATE_KEY = "templates/quick.bmp"
 
 TABS = [
     {"key": "common", "title": "共通", "titles": {"ja-JP": "共通", "zh-Hant": "共通"}, "order": 1, "avatar": None},
@@ -294,11 +297,8 @@ def extract(conn, out_dir: Path, material: Path, template: Path | None, thumbs: 
     get_story_game(GAME_ID).parse_config(config)  # 和匯入、API 用同一個設定模型
     manifest = BuildManifest(game_id=GAME_ID, extractor=EXTRACTOR, config=config, stats=result.stats,
                              assets={"thumbs_dir": str(thumbs) if thumbs else None,
-                                     "thumbs_prefix": f"story/{GAME_ID}/thumbs/",
                                      "voices_dir": str(voices) if voices else None,
-                                     "voices_prefix": f"story/{GAME_ID}/voices/",
-                                     "bgm_dir": str(bgm) if bgm else None,
-                                     "bgm_prefix": f"story/{GAME_ID}/bgm/"},
+                                     "bgm_dir": str(bgm) if bgm else None},
                              note=note)
     source_hash = write_package(out_dir, manifest, result.graph, result.rows,
                                 templates={TEMPLATE_KEY: template} if template else None,

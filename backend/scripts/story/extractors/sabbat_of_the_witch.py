@@ -9,11 +9,11 @@ database and writes a build package (docs/wip/story_flowchart_FEAT_2026-10-31.md
 用法 / Usage::
 
     python backend/scripts/story/extractors/sabbat_of_the_witch.py --out build/sabbat_of_the_witch \\
-        --template "build/story-assets/story/SabbatOfTheWitch/templates/quick.jpg" \\
-        --thumbs "build/story-assets/story/SabbatOfTheWitch/thumbs" \\
-        --voices "build/story-assets/story/SabbatOfTheWitch/voices"
+        --template "build/story-assets/story/yuzusoft/SabbatOfTheWitch/templates/quick.jpg" \\
+        --thumbs "build/story-assets/story/yuzusoft/SabbatOfTheWitch/thumbs" \\
+        --voices "build/story-assets/story/yuzusoft/SabbatOfTheWitch/voices"
 
-``--voices`` 是語音資料夾（``<game_lines.voice_file>.mp3``，即 ``GAME_ASSETS_ROOT`` 接上
+``--voices`` 是語音資料夾（``<game_lines.voice_file>.mp3``，即 ``STORY_ASSETS_DIR`` 接上遊戲素材根目錄與
 ``game_profiles.voice_dir``）。只記在 manifest，不算進 ``source_hash``；匯入時只上傳台詞用到的檔案。
 ``--voices`` is the voice folder; only referenced files are uploaded.
 
@@ -56,7 +56,9 @@ from app.services.story.registry import get_story_game  # noqa: E402
 GAME_ID = "SabbatOfTheWitch"
 EXTRACTOR = "sabbat_of_the_witch@1"
 TITLES_FILE = Path(__file__).with_name("sabbat_of_the_witch_titles.json")
-TEMPLATE_KEY = f"story/{GAME_ID}/templates/quick.jpg"
+#: The save template, relative to the game's asset root (the adapter's ``asset_root()``).
+#: 存檔樣板，相對於遊戲素材根目錄（適配器的 ``asset_root()``）。
+TEMPLATE_KEY = "templates/quick.jpg"
 
 TABS = [
     {"key": "common", "title": "共通", "titles": {"ja-JP": "共通", "zh-Hant": "共通"}, "order": 1, "avatar": None},
@@ -217,11 +219,8 @@ def extract(conn, out_dir: Path, template: Path | None, thumbs: Path | None, not
     get_story_game(GAME_ID).parse_config(config)  # 和匯入、API 用同一個設定模型（SabbatConfig）
     manifest = BuildManifest(game_id=GAME_ID, extractor=EXTRACTOR, config=config, stats=result.stats,
                              assets={"thumbs_dir": str(thumbs) if thumbs else None,
-                                     "thumbs_prefix": f"story/{GAME_ID}/thumbs/",
                                      "voices_dir": str(voices) if voices else None,
-                                     "voices_prefix": f"story/{GAME_ID}/voices/",
-                                     "bgm_dir": str(bgm) if bgm else None,
-                                     "bgm_prefix": f"story/{GAME_ID}/bgm/"},
+                                     "bgm_dir": str(bgm) if bgm else None},
                              note=note)
     source_hash = write_package(out_dir, manifest, result.graph, result.rows,
                                 templates={TEMPLATE_KEY: template} if template else None,

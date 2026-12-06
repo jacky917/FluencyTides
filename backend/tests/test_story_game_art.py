@@ -50,8 +50,36 @@ def test_make_art_writes_original_and_covers(tmp_path):
     assert all(image.open(p).format == "WEBP" for p in written)
     assert src.read_bytes()[:2] == b"\xff\xd8"  # 原圖不動
 
-    # 上傳成 story/<game_id>/art/<圖名>.webp，就是 API 讀的位置
+    # 上傳成 <遊戲根目錄>/art/<圖名>.webp，就是 API 讀的位置
     sink = LocalAssetSink(tmp_path / "assets")
     for p in written:
         sink.put(f"story/G/art/{p.name}", p)
     assert sorted(p.name for p in (tmp_path / "assets/story/G/art").iterdir()) == sorted(sizes)
+
+
+def test_main_uploads_under_the_game_adapters_root(tmp_path, monkeypatch):
+    """--assets 上傳到適配器的 asset_root()（有廠商一層），和 API 讀的位置一致。"""
+    image = pytest.importorskip("PIL.Image")
+    game_dir = tmp_path / "SenrenBanka"
+    (game_dir / "art" / "source").mkdir(parents=True)
+    image.new("RGB", (1920, 1080), (10, 20, 30)).save(game_dir / "art" / "source" / "key.png")
+    assets = tmp_path / "assets"
+    monkeypatch.setattr("sys.argv", ["make_game_art.py", str(game_dir), "--game", "SenrenBanka",
+                                     "--assets", f"local:{assets}"])
+    art.main()
+    uploaded = sorted(p.name for p in (assets / "story/yuzusoft/SenrenBanka/art").iterdir())
+    assert uploaded == ["cover-1280x720.webp", "cover-640x360.webp", "original.webp"]
+    assert not (assets / "story/SenrenBanka").exists()
+
+
+def test_main_refuses_to_upload_for_a_game_without_adapter(tmp_path, monkeypatch):
+    """沒有適配器就不知道廠商資料夾：產生檔案前就報錯，不會默默上傳到 story/<遊戲代號>。"""
+    game_dir = tmp_path / "NoSuchGame"
+    (game_dir / "art" / "source").mkdir(parents=True)
+    assets = tmp_path / "assets"
+    monkeypatch.setattr("sys.argv", ["make_game_art.py", str(game_dir), "--game", "NoSuchGame",
+                                     "--assets", f"local:{assets}"])
+    with pytest.raises(SystemExit, match="NoSuchGame 沒有遊戲適配器"):
+        art.main()
+    assert not assets.exists()
+    assert list((game_dir / "art").iterdir()) == [game_dir / "art" / "source"]

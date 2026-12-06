@@ -30,10 +30,11 @@ Each line also carries its BGM tracks (``CorpusLine.bgm``), loaded with one
 extra batched query per call (``iter_lines`` prefetches its whole scope
 before streaming).
 
-遊戲設定（名稱、語音與頭像資料夾）從 ``game_profiles`` 讀，資料夾相對於 ``.env`` 的
-``GAME_ASSETS_ROOT``（D9 的 H）。
-Game settings come from ``game_profiles``; directories are relative to
-``GAME_ASSETS_ROOT``.
+遊戲設定（名稱、語音與頭像資料夾）從 ``game_profiles`` 讀。資料夾是相對於這款遊戲素材根目錄的路徑
+（例 ``voices``），接在 ``STORY_ASSETS_DIR`` 與遊戲適配器的 ``asset_root()`` 後面
+（docs/wip/story_assets_vendor_layer_FEAT_2026-12-06.md D4）。
+Game settings come from ``game_profiles``; directories are relative to the
+game's asset root (``STORY_ASSETS_DIR`` / the adapter's ``asset_root()``).
 """
 
 from collections.abc import AsyncIterator, Iterable
@@ -43,7 +44,6 @@ from pathlib import Path
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.infrastructure.database.corpus_tables import (
     CORPUS_LINE_KINDS,
     GAME_BGM_TRACKS,
@@ -52,6 +52,8 @@ from app.infrastructure.database.corpus_tables import (
     GAME_PROFILES,
     GAME_SPEAKERS,
 )
+from app.infrastructure.database.story_corpus_database import story_setting
+from app.services.story.registry import find_story_game
 
 # 預設遊戲：建卡管線的 ``--game`` 預設值。Default game for the pipelines' ``--game``.
 DEFAULT_GAME_ID = "SabbatOfTheWitch"
@@ -464,8 +466,10 @@ class GameProfile:
             also the Anki media prefix.
         title_ja_jp: 日文標題；卡片上與提示詞中的遊戲名稱（原 ``JP_*_GAME_NAME_JP``）。
             Japanese title shown on cards.
-        voice_dir: 語音資料夾，相對於 ``GAME_ASSETS_ROOT``。Voice directory (relative).
-        avatar_dir: 頭像資料夾，相對於 ``GAME_ASSETS_ROOT``。Avatar directory (relative).
+        voice_dir: 語音資料夾，相對於遊戲素材根目錄（例 ``voices``）。Voice directory, relative to
+            the game's asset root.
+        avatar_dir: 頭像資料夾，相對於遊戲素材根目錄（例 ``avatars``）。Avatar directory, relative
+            to the game's asset root.
         legacy_source: 舊 ``scripts.source`` 的值。The old ``scripts.source`` value.
     """
 
@@ -493,35 +497,48 @@ class GameProfile:
 
     def voice_path(self) -> Path:
         """語音資料夾的絕對路徑。Absolute voice directory."""
-        return assets_dir(self.voice_dir, what=f"{self.game_id} 的語音資料夾")
+        return assets_dir(self.game_id, self.voice_dir, what=f"{self.game_id} 的語音資料夾")
 
     def avatar_path(self) -> Path:
         """頭像資料夾的絕對路徑。Absolute avatar directory."""
-        return assets_dir(self.avatar_dir, what=f"{self.game_id} 的頭像資料夾")
+        return assets_dir(self.game_id, self.avatar_dir, what=f"{self.game_id} 的頭像資料夾")
 
 
-def assets_dir(relative: str | None, *, what: str = "素材資料夾") -> Path:
-    """把 ``game_profiles`` 的相對資料夾接上 ``GAME_ASSETS_ROOT``。
+def assets_dir(game_id: str, relative: str | None, *, what: str = "素材資料夾") -> Path:
+    """把 ``game_profiles`` 的相對資料夾接上 ``STORY_ASSETS_DIR`` 與遊戲素材根目錄。
 
-    Join a relative ``game_profiles`` directory onto ``GAME_ASSETS_ROOT``.
+    Join a relative ``game_profiles`` directory onto ``STORY_ASSETS_DIR`` and the
+    game's asset root.
+
+    例：``STORY_ASSETS_DIR``＝``build/story-assets``、``asset_root()``＝``story/yuzusoft/SabbatOfTheWitch``、
+    ``relative``＝``voices`` → ``build/story-assets/story/yuzusoft/SabbatOfTheWitch/voices``。
+    流程圖的本機素材用的是同一個資料夾。
+    The story flowchart reads its local assets from the same folder.
 
     Args:
-        relative: 相對路徑（例 ``SabbatOfTheWitch/voices``）。Relative path.
+        game_id: 遊戲代號；用它的適配器取根目錄。The game id; its adapter gives the root.
+        relative: 相對於遊戲素材根目錄的路徑（例 ``voices``）。Path relative to the game's root.
         what: 錯誤訊息中的名稱。Name used in error messages.
 
     Returns:
         Path: 絕對路徑。The absolute path.
 
     Raises:
-        ValueError: 沒有設定 ``GAME_ASSETS_ROOT``，或資料夾欄位為空。When the root or the
-            directory is not configured.
+        ValueError: 沒有設定 ``STORY_ASSETS_DIR``、資料夾欄位為空，或這款遊戲沒有註冊適配器。
+            When ``STORY_ASSETS_DIR`` or the directory is not set, or the game has no adapter.
     """
-    root = (settings.GAME_ASSETS_ROOT or "").strip()
+    root = (story_setting("STORY_ASSETS_DIR") or "").strip()
     if not root:
-        raise ValueError("尚未設定 GAME_ASSETS_ROOT（.env 的素材根目錄），無法找到" + what)
+        raise ValueError("尚未設定 STORY_ASSETS_DIR（.env 的壓縮後素材資料夾），無法找到" + what)
     if not relative:
         raise ValueError(f"game_profiles 沒有設定{what}")
-    return Path(root) / relative
+    game = find_story_game(game_id)
+    if game is None:
+        raise ValueError(
+            f"遊戲 {game_id} 沒有遊戲適配器，不知道素材放在哪個廠商資料夾，無法找到{what}；"
+            "請在 backend/app/services/story/games/ 加一個設定 vendor 的適配器"
+        )
+    return Path(root) / game.asset_root() / relative
 
 
 def require_media_dirs(game: GameProfile) -> tuple[Path, Path]:
@@ -541,7 +558,7 @@ def require_media_dirs(game: GameProfile) -> tuple[Path, Path]:
         tuple[Path, Path]: ``(語音資料夾, 頭像資料夾)``。``(voice_dir, avatar_dir)``.
 
     Raises:
-        ValueError: 沒有設定 ``GAME_ASSETS_ROOT`` 或資料夾欄位（見 :func:`assets_dir`）。
+        ValueError: 沒有設定 ``STORY_ASSETS_DIR``、資料夾欄位，或遊戲沒有適配器（見 :func:`assets_dir`）。
             The root or a directory is not configured.
         FileNotFoundError: 資料夾不存在；訊息含遊戲代號、解析出的路徑與檢查方向。A
             directory is missing; the message names the game, path and what to check.
@@ -552,7 +569,7 @@ def require_media_dirs(game: GameProfile) -> tuple[Path, Path]:
         if not path.is_dir():
             raise FileNotFoundError(
                 f"遊戲 {game.game_id} 的{what}資料夾不存在：{path}"
-                "（請檢查 .env 的 GAME_ASSETS_ROOT 與 game_profiles 的 voice_dir / avatar_dir）"
+                "（請檢查 .env 的 STORY_ASSETS_DIR 與 game_profiles 的 voice_dir / avatar_dir）"
             )
     return voice_dir, avatar_dir
 

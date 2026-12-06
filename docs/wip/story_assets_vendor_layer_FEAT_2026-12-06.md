@@ -4,10 +4,10 @@
 |---|---|
 | **創建日期** | 2026-12-06 |
 | **性質** | 物件鍵結構調整＋資料庫改存相對路徑（一次性遷移） |
-| **狀態** | 📝 未實作（§8 Q4、Q5 待決定） |
+| **狀態** | 🚧 實作中：程式與測試完成（§5 第 1 步）；接著遷移乾跑、主機複製、本機搬移、部署（§8 Q4 待決定） |
 | **範圍** | 遊戲適配器（`app/services/story/base.py`、`games/*`）；流程圖讀素材（`app/services/story/service.py`）；`SavesConfig`；流程圖擷取、匯入、宣傳圖腳本（`backend/scripts/story/`）；建卡腳本找素材的方式（`scripts/common/database/corpus_repository.py`）；語料庫 `story_builds.config` 的 `saves.template`、`game_profiles` 的 `voice_dir`／`avatar_dir`；設定 `GAME_ASSETS_ROOT`；本機 `build\story-assets\story` 與正式機主機的素材資料夾 |
 | **不動** | 網址（`/api/v1/story/games/{game}/thumbs/{hash}` 等）與前端；檔名與檔案內容；原版的 NAS 結構（`Y:\ゆずソフト - 素材\<遊戲>\`，見 `game_assets_layout_FEAT_2026-12-06.md` D1） |
-| **PR / 進度** | 尚未開始 |
+| **PR / 進度** | 分支 `docs/game-assets-layout`，尚未開 PR |
 | **關聯文件** | `docs/wip/game_assets_layout_FEAT_2026-12-06.md`（壓縮後集中在 `build\story-assets\story` 的決定，本計畫改它的 D2、D3）；`docs/wip/story_flowchart_FEAT_2026-10-31.md`（物件鍵的原始設計） |
 
 ---
@@ -63,7 +63,7 @@ def asset_key(self, rel: str) -> str:
     """根物件鍵接上相對路徑：asset_key("thumbs/ab12.jpg") → story/yuzusoft/<game_id>/thumbs/ab12.jpg。"""
 ```
 
-`service.py` 的四個 `*_key` 和存檔下載都改用 `get_story_game(game_id).asset_key(...)` 組物件鍵。
+`service.py` 的四個 `*_key` 和存檔下載都改用 `get_story_game(game_id).asset_key(...)` 組物件鍵（提供素材時沒有適配器的遊戲退回預設，和以前一樣讀 `story/<遊戲代號>`）。寫入或尋找素材檔的地方（匯入、宣傳圖、建卡、擷取器的預設素材資料夾）改用 `require_story_game()`：沒有適配器就報錯，不會默默放到沒有廠商層的位置。
 
 - **選了**：適配器屬性（2026-12-06 使用者決定）。廠商是遊戲的固定屬性，跟分頁、存檔格式放在一起；不用改資料表。
 - **放棄**：`game_profiles` 加 `vendor` 欄位。要改語料庫的結構，而且後端每次組物件鍵都要先查資料庫。
@@ -106,7 +106,7 @@ STORY_ASSETS_DIR / asset_root() / voice_dir
 
 - `app/core/config.py` 刪 `GAME_ASSETS_ROOT`；`.env.example` 刪掉那一段，`STORY_ASSETS_DIR` 的說明補「建卡腳本也讀這裡」。
 - 本機 `backend/.env`：先備份，再刪 `GAME_ASSETS_ROOT`（`STORY_ASSETS_DIR` 已經是 `build\story-assets`）。正式機的 `.env` 沒有這個欄位（建卡只在本機跑），不用改。
-- `corpus_repository.py` 的 `assets_dir()` 改成接 `STORY_ASSETS_DIR`＋`get_story_game(game_id).asset_root()`；沒有適配器的遊戲報錯並說明要加適配器。錯誤訊息裡提到 `GAME_ASSETS_ROOT` 的地方一起改。
+- `corpus_repository.py` 的 `assets_dir()` 改成接 `STORY_ASSETS_DIR`＋`find_story_game(game_id).asset_root()`；沒有適配器的遊戲報錯並說明要加適配器。錯誤訊息裡提到 `GAME_ASSETS_ROOT` 的地方一起改。
 
 ### D5 遷移腳本（只做這一次）
 
@@ -115,7 +115,9 @@ STORY_ASSETS_DIR / asset_root() / voice_dir
 - `saves.template`：去掉開頭的 `story/<遊戲代號>/`。
 - `game_profiles`：`voice_dir` 改成 `voices`、`avatar_dir` 改成 `avatars`。
 - 預設乾跑，列出每一列改前改後的值；`--apply` 才寫入。
-- 寫入前把 `story_builds` 三列的 `config` 與 `game_profiles` 兩列存成 JSON 檔，附還原指令。
+- 寫入前把要改的值（改前、改後）存成 JSON 檔，附還原指令；`--restore` 只接受同一個語料庫的備份檔。
+- 每次更新都帶「目前的值必須是預期的值」的條件，對不上就整批回滾。
+- 有不認得的值時 `--apply` 不寫入、以錯誤結束。
 - 已經是相對路徑的跳過，所以重跑沒關係。
 - 退役的版本（build 1）也一起改，之後切回去才不會找不到樣板。
 - `story_builds` 只改 `saves.template`，`graph`、`stats`、`source_hash` 都不動。
@@ -144,12 +146,14 @@ STORY_ASSETS_DIR / asset_root() / voice_dir
 |---|---|
 | `app/services/story/base.py` | `StoryGame.vendor`、`asset_root()`、`asset_key()` |
 | `app/services/story/games/sabbat_of_the_witch.py`、`senren_banka.py` | `vendor = "yuzusoft"` |
+| `app/services/story/games/dracu_riot.py`（新） | ドラクリオット！的最小適配器（`vendor = "yuzusoft"`）：還沒有流程圖，但建卡腳本靠它找根目錄 |
+| `app/services/story/registry.py` | `find_story_game()`：只回傳註冊過的適配器（不退回預設）；`require_story_game()`：沒有適配器就報錯，給寫入或尋找素材檔的地方用 |
 | `app/services/story/service.py` | `thumb_key`、`art_key`、`voice_key`、`bgm_key` 與存檔下載改用 `asset_key()`；說明裡的物件鍵例子 |
 | `app/schemas/story.py` | `SavesConfig` 的說明與錯誤訊息（D2） |
 | `app/core/config.py` | 刪 `GAME_ASSETS_ROOT`（§8 Q5）；`STORY_ASSETS_DIR` 的說明 |
 | `scripts/story/extractors/*.py` | `TEMPLATE_KEY` 改相對鍵；拿掉三個 prefix；用法說明的路徑 |
-| `scripts/story/import_story_build.py` | 上傳改用 `asset_key()`；讀到舊 prefix 欄位報錯 |
-| `scripts/story/make_game_art.py` | 上傳的物件鍵改用 `asset_key()`；用法說明的路徑 |
+| `scripts/story/import_story_build.py` | 上傳改用 `asset_key()`；讀到舊 prefix 欄位報錯；要上傳素材但遊戲沒有適配器時不匯入 |
+| `scripts/story/make_game_art.py` | 上傳的物件鍵改用 `asset_key()`；沒有適配器時在產生檔案前就報錯；用法說明的路徑 |
 | `scripts/story/migrate_relative_paths.py`（新） | D5 的遷移腳本 |
 | `scripts/common/database/corpus_repository.py` | `assets_dir()` 改接 `STORY_ASSETS_DIR`＋`asset_root()`（D4）；說明與錯誤訊息 |
 | `scripts/database/corpus_rebuild/content.py`、`import_senren_banka.py` | `voice_dir`／`avatar_dir` 改成 `voices`／`avatars`；`DEFAULT_MATERIAL` 多一層 `yuzusoft` |
@@ -203,4 +207,4 @@ STORY_ASSETS_DIR / asset_root() / voice_dir
 - **Q2 資料庫存什麼**：只存遊戲根目錄底下的相對路徑（已決定，D2；2026-12-06 使用者選「A＋相對路徑」）。
 - **Q3 MinIO**：不處理（已決定，D7）。
 - **Q4 主機上的操作**：D6 第 1、5 步要在 NAS 主機上執行，由我給 sudo 指令你執行，還是你同意後我用 SSH 執行。
-- **Q5 `GAME_ASSETS_ROOT`**：建議拿掉，建卡腳本改讀 `STORY_ASSETS_DIR`（D4）。替代方案是保留，改成指向 `build\story-assets`，兩個設定同值。
+- **Q5 `GAME_ASSETS_ROOT`**：拿掉，建卡腳本改讀 `STORY_ASSETS_DIR`（D4）。2026-12-06 使用者說「開始實作」時照建議做；要保留的話，替代方案是改成指向 `build\story-assets`，兩個設定同值。

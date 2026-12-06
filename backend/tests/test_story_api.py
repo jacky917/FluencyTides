@@ -39,7 +39,9 @@ from app.services.story.service import StoryService  # noqa: E402
 from scripts.story.common.scene_graph import build_story_graph  # noqa: E402
 
 GAME = "SabbatOfTheWitch"
-TEMPLATE_KEY = f"story/{GAME}/templates/quick.jpg"
+#: 遊戲素材根目錄（適配器的 asset_root()）；資料庫的 saves.template 只存它底下的相對路徑
+ROOT = f"story/yuzusoft/{GAME}"
+TEMPLATE_KEY = "templates/quick.jpg"
 THUMB = "0123456789abcdef"
 VOICE = "meg009_001"
 MP3 = b"ID3\x03\x00fake-mp3"
@@ -169,12 +171,12 @@ def _app(service):
 def setup(tmp_path):
     # 素材根目錄是 tmp_path/assets：tmp_path 底下、根目錄之外的檔案用來測路徑跳脫
     assets = tmp_path / "assets"
-    (assets / TEMPLATE_KEY).parent.mkdir(parents=True)
-    (assets / TEMPLATE_KEY).write_bytes(_template())
-    thumb = assets / f"story/{GAME}/thumbs/{THUMB}.jpg"
+    (assets / ROOT / TEMPLATE_KEY).parent.mkdir(parents=True)
+    (assets / ROOT / TEMPLATE_KEY).write_bytes(_template())
+    thumb = assets / f"{ROOT}/thumbs/{THUMB}.jpg"
     thumb.parent.mkdir(parents=True)
     thumb.write_bytes(_jpeg(b"\x07\x07"))
-    voice = assets / f"story/{GAME}/voices/{VOICE}.mp3"
+    voice = assets / f"{ROOT}/voices/{VOICE}.mp3"
     voice.parent.mkdir(parents=True)
     voice.write_bytes(MP3)
     repo = FakeRepo()
@@ -255,7 +257,7 @@ def test_line_bgm_is_a_first_class_field(setup):
 
 
 def _bgm_files(service, *names: tuple[str, bytes]) -> Path:
-    root = service.assets.local_root / "story" / GAME / "bgm"
+    root = service.assets.local_root / ROOT / "bgm"
     root.mkdir(parents=True, exist_ok=True)
     for name, data in names:
         (root / name).write_bytes(data)
@@ -372,7 +374,7 @@ def test_thumbs(setup):
 
 def test_art(setup, tmp_path):
     client, _, service = setup
-    art = tmp_path / "assets" / f"story/{GAME}/art/cover-640x360.webp"
+    art = tmp_path / "assets" / f"{ROOT}/art/cover-640x360.webp"
     art.parent.mkdir(parents=True)
     art.write_bytes(b"RIFF....WEBP")
     for name in ("cover-640x360", "cover-640x360.webp"):
@@ -386,7 +388,7 @@ def test_art(setup, tmp_path):
     r = client.get(f"{BASE}/art/cover-1280x720")
     assert r.status_code == 404 and r.json()["error_code"] == "STORY_ASSET_NOT_FOUND"
     # 不合格式的圖名（大寫、底線、數字開頭、路徑跳脫）一律 404，不會拿去組物件鍵
-    (tmp_path / "assets" / f"story/{GAME}/secret.webp").write_bytes(b"SECRET")
+    (tmp_path / "assets" / f"{ROOT}/secret.webp").write_bytes(b"SECRET")
     for name in ("Cover", "cover_640", "1cover", "..%5Csecret", "a" * 41):
         r = client.get(f"{BASE}/art/{name}")
         assert r.status_code == 404 and b"SECRET" not in r.content
@@ -458,13 +460,13 @@ def test_safe_key_parts():
 
 def test_saves_config_rejects_unsafe_template_and_filename():
     slots = [{"id": "q", "label": "Q", "filename": "data_quick_01.jpg"}]
-    assert SavesConfig(template="story/G/templates/quick.jpg", slots=slots)
+    assert SavesConfig(template="templates/quick.jpg", slots=slots)
     for template in ("/abs/quick.jpg", "story/../x.jpg", "story\\x.jpg", "C:/x.jpg", "story//x.jpg"):
         with pytest.raises(ValidationError):
             SavesConfig(template=template, slots=slots)
     for filename in ("../data.jpg", "a/b.jpg", "a\\b.jpg", '"x".jpg', ".hidden"):
         with pytest.raises(ValidationError):
-            SavesConfig(template="story/G/q.jpg", slots=[{"id": "q", "label": "Q", "filename": filename}])
+            SavesConfig(template="templates/q.jpg", slots=[{"id": "q", "label": "Q", "filename": filename}])
 
 
 class _S3Like(Exception):
