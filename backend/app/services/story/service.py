@@ -20,6 +20,7 @@ Caching:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -99,6 +100,9 @@ BGM_FORMATS: tuple[tuple[str, str], ...] = ((".ogg", "audio/ogg"), (".mp3", "aud
 #: The first loop link of a ``.sli`` file: ``Link { From=<end>; To=<start>; ...``.
 #: ``.sli`` 的第一個循環連結：``Link { From=<終點>; To=<起點>; ...``。
 _SLI_LINK = re.compile(r"Link\s*\{\s*From\s*=\s*(\d+)\s*;\s*To\s*=\s*(\d+)\s*;")
+#: Seconds allowed for reading one ``.sli`` (see ``StoryService._bgm_loop``).
+#: 讀一個 ``.sli`` 最多等幾秒（見 ``StoryService._bgm_loop``）。
+_SLI_TIMEOUT = 3.0
 #: Database column languages as BCP 47 tags.
 #: 資料庫欄位語言 → BCP 47。
 LANG_JA, LANG_ZH = "ja-JP", "zh-Hant"
@@ -822,12 +826,14 @@ class StoryService:
         nodes = dict(await self.repo.node_opening_bgm(build.build_id))
         records = {t.code: t for t in await self.repo.bgm_tracks(game_id)}
         entry = get_story_game(game_id).title_bgm
+        codes = sorted(set(records) | ({entry} if entry else set()))
+        # 同時讀所有 .sli：本機沒有的會改問 MinIO，MinIO 連不上時每個要等重試（約 15 秒），一個一個讀會疊加
+        loops = await asyncio.gather(*(self._bgm_loop(game_id, code) for code in codes))
         tracks: dict[str, StoryBgmTrack] = {}
-        for code in sorted(set(records) | ({entry} if entry else set())):
+        for code, loop in zip(codes, loops, strict=True):
             rec = records.get(code)
             titles = {k: v for k, v in ((LANG_JA, rec.title_ja), (LANG_ZH, rec.title_zh)) if v} if rec else {}
-            tracks[code] = StoryBgmTrack(code=code, titles=titles, gallery_no=rec.gallery_no if rec else None,
-                                         loop=await self._bgm_loop(game_id, code))
+            tracks[code] = StoryBgmTrack(code=code, titles=titles, gallery_no=rec.gallery_no if rec else None, loop=loop)
         result = StoryBgmMap(build_id=build.build_id, entry=entry, nodes=nodes, tracks=tracks)
         self._bgm_maps[build.build_id] = result
         while len(self._bgm_maps) > 8:
@@ -839,16 +845,27 @@ class StoryService:
 
         從 ``bgm/<代號>.sli`` 讀一首的循環段。
 
+        A read is given :data:`_SLI_TIMEOUT` seconds: a track without a local ``.sli`` is looked up in MinIO, and
+        when MinIO is unreachable each lookup waits for the client's retries (about 15 seconds), which would delay
+        the whole map and so the title BGM. A track without loop points loops as a whole, so giving up is harmless.
+
+        每次讀取最多等 :data:`_SLI_TIMEOUT` 秒：本機沒有 ``.sli`` 的曲子會改問 MinIO，MinIO 連不上時要等用戶端
+        重試（約 15 秒），整張表跟著晚、標題曲也晚響。沒有循環點只是整首循環，放棄不影響播放。
+
         Returns:
-            the loop section, or ``None`` if the file is missing, unreadable, or has no usable ``Link``
-            循環段；檔案不存在、讀不了或沒有可用的 ``Link`` 時為 None
+            the loop section, or ``None`` if the file is missing, unreadable, too slow, or has no usable ``Link``
+            循環段；檔案不存在、讀不了、太慢或沒有可用的 ``Link`` 時為 None
         """
         if not _BGM_CODE.match(code):
             return None
+        key = get_story_game(game_id).asset_key(f"bgm/{code}.sli")
         try:
-            data = await self.assets.get(get_story_game(game_id).asset_key(f"bgm/{code}.sli"), cache=False)
+            data = await asyncio.wait_for(self.assets.get(key, cache=False), _SLI_TIMEOUT)
         except StoryAssetUnavailableError:
             logger.warning("讀不到 %s 的 BGM %s 循環點，改成整首循環", game_id, code, exc_info=True)
+            return None
+        except TimeoutError:
+            logger.warning("讀 %s 的 BGM %s 循環點超過 %s 秒，改成整首循環", game_id, code, _SLI_TIMEOUT)
             return None
         return parse_sli(data) if data is not None else None
 

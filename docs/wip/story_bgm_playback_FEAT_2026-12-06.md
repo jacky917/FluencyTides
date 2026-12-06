@@ -70,9 +70,9 @@
   "nodes": {"dr:com01_part001": "BGM28", "dr:com03_part003_01B": "BGM19", "dr:com02": null},
   "tracks": {
     "BGM28": {"titles": {"ja-JP": "Awakening of the Twilight"}, "gallery_no": 2,
-              "loop": {"start": 1393088, "end": 4879760, "sample_rate": 48000}},
+              "loop": {"start": 1393088, "end": 4879760}},
     "BGM51": {"titles": {"ja-JP": "Scarlet (ShortVer.)"}, "gallery_no": null,
-              "loop": {"start": 735744, "end": 4062432, "sample_rate": 48000}}
+              "loop": {"start": 735744, "end": 4062432}}
   }
 }
 ```
@@ -80,7 +80,8 @@
 - **節點的 BGM** ＝ 這個節點第一句的 `ord = 0` 那首（進這個場景時遊戲正在播的曲子）；第一句沒有 BGM 時值是 `null`（遊戲在那裡靜音）。一次 SQL：`story_node_lines` 取每個節點最小 `seq` 那句，left join `game_line_bgm`（`ord = 0`）、`game_bgm_tracks`。
 - 沒有台詞的節點（合流、條件分歧等）不出現在 `nodes` 裡，前端沿用上一首（§6 Q1）。
 - **`entry`（進場曲）**：各遊戲的標題畫面 BGM，寫在遊戲適配器（§6 Q3）；不在語料庫的（千戀＊萬花 `BGM61`）也放進 `tracks`。
-- **`loop`**：讀 `bgm/<代號>.sli` 的 `Link { From=…; To=… }`（取樣點位置），沒有 `.sli` 時是 null。
+- **`loop`**：讀 `bgm/<代號>.sli` 的 `Link { From=…; To=… }`（取樣點位置），沒有 `.sli` 時是 null。單位是原檔的取樣點；音檔保留原本的取樣率（ドラクリオット！44.1 kHz、另外兩款 48 kHz），前端從檔頭（Vorbis 識別標頭）讀取樣率換算成秒，所以回應不帶 `sample_rate`。
+- 所有 `.sli` 同時讀，每個最多等 3 秒：本機沒有 `.sli` 的曲子會改問 MinIO，MinIO 連不上時每次要等用戶端重試約 15 秒（2026-12-07 本機實測：整張表 18 秒 → 3 秒）。逾時當成沒有循環點（整首循環）。
 - 結果以 `build_id` 為鍵放在記憶體（和劇情圖一樣，每個版本算一次），回應加 `Cache-Control`（與劇情圖相同的策略）。
 
 為什麼不讓前端從抽屜的台詞自己推：點節點當下抽屜的台詞還在載入，曲子會晚一拍才換；而且合流、條件分歧這類沒有台詞的節點完全拿不到資料。一次拿整張表只有幾 KB（節點 255～360 個）。
@@ -128,14 +129,15 @@
 
 ### D7 魔女的夜宴補音檔
 
-- 轉檔腳本 `backend/scripts/story/convert_bgm.py`（新）：讀解包資料夾的 `*.opus`／`*.ogg`，用 ffmpeg 轉成 Ogg Vorbis 品質 6、48 kHz，檔名改成語料庫代號的大小寫，`.sli` 一起複製改名；以語料庫 `game_bgm_tracks` 的代號清單核對，多的、少的都列出來。
+- 轉檔腳本 `backend/scripts/story/convert_bgm.py`（新）：讀解包資料夾的 `*.opus`／`*.ogg`，用 ffmpeg 轉成 Ogg Vorbis 品質 6（保留原本的取樣率，`.sli` 的取樣點才對得上），檔名改成語料庫代號的大小寫，`.sli` 一起複製改名；以語料庫 `game_bgm_tracks` 的代號清單核對，多的、少的都列出來。
 
 ```powershell
 python backend/scripts/story/convert_bgm.py SabbatOfTheWitch "Y:\ゆずソフト - 素材\サノバウィッチ\unpack\bgm" --out build\story-assets\story\yuzusoft\SabbatOfTheWitch\bgm
 ```
 
-- build 2 的設定加上 `bgm_audio: true`：寫一個小遷移（只改 `story_builds.config` 這一個鍵，先輸出改前內容備份），不重新擷取。擷取器 `sabbat_of_the_witch.py` 也加上 `--enable-bgm-audio`，下次擷取時一致。
-- 正式機放檔：把本機的 `SabbatOfTheWitch/bgm/` 整個資料夾複製到正式機 `…/story-assets/story/yuzusoft/SabbatOfTheWitch/bgm/`（約 100～150 MB；指令會在實作時給）。圖片和音檔都不進 git。
+- build 2 的設定加上 `bgm_audio: true`：`backend/scripts/story/set_bgm_audio.py`（新），只改 `story_builds.config` 這一個鍵，預設乾跑、`--apply` 才寫，寫入時要求值沒被別人改過。不重新擷取。擷取器 `sabbat_of_the_witch.py` 原本就有 `--enable-bgm-audio`，下次擷取時加上即可。
+- **轉檔結果（2026-12-07）**：50 首全部對上，43 首有循環點（`BGM51V`、`BGM52`～`BGM57` 沒有 `.sli`，整首循環），Ogg Vorbis 48 kHz 立體聲共 224 MB，在本機 `build\story-assets\story\yuzusoft\SabbatOfTheWitch\bgm\`。
+- 正式機放檔：把本機的 `SabbatOfTheWitch/bgm/` 整個資料夾複製到正式機 `…/story-assets/story/yuzusoft/SabbatOfTheWitch/bgm/`（約 224 MB）。圖片和音檔都不進 git。
 - `capabilities.bgm` 是每次請求依設定算的，改完設定、放好檔案就生效，後端不用重啟（劇情圖快取不受影響）。
 
 ## 4. 影響範圍
@@ -148,8 +150,7 @@ python backend/scripts/story/convert_bgm.py SabbatOfTheWitch "Y:\ゆずソフト
 | `backend/app/services/story/games/*.py` | 每款遊戲的進場曲代號（§6 Q3） |
 | `backend/app/schemas/story.py` | `StoryBgmMap`、`StoryBgmTrack`、`StoryBgmLoop` |
 | `backend/scripts/story/convert_bgm.py`（新） | D7 轉檔 |
-| `backend/scripts/story/enable_bgm_audio.py`（新）或併入既有遷移腳本 | build 2 的 `bgm_audio` |
-| `backend/scripts/story/extractors/sabbat_of_the_witch.py` | `--enable-bgm-audio` |
+| `backend/scripts/story/set_bgm_audio.py`（新） | 上線版本的 `bgm_audio` 開關 |
 | `frontend/src/lib/bgmPlayer.ts`（新） | Web Audio 播放器：切換、淡出淡入、循環點、序號 |
 | `frontend/src/lib/storyBgmPrefs.ts`（新） | `pref_story_bgm` 讀寫 |
 | `frontend/src/hooks/useStoryBgm.ts`（新） | 頁面層級播放、手勢解鎖、卸載停止 |
@@ -185,7 +186,7 @@ python backend/scripts/story/convert_bgm.py SabbatOfTheWitch "Y:\ゆずソフト
 | | 決定 | 遊戲原版的依據 |
 |---|---|---|
 | Q1 沒有台詞的節點（合流、條件分歧、路線出口） | **沿用上一首** | 這類節點在遊戲裡是腳本內部跳轉，不會換曲 |
-| Q1' 有台詞、但那句遊戲沒有 BGM | **淡出靜音** | 語料庫的「沒有 BGM」是逐句實測（`bgmverify.py`）確認遊戲當下沒有在播 |
+| Q1' 有台詞、但那句遊戲沒有 BGM | **淡出靜音**；選項列沒有 BGM 時沿用（選項不是讀到的位置） | 魔女的夜宴的「沒有 BGM」是逐句實測（`bgmverify.py`）確認遊戲當下沒有在播；千戀＊萬花、ドラクリオット！是存檔裡讀到沒有 BGM（這兩款 `bgm_detect` 一律 NULL） |
 | Q2 節點裡曲子會換 | **點節點播該節點第一句的 BGM；點選台詞（或播那句語音）時改播那句的 BGM** | 遊戲的 BGM 跟著讀到的位置走，抽屜裡「讀到哪」就是選取或播放的那句。取 `ord = 0`（在那句讀檔時正在播的曲子）。不做捲動跟隨（捲動不是閱讀位置，會一直換） |
 | Q3 進場曲 | **各遊戲的標題畫面 BGM**：魔女的夜宴 `BGM51`（校準實測：標題畫面的檔案 85）、千戀＊萬花 `BGM61`（`default.tjs`：`.TitleBGM = "bgm61"`）、ドラクリオット！ `BGM51`（`default.tjs`：`.TitleBGM = "bgm51"`）。網址帶 `node=` 時直接播該節點 | 進遊戲先到標題畫面 |
 | Q4 沒有循環點的曲子 | **整首循環** | KAG 的 BGM 預設循環播放，`.sli` 只是指定循環段 |
@@ -200,7 +201,12 @@ python backend/scripts/story/convert_bgm.py SabbatOfTheWitch "Y:\ゆずソフト
 - 千戀＊萬花 `BGM61`：本機有 `.ogg` 與 `.sli`，語料庫沒有這首，正式站也沒有這個檔（2026-12-06 請求回 503，見下）。要放到正式機的 `bgm/`；曲名從 `SB_bgm_titles.json` 查，沒有就顯示代號。`bgm-map` 的 `tracks` 要能放語料庫以外的進場曲。
 - 魔女的夜宴 `BGM51`：在 D7 的轉檔範圍內。`BGM37`、`BGM40` 的 `.sli` 在 `unpack\data\`，`bgm01` 的在 `unpack\adult\`，轉檔腳本要一起找。
 
-**順便發現的問題**：正式站請求不存在的 BGM（例 `SenrenBanka/bgm/BGM61`、`NOPE99`）回 **503**「素材讀取失敗」，而不是先試 `.mp3` 再回 404。檔案不存在被當成讀取錯誤了；這次一起修（缺檔應該是 404，前端才分得出是缺素材還是服務壞掉）。
+**順便發現的問題**：正式站請求不存在的 BGM（例 `SenrenBanka/bgm/BGM61`、`NOPE99`）回 **503**「素材讀取失敗」，而不是 404。
+
+**原因（2026-12-07 本機重現）**：素材讀取是「本機資料夾 → MinIO」，本機資料夾沒有的檔案會改問 MinIO。本機的 MinIO（`127.0.0.1:9000`）沒開，用戶端重試約 15 秒後連線失敗，依設計當成「來源出錯」回 503（`assets.py`：來源本身出問題不偽裝成不存在）。正式站很可能是同一件事：後端的 MinIO 設定指到連不上的位址，所以任何缺檔（縮圖、語音、BGM）都要等十幾秒才回 503。程式的判斷是對的，要修的是正式站的設定：
+- 正式站的素材已經全部改放主機資料夾的話，把故事素材的 MinIO 來源關掉（或讓 MinIO 連得上），缺檔就會立刻回 404。
+- 要先看正式站後端的記錄確認，見交付時給的指令。
+- 這次只處理 `bgm-map` 會被拖慢的部分（`.sli` 同時讀、每個最多 3 秒，見 D1），共用的素材讀取不動。
 
 ## 7. 附帶：台詞抽屜縮圖放大
 

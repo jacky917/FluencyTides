@@ -99,6 +99,41 @@ export interface StoryLineBgm {
   gallery_no: number | null
 }
 
+/**
+ * 一首 BGM 的循環段（後端 `StoryBgmLoop`，取自遊戲的 `<代號>.sli`）。單位是音檔的取樣點：從頭播到 `end`，
+ * 之後在 `start`～`end` 之間反覆；前端讀音檔標頭的取樣率換算成秒。
+ * A track's loop section in sample frames of the audio file.
+ */
+export interface StoryBgmLoop {
+  start: number
+  end: number
+}
+
+/** 流程圖可以播放的一首 BGM（後端 `StoryBgmTrack`）。A playable track. */
+export interface StoryBgmTrack {
+  code: string
+  /** 以語言代碼為鍵；沒有曲名的曲子（例：標題畫面的曲子）是空物件。Titles; empty when untitled. */
+  titles: Record<string, string>
+  gallery_no: number | null
+  /** 沒有 `.sli` 時為 null（整首循環）。null when the whole file loops. */
+  loop: StoryBgmLoop | null
+}
+
+/**
+ * 流程圖每個地方該播哪首 BGM（`GET .../bgm-map`）。Which BGM to play where.
+ *
+ * - `entry`：標題畫面 BGM，進遊戲頁時播。The title-screen BGM.
+ * - `nodes`：每個有台詞的節點第一句的曲子；null 表示遊戲在那裡沒有 BGM（靜音）。沒有台詞的節點不列，
+ *   沿用目前的曲子。Each node with lines → its opening track (null = silence).
+ * - `tracks`：所有曲子（含 `entry`）。All tracks.
+ */
+export interface StoryBgmMap {
+  build_id: number
+  entry: string | null
+  nodes: Record<string, string | null>
+  tracks: Record<string, StoryBgmTrack>
+}
+
 /** 抽屜的一句台詞。A line. */
 export interface StoryLine {
   line_id: number

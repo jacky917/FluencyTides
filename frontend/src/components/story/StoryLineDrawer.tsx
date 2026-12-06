@@ -9,9 +9,10 @@
  * - 語音：存檔鍵左邊的播放鍵；同一時間只播一句，換節點、關閉抽屜時停止。沒有語音（旁白）
  *   或後端沒有素材來源（`capabilities.voices=false`）時改成停用的靜音喇叭圖示（不顯示文字或提示框）。選項列不放。
  * - BGM：說話者旁顯示這句的曲名（`StoryLine.bgm`，跟著台詞語言，規則見 `lib/storyBgm`），播放中切換曲子的
- *   台詞以「→」連接兩首。BGM 播放鍵只在 `capabilities.bgm=true` 時出現（目前 BGM 音檔還沒有，不顯示）；
- *   它是另一個播放器：循環播放、音量較低，和語音可以同時播（就像遊戲裡語音疊在 BGM 上），BGM 自己一次只播
- *   一首。播放中的鍵是曲目代號，所以同一首 BGM 的所有台詞都顯示播放中。換節點、關閉抽屜時停止。
+ *   台詞以「→」連接兩首。BGM 由頁面的播放器播（`useStoryBgm`，和語音可以同時播，就像遊戲裡語音疊在 BGM 上）：
+ *   點選台詞或播那句語音時換成那句的曲子（`lineTrack`）；`capabilities.bgm=true` 時每首曲名也是播放鍵，
+ *   按下改播那首，再按一次靜音。同一首 BGM 的所有台詞都顯示播放中。
+ * - 縮圖 230×129（三款統一成魔女的夜宴存檔縮圖的原尺寸，計畫書 §7 方案 D）；窄螢幕最多佔一半寬。
  */
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -22,9 +23,10 @@ import { FluencyTidesAPI } from '../../api/client'
 import { StoryAPI } from '../../api/story'
 import { useStoryLines } from '../../hooks/useStoryLines'
 import { useLocalStorage } from '../../hooks/useStoredState'
+import type { StoryBgm } from '../../hooks/useStoryBgm'
 import { useVoicePlayer } from '../../hooks/useVoicePlayer'
 import { describeApiError } from '../../lib/apiError'
-import { bgmTooltip, bgmTrackTitle, bgmTracks, canPlayBgm } from '../../lib/storyBgm'
+import { bgmTooltip, bgmTrackTitle, bgmTracks, lineTrack } from '../../lib/storyBgm'
 import { cardPageUrl } from '../../lib/storyParams'
 import { cn } from '../../lib/utils'
 import { FIELD_FOCUS } from '../../lib/interactionStyles'
@@ -41,9 +43,6 @@ const TYPE_LABEL: Record<string, string> = {
   scene: '場景', choice: '選項場景', option: '選項', merge: '合流', condition: '條件分歧', ending: '結局', route_exit: '路線出口',
 }
 
-/** BGM 播放器的音訊設定：循環、音量壓低，和語音同時播時聽得到台詞。BGM audio: looping, quieter than voices. */
-const BGM_AUDIO = { loop: true, volume: 0.5 }
-
 /** {@link StoryLineDrawer} 的 props。Props of {@link StoryLineDrawer}. */
 export interface StoryLineDrawerProps {
   gameId: string
@@ -52,6 +51,8 @@ export interface StoryLineDrawerProps {
   node: StoryNode
   selectedLine: number | null
   kindFilter: string | null
+  /** 頁面的 BGM 播放器。The page BGM player. */
+  bgm: StoryBgm
   onSelectLine: (lineId: number | null) => void
   onOpenNode: (nodeKey: string) => void
   onClose: () => void
@@ -63,7 +64,7 @@ export interface StoryLineDrawerProps {
  * @returns 抽屜 JSX。Drawer JSX.
  */
 export function StoryLineDrawer({
-  gameId, manifest, graph, node, selectedLine, kindFilter, onSelectLine, onOpenNode, onClose,
+  gameId, manifest, graph, node, selectedLine, kindFilter, bgm, onSelectLine, onOpenNode, onClose,
 }: StoryLineDrawerProps) {
   const navigate = useNavigate()
   const [textMode, setTextMode] = useLocalStorage<TextMode>('story-text-mode', 'both')
@@ -90,14 +91,8 @@ export function StoryLineDrawer({
   }, [gameId])
   const voice = useVoicePlayer<number>(onVoiceError)
   const { stop: stopVoice } = voice
-  // BGM（預留）：播放鍵是曲目代號；只有 capabilities.bgm 為 true 時才會呼叫
-  const canPlayMusic = canPlayBgm(manifest.capabilities)
-  const onBgmError = useCallback((code: string, _url: string, cause: unknown) => {
-    void describeVoiceFailure(cause, () => StoryAPI.probeBgm(gameId, code), (e) => describeApiError(e).message)
-      .then((message) => toast.error(`BGM 播放失敗：${message}`, { description: code }))
-  }, [gameId])
-  const bgm = useVoicePlayer<string>(onBgmError, BGM_AUDIO)
-  const { stop: stopBgm } = bgm
+  const canPlayMusic = bgm.available
+  const { play: playBgm } = bgm
   const tabTitles = useMemo(() => Object.fromEntries(graph.tabs.map((t) => [t.key, localizedTitle(t, 'zh-Hant')])), [graph.tabs])
   const byKey = useMemo(() => new Map(graph.nodes.map((n) => [n.key, n])), [graph])
   const pathVars = useMemo(() => pathVariables(pathTo(graph, node.key)), [graph, node.key])
@@ -106,18 +101,19 @@ export function StoryLineDrawer({
     [graph.edges, node.key],
   )
 
-  // 換節點時重設（語音與 BGM 也停掉；關閉抽屜時元件卸載，由 useVoicePlayer 停止）
+  // 換節點時重設（語音也停掉；關閉抽屜時元件卸載，由 useVoicePlayer 停止）。BGM 由頁面跟著節點換
   useEffect(() => {
     setMinSeq(0)
     setPendingSeq(null)
     listRef.current?.scrollTo({ top: 0 })
     stopVoice()
-    stopBgm()
-  }, [node.key, gameId, stopVoice, stopBgm])
+  }, [node.key, gameId, stopVoice])
 
   const playVoice = (line: StoryLine) => {
     if (!line.voice) return
     voiceOf.current.set(line.line_id, line.voice)
+    // 開始播（不是停止）時，BGM 換成這句的曲子
+    if (voice.playing !== line.line_id) playBgm(lineTrack(line))
     voice.toggle(line.line_id, StoryAPI.voiceUrl(gameId, line.voice))
   }
 
@@ -152,6 +148,16 @@ export function StoryLineDrawer({
     if (!selectedInList) return
     listRef.current?.querySelector(`[data-line="${selectedInList.line_id}"]`)?.scrollIntoView({ block: 'center' })
   }, [selectedInList])
+
+  // 選取的台詞（點選或網址指定）：BGM 換成那句的曲子。只在選取的台詞改變時換；讀下一頁時 selectedInList
+  // 會變成新物件，不能因此蓋掉使用者用曲名鍵改播的曲子
+  const selectedRef = useRef(selectedInList)
+  selectedRef.current = selectedInList
+  const selectedId = selectedInList?.line_id
+  useEffect(() => {
+    const line = selectedRef.current
+    if (selectedId !== undefined && line) playBgm(lineTrack(line))
+  }, [selectedId, playBgm])
 
   // 「下一句有卡」與網址指定的台詞：逐頁往下讀，等到那一句載入後選取；全部讀完仍找不到就提示並放棄
   useEffect(() => {
@@ -242,7 +248,7 @@ export function StoryLineDrawer({
         <span aria-hidden="true">♪</span>
         {tracks.map((t, i) => {
           const title = bgmTrackTitle(t, textMode)
-          const playingThis = bgm.playing === t.code
+          const playingThis = bgm.state.code === t.code && bgm.state.status !== 'off' && bgm.state.status !== 'error'
           return (
             <Fragment key={`${t.ord}:${t.code}`}>
               {i > 0 && <span aria-hidden="true">→</span>}
@@ -251,7 +257,7 @@ export function StoryLineDrawer({
                   aria-label={playingThis ? `停止播放 BGM：${title}` : `播放 BGM：${title}`}
                   className={cn('inline-flex min-w-0 items-center gap-0.5 rounded px-1 hover:bg-accent',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', playingThis && 'bg-accent text-foreground')}
-                  onClick={(ev) => { ev.stopPropagation(); bgm.toggle(t.code, StoryAPI.bgmUrl(gameId, t.code)) }}>
+                  onClick={(ev) => { ev.stopPropagation(); playBgm(playingThis ? null : t.code, true) }}>
                   {playingThis ? <Square className="h-2.5 w-2.5 shrink-0 fill-current" /> : <Play className="h-2.5 w-2.5 shrink-0" />}
                   <span className="truncate">{title}</span>
                 </button>
@@ -364,8 +370,8 @@ export function StoryLineDrawer({
                   onClick={() => onSelectLine(selected ? null : line.line_id)}>
                   <div className="flex gap-2">
                     {manifest.capabilities.thumbs && line.thumb && (
-                      <img src={StoryAPI.thumbUrl(gameId, line.thumb)} alt="" loading="lazy"
-                        className="mt-0.5 h-[52px] w-[92px] shrink-0 rounded object-cover"
+                      <img src={StoryAPI.thumbUrl(gameId, line.thumb)} alt="" loading="lazy" width={230} height={129}
+                        className="mt-0.5 aspect-[230/129] h-auto w-[230px] max-w-[50%] shrink-0 self-start rounded object-cover"
                         onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />
                     )}
                     <div className="min-w-0 flex-1 space-y-0.5">

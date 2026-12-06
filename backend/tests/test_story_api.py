@@ -15,6 +15,7 @@ effect typing.
 import asyncio
 import struct
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ from app.services.story.errors import StoryAssetUnavailableError  # noqa: E402
 from app.services.story.graph_index import GraphIndex  # noqa: E402
 from app.services.story.registry import get_story_game  # noqa: E402
 from app.services.story.repository import BgmTrackRecord, BuildRecord, CardLink, LineBgm, LineRecord  # noqa: E402
+from app.services.story import service as service_module  # noqa: E402
 from app.services.story.service import StoryService, parse_sli  # noqa: E402
 from scripts.story.common.scene_graph import build_story_graph  # noqa: E402
 
@@ -381,6 +383,22 @@ def test_bgm_map_without_sli_or_with_a_broken_store():
     repo.config = {**CONFIG, "bgm_audio": True}
     broken = StoryAssetStore(minio_client=_FakeMinio(ConnectionError("refused")), bucket="b", local_dir="")
     body = _app(StoryService(repo, broken)).get(f"{BASE}/bgm-map").json()
+    assert body["entry"] == "BGM51" and all(t["loop"] is None for t in body["tracks"].values())
+
+
+def test_bgm_map_gives_up_on_slow_sli_reads(monkeypatch):
+    """MinIO 很慢（連不上時要等重試）：讀 .sli 超過時限就當整首循環，整張表不跟著等。"""
+    monkeypatch.setattr(service_module, "_SLI_TIMEOUT", 0.05)
+
+    class SlowStore(StoryAssetStore):
+        async def get(self, key, *, cache=True):
+            await asyncio.sleep(5)
+
+    repo = FakeRepo()
+    repo.config = {**CONFIG, "bgm_audio": True}
+    started = time.monotonic()
+    body = _app(StoryService(repo, SlowStore(local_dir="x"))).get(f"{BASE}/bgm-map").json()
+    assert time.monotonic() - started < 2  # 同時讀、各等 0.05 秒，不是一首一首等
     assert body["entry"] == "BGM51" and all(t["loop"] is None for t in body["tracks"].values())
 
 

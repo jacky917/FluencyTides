@@ -1,8 +1,9 @@
 /**
  * 劇情流程圖頁 `/story/:gameId`（D7 網站整合層）：取資料、網址狀態（D16）、卡片篩選與動詞搜尋、
- * 台詞抽屜、主題選擇。流程圖模組本身不知道卡片與存檔，由這裡轉成 `nodeState` 與 `decorations`。
+ * 台詞抽屜、主題選擇、BGM（`useStoryBgm`：進頁面播標題畫面 BGM，選取節點時換曲，離開頁面停止）。
+ * 流程圖模組本身不知道卡片與存檔，由這裡轉成 `nodeState` 與 `decorations`。
  * The story page: data, URL state, card filter and verb search, the line
- * drawer and theme selection; the flowchart module stays site-agnostic.
+ * drawer, theme selection and BGM; the flowchart module stays site-agnostic.
  *
  * `/story` 以宣傳圖卡片列出遊戲（只有一款時直接導向）。`/story` lists games as art cards (redirects when only one).
  */
@@ -17,9 +18,11 @@ import {
   type NodeState,
   type StoryNode,
 } from '@/features/graph-views/engines/story-flowchart'
+import { StoryBgmControl, StoryBgmIndicator } from '../components/story/StoryBgmControl'
 import { StoryGameCard } from '../components/story/StoryGameCard'
 import { StoryLineDrawer } from '../components/story/StoryLineDrawer'
 import { ErrorNote } from '../components/shared/ErrorNote'
+import { useStoryBgm } from '../hooks/useStoryBgm'
 import { useStoryAnnotations, useStoryGames, useStoryManifest, useStoryTheme, useStoryThemeList } from '../hooks/useStoryGame'
 import { useStoryGraph } from '../hooks/useStoryGraph'
 import { describeApiError } from '../lib/apiError'
@@ -83,6 +86,8 @@ export default function StoryGraph() {
   const [hovered, setHovered] = useState<StoryNode | null>(null)
   const hitIndex = useRef(-1)
   const removedWarned = useRef<string | null>(null)
+  // 網址的節點在新版本已移除時不跟著換曲（下面的 effect 會把它清掉）
+  const bgm = useStoryBgm(gameId, manifest.data, graph && params.node && !graph.nodes.some((n) => n.key === params.node) ? null : params.node)
 
   const update = useCallback((patch: Partial<StoryParams>) => {
     const next = { ...params, ...patch }
@@ -208,10 +213,13 @@ export default function StoryGraph() {
             <AlertTriangle className="h-3.5 w-3.5" />主題 {themeId} 讀取失敗，暫用預設主題
           </span>
         )}
-        <select className={cn("ml-auto h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={themeId} aria-label="主題"
-          onChange={(e) => choose(e.target.value === m.default_theme ? null : e.target.value)}>
-          {(themes.data ?? [{ id: themeId, label: themeId }]).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-        </select>
+        <div className="ml-auto flex min-w-0 items-center gap-2">
+          <StoryBgmControl bgm={bgm} />
+          <select className={cn("h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={themeId} aria-label="主題"
+            onChange={(e) => choose(e.target.value === m.default_theme ? null : e.target.value)}>
+            {(themes.data ?? [{ id: themeId, label: themeId }]).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </select>
+        </div>
       </div>
 
       <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border">
@@ -234,6 +242,7 @@ export default function StoryGraph() {
           onScrollChange={onScrollChange}
           minimapHighlight={params.verb ? hits.nodes : undefined}
         />
+        <StoryBgmIndicator bgm={bgm} />
         {hovered && (
           <div className="pointer-events-none absolute bottom-2 left-2 z-20 max-w-[60%] rounded-md bg-black/70 px-3 py-1.5 text-xs text-white">
             {localizedTitle(hovered, NODE_LANG) || hovered.condition}
@@ -250,6 +259,7 @@ export default function StoryGraph() {
             node={selected}
             selectedLine={params.line}
             kindFilter={params.kind}
+            bgm={bgm}
             onSelectLine={(line) => update({ line })}
             onOpenNode={(key) => update({ node: key, line: null, tab: byKey.get(key)?.tab ?? params.tab })}
             onClose={() => update({ node: null, line: null })}
