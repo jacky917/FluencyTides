@@ -138,7 +138,12 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 
 ## 6. 後續（不在本計畫）
 
-- 建卡：`JP_OFFICIAL_ZH_GAMES` 加 `DracuRiot`（官方繁中已在 `text_zh_hant`）、世界觀提示詞 `app/templates/prompts/worldviews/ドラクリオット！.j2`。
+- ~~建卡：`JP_OFFICIAL_ZH_GAMES` 加 `DracuRiot`（官方繁中已在 `text_zh_hant`）、世界觀提示詞 `app/templates/prompts/worldviews/ドラクリオット！.j2`。~~ 完成（2026-12-07）：
+  - 母卡：自他動詞 248 張（動詞對清單同千恋＊万花），核心動詞 344 張（`core_verbs.json` 回寫 `DracuRiot` 的 note id）。兩個 `…::ドラクリオット！::Master` 牌組原本不存在，先用 AnkiConnect `createDeck` 建立，否則 `addNotes` 回 `deck was not found`。
+  - 本機 `.env` 與 `.env.example` 的 `JP_OFFICIAL_ZH_GAMES` 加 `DracuRiot`（正式機不讀這個設定）。
+  - 世界觀提示詞：分段通讀全部 70 個劇本檔後撰寫；用語與人名的繁中表記取自官方繁中台詞。
+  - 世界觀提示詞要部署到正式機才生效：腳本呼叫正式機後端，提示詞在後端組；沒部署時模板 `ignore missing`，卡照樣產但沒有世界觀。
+  - dry-run（`--limit 0 --dry-run --game DracuRiot`）：自他動詞 248 張母卡、預計 4,197 張；核心動詞 344 張母卡、預計 4,241 張；兩支都走官方繁中翻譯。正式產卡（呼叫模型）由使用者決定。
 - 遊戲的繁中標題（`game_profiles.title_zh_hant` 目前和日文相同）。
 - 錯誤處理審查中沒在這次處理的：`NO_ANCHOR`（沒有回想配對的台詞）沒有數量上限；`chapter_label` 沿用前一句時會跨檔；官方標題對不到的節點沒有列出；`packinone.load` 遇到截斷的樣板會丟 `struct.error`／`IndexError` 而不是 `PackError`；省略 `--template`、`--voices` 等時沒有提示。
 - 存檔的路線計數：要讓共通路線後段的存檔走對分歧，需要各選項對 `*_flag`、`sel*` 的影響（可由校準的 `calib_choice_effect*.jsonl` 推），或各路線的路線預設；做完後在遊戲內驗證。
