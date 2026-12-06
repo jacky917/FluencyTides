@@ -61,7 +61,7 @@ from app.infrastructure.tts.base import (
     TTSVoice,
 )
 from app.infrastructure.tts.errors import TTSEngineError
-from app.infrastructure.tts.sentences import join_sentences
+from app.infrastructure.tts.sentences import break_after, join_sentences
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +70,10 @@ logger = logging.getLogger(__name__)
 _VOICES_TIMEOUT = 10.0
 
 # The read timeouts of the requests around a job; none of them queues (submitting answers 202 at once). Together
-# with JOB_TIMEOUT they make the deadline of a job (retry_policy), which has to stay under the web's 700 seconds.
+# with JOB_TIMEOUT they make the deadline of a job (retry_policy), which has to stay under the web's 700 seconds
+# with room for the mp3 conversion after it (690 seconds with the defaults).
 # job 相關請求的讀取逾時；它們都不排隊（送出 job 會立刻回 202）。它們和 JOB_TIMEOUT 一起決定 job 的總時限
-# （retry_policy），總時限要在網頁的 700 秒之內。
+# （retry_policy），總時限要在網頁的 700 秒之內，並留時間給之後的轉 mp3（預設值下是 690 秒）。
 #: Seconds to wait for the answer to submitting a job.
 #: 送出 job 最多等幾秒。
 _JOB_SUBMIT_TIMEOUT = 20.0
@@ -81,7 +82,7 @@ _JOB_SUBMIT_TIMEOUT = 20.0
 _POLL_TIMEOUT = 10.0
 #: Seconds to wait for a finished job's audio (a wav of about a megabyte).
 #: 取完成的 job 的音檔最多等幾秒（約 1 MB 的 wav）。
-_DOWNLOAD_TIMEOUT = 15.0
+_DOWNLOAD_TIMEOUT = 10.0
 #: How many times a finished job's audio is fetched before giving up (a GET may be repeated while the audio is kept).
 #: 完成的 job 的音檔最多取幾次（音檔保留期間 GET 可以重複）。
 _DOWNLOAD_ATTEMPTS = 2
@@ -831,7 +832,7 @@ class VoicePeakEngine(TTSEngine):
             status = state.get("status")
             if status == "done":
                 return await self._download(job_id)
-            if status != "failed" and status not in _PENDING_STATUSES:
+            if status != "failed" and not (isinstance(status, str) and status in _PENDING_STATUSES):
                 logger.error("TTS 引擎 %s 的 job %s 回了不認得的狀態 %r：%r", self.engine_id, job_id, status, dict(state))
                 raise self._error(
                     FailureKind.UPSTREAM,
@@ -1067,10 +1068,12 @@ def _blocks(sentences: Sequence[str], style: VoicePeakStyle, limit: int) -> list
 
     組出 job 的區塊：相鄰而且念法相同的句子併成一個，太長的在 ``limit`` 字內切開。
 
-    Sentences that share a block are joined with :func:`join_sentences`, so the line break or space between them is
-    kept and they are not read as one sentence.
+    A sentence that ended at a line break always ends its block, because a line break inside a block's text is not
+    in the contract (VOICEPEAK's editor treats it as a new block). Sentences that do share a block are joined with
+    :func:`join_sentences`, so the space between English sentences is kept.
 
-    同一個區塊的句子用 ``join_sentences`` 接起來，保留句子之間的換行或空格，不會被念成一句。
+    在換行處結束的句子一定是區塊的最後一句，因為契約沒有說區塊文字可以有換行（VOICEPEAK 的編輯畫面會把它當成新的
+    區塊）。同一個區塊的句子用 ``join_sentences`` 接起來，保留英文句子之間的空格。
 
     A parameter at its default is left out, which the service reads as VOICEPEAK's own default; the speed is always
     sent, because its default here is ``SPEED``.
@@ -1079,7 +1082,7 @@ def _blocks(sentences: Sequence[str], style: VoicePeakStyle, limit: int) -> list
     """
     groups: list[tuple[VoicePeakSegment, list[str]]] = []
     for sentence, segment in zip(sentences, style.segments, strict=True):
-        if groups and groups[-1][0] == segment:
+        if groups and groups[-1][0] == segment and break_after(groups[-1][1][-1]) != "\n":
             groups[-1][1].append(sentence)
         else:
             groups.append((segment, [sentence]))
@@ -1095,9 +1098,9 @@ def _blocks(sentences: Sequence[str], style: VoicePeakStyle, limit: int) -> list
     return blocks
 
 
-#: Where a too long block may be cut: after a comma, a semicolon, a space or a line break between sentences.
-#: 太長的區塊可以在哪裡切：逗號、分號、空白或句子之間的換行之後。
-_SOFT_BREAKS = "、，,；; 　\n"
+#: Where a too long block may be cut: after a comma, a semicolon or a space.
+#: 太長的區塊可以在哪裡切：逗號、分號或空白之後。
+_SOFT_BREAKS = "、，,；; 　"
 
 
 def _chunks(text: str, limit: int) -> list[str]:

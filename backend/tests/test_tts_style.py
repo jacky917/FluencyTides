@@ -111,6 +111,7 @@ def test_split_sentences_keeps_the_text(text):
         (["嘘でしょ…", "本当に？"], "嘘でしょ…\n本当に？"),
         (["Hello.", "How are you?", "Fine!"], "Hello. How are you? Fine!"),
         (["Wait...", "really?"], "Wait... really?"),
+        (["そうなの?", "本当に!", "Really?", "Yes."], "そうなの?本当に!Really? Yes."),
         (["（笑）いいね！）", "次。"], "（笑）いいね！）次。"),
         (["お疲れ様でした！😵‍💫", "吹雪の中。"], "お疲れ様でした！😵‍💫\n吹雪の中。"),
         ([], ""),
@@ -122,7 +123,13 @@ def test_join_sentences_puts_the_breaks_back(sentences, expected):
 
 @pytest.mark.parametrize(
     "text",
-    ["A: おはよう\nB: 元気\nすごい！", "Hello. How are you? It costs 3.5 dollars.", "嘘でしょ…\n本当？！「行こう」\n次", "一行目。\n二行目。"],
+    [
+        "A: おはよう\nB: 元気\nすごい！",
+        "Hello. How are you? It costs 3.5 dollars.",
+        "嘘でしょ…\n本当？！「行こう」\n次",
+        "一行目。\n二行目。",
+        "そうなの?本当に!",
+    ],
 )
 def test_joined_sentences_split_into_the_same_sentences(text):
     """接回去的文字再切一次，得到同樣的句子：合成時不會把兩句念成一句。"""

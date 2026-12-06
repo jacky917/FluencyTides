@@ -12,6 +12,7 @@ module knows no engine; it sits with the engines because they join sentences bac
 ``tts_emotion_FEAT_2026-12-06.md`` §4.2）。
 """
 
+import unicodedata
 from collections.abc import Sequence
 
 _ENDS = frozenset("。！？!?｡")
@@ -19,8 +20,10 @@ _ENDS = frozenset("。！？!?｡")
 # Straight quotes count as closing ones here.
 # 跟著前一句的字元：連續的句末標點、結尾的引號與括號、刪節號。直引號在這裡一律當成結尾的引號。
 _TRAILING = _ENDS | frozenset(".」』）)】〕〉》〙〗”’\"']｝}…‥")
-# End marks after which the original text had a space (English) rather than nothing (Japanese, Chinese).
-# 原文在後面接空白（英文）而不是直接接下一句（日文、中文）的句末標點。
+# Half-width end marks: in English text a space follows them; Japanese text may use ``!`` and ``?`` with nothing
+# after them (a ``.`` only ends a sentence when whitespace follows it, see split_sentences).
+# 半形的句末標點：英文在後面接空白；日文也可能用 ``!`` ``?``，後面直接接下一句（``.`` 只有後面接空白時才算句尾，見
+# split_sentences）。
 _SPACED_ENDS = frozenset(".!?")
 
 
@@ -109,15 +112,25 @@ def join_sentences(sentences: Sequence[str]) -> str:
     text = ""
     for position, sentence in enumerate(sentences):
         if position:
-            text += _break_after(sentences[position - 1])
+            text += break_after(sentences[position - 1])
         text += sentence
     return text
 
 
-def _break_after(sentence: str) -> str:
+def break_after(sentence: str) -> str:
     """Return what separated ``sentence`` from the next one in the original text.
 
     回傳原文裡 ``sentence`` 與下一句之間的分隔。
+
+    Args:
+        sentence: a sentence from :func:`split_sentences` that is not the last one
+            ``split_sentences`` 切出來、不是最後一句的句子
+
+    Returns:
+        a line break when it ended at one (no end mark); ``" "`` after an English end mark (a ``.``, or a
+        half-width ``!`` or ``?`` in a sentence without Japanese or Chinese); otherwise ``""``
+        沒有句末標點（在換行處結束）時為換行；英文的句末標點（``.``，或沒有日文、中文的句子裡的半形
+        ``!`` ``?``）之後為 ``" "``；其他為 ``""``
     """
     end = len(sentence)
     while end and sentence[end - 1] in _TRAILING:
@@ -125,7 +138,19 @@ def _break_after(sentence: str) -> str:
     marks = sentence[end:]
     if not any(mark in _ENDS or mark == "." for mark in marks):
         return "\n"
-    return " " if any(mark in _SPACED_ENDS for mark in marks) else ""
+    if "." in marks:
+        return " "
+    if any(mark in _SPACED_ENDS for mark in marks) and not _has_cjk(sentence):
+        return " "
+    return ""
+
+
+def _has_cjk(text: str) -> bool:
+    """Whether ``text`` has a full-width letter, such as kana, kanji or hangul.
+
+    ``text`` 有沒有全形的文字，例如假名、漢字或諺文。
+    """
+    return any(char.isalpha() and unicodedata.east_asian_width(char) in "WF" for char in text)
 
 
 def _speakable(text: str) -> bool:

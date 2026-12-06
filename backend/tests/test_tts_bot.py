@@ -976,6 +976,29 @@ def test_a_flow_replaced_while_recommending_is_left_alone(vp, monkeypatch, fails
     assert "過期或被新的取代" in cb.message.edit_text.await_args.args[0]
 
 
+def test_a_stale_message_that_cannot_be_edited_is_left_alone(vp, monkeypatch):
+    """流程被取代後，舊訊息改寫失敗（例如被刪掉）也只是記 log，不會變成未處理的例外。"""
+    from aiogram.exceptions import TelegramBadRequest
+
+    flow, maki = styled_flow()
+    newer = tts_bot.UserState(action=TTSPhase.PICK, card_id="SC_2", extra={"flow": "beef01"})
+
+    async def recommend(source, field_name, voice_id):
+        flow.manager.set_state(CHAT, newer)
+        raise LLMServiceError("模型逾時")
+
+    async def edit_text(text, **kwargs):
+        if "過期" in text:
+            raise TelegramBadRequest(method=None, message="message to edit not found")
+
+    monkeypatch.setattr(tts_service, "recommend_style", recommend)
+    cb = flow.callback(f"v:{maki}")
+    cb.message.edit_text.side_effect = edit_text
+    run(tts_bot.handle_voice(cb, flow.manager))
+    assert flow.manager.get_state(CHAT) is newer
+    assert "過期" in cb.message.edit_text.await_args.args[0]
+
+
 def test_a_broken_prompt_template_is_logged_with_its_traceback_and_not_offered_again(vp, monkeypatch, caplog):
     from app.core.template_engine import TemplateEngineError
 

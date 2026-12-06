@@ -367,22 +367,26 @@ def test_adjacent_sentences_read_the_same_way_share_a_block_and_defaults_are_lef
     ]
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("A: おはよう\nB: 元気\nすごい！", "A: おはよう\nB: 元気"),
-        ("Hello. How are you? Bye.", "Hello. How are you?"),
-    ],
-)
-def test_sentences_sharing_a_block_keep_their_breaks(text, expected):
-    """同念法的句子併成一塊時，換行與英文的空格要留著，否則兩句會被念成一句。"""
+def test_sentences_sharing_a_block_keep_the_space_between_english_sentences():
+    """同念法的英文句子併成一塊時，句子之間的空格要留著，否則兩句會被念成一句。"""
     service = JobService()
+    text = "Hello. How are you? Bye."
     sentences = split_sentences(text)
     loud = segment(volume=1.5)
     run(engine_for(service).synthesize(text, "kou", "JA", style=style(loud, loud, segment()), sentences=sentences))
     (body,) = service.bodies("/v1/voicepeak/jobs")
-    assert body["blocks"][0]["text"] == expected
-    assert split_sentences(body["blocks"][0]["text"]) == sentences[:2]
+    assert [block["text"] for block in body["blocks"]] == ["Hello. How are you?", "Bye."]
+
+
+def test_a_line_break_always_ends_a_block():
+    """區塊文字不放換行（契約沒說可以，VOICEPEAK 的編輯畫面會當成新區塊）：同念法的兩行仍分成兩塊。"""
+    service = JobService()
+    text = "A: おはよう\nB: 元気。すごい！"
+    sentences = split_sentences(text)
+    loud = segment(volume=1.5)
+    run(engine_for(service).synthesize(text, "kou", "JA", style=style(loud, loud, loud), sentences=sentences))
+    (body,) = service.bodies("/v1/voicepeak/jobs")
+    assert [block["text"] for block in body["blocks"]] == ["A: おはよう", "B: 元気。すごい！"]
 
 
 def test_a_block_without_a_comma_or_space_is_cut_hard_at_the_limit():
@@ -508,11 +512,12 @@ def test_a_download_that_cannot_change_is_not_asked_again(status):
     assert service.count(f"/v1/voicepeak/jobs/{JOB}/audio") == 1
 
 
-def test_a_job_status_nobody_knows_is_an_upstream_failure():
-    service = JobService(states=[{"status": "cancelled", "progress": None}])
+@pytest.mark.parametrize("status", ["cancelled", ["done"], None])
+def test_a_job_status_nobody_knows_is_an_upstream_failure(status):
+    service = JobService(states=[{"status": status, "progress": None}])
     error = failure(emotional(engine_for(service)))
     assert error.kind is FailureKind.UPSTREAM
-    assert "cancelled" in error.message
+    assert str(status) in error.message
 
 
 def test_a_save_step_that_timed_out_offers_synthesis_without_a_style():
@@ -562,7 +567,7 @@ def test_a_refused_job_is_a_settings_problem_unless_the_text_is_at_fault(loc, ki
 def test_the_deadline_covers_a_whole_job():
     engine = engine_for(JobService(), TIMEOUT="100", JOB_TIMEOUT="600")
     assert engine.retry_policy().deadline > 20 + 600 + 10 + 30
-    assert engine_for(JobService()).retry_policy().deadline <= 700, "前端 synthesizeTts 只等 700 秒"
+    assert engine_for(JobService()).retry_policy().deadline <= 690, "前端 synthesizeTts 只等 700 秒，要留時間轉 mp3"
 
 
 @pytest.mark.parametrize("interval", ["1", "11"])

@@ -852,7 +852,7 @@ async def _recommend(
         except FluencyTidesError as error:
             _log_failure(error, state.card_id, flow.field_name, voice_id)
             if not _is_current(manager, chat_id, state):
-                await callback.message.edit_text(f"❌ 念法推薦失敗，而且{_STALE}")
+                await _tell_stale(callback, f"❌ 念法推薦失敗，而且{_STALE}")
                 return
             _store(manager, chat_id, state, TTSPhase.PICK, flow)
             # A broken template does not fix itself, so asking again is not offered and its details stay in the log.
@@ -865,7 +865,7 @@ async def _recommend(
             )
             return
         if not _is_current(manager, chat_id, state):
-            await callback.message.edit_text(f"⌛ {_STALE}")
+            await _tell_stale(callback, f"⌛ {_STALE}")
             return
         flow = replace(flow, style=recommendation.style.to_json(), style_voice=voice_index)
         _store(manager, chat_id, state, TTSPhase.CONFIRM_STYLE, flow)
@@ -935,7 +935,7 @@ async def _generate(
         except FluencyTidesError as error:
             _log_failure(error, state.card_id, flow.field_name, voice_id)
             if not _is_current(manager, chat_id, state):
-                await callback.message.edit_text(f"❌ 生成失敗，而且{_STALE}")
+                await _tell_stale(callback, f"❌ 生成失敗，而且{_STALE}")
                 return
             _store(manager, chat_id, state, back, flow)
             # A style the service no longer takes (CONFIG: the voice changed) fails the same way when resent as is.
@@ -1149,6 +1149,21 @@ async def handle_cancel(callback: CallbackQuery, user_state_manager: UserStateMa
     await _remove_buttons(callback)
     await _delete_preview(callback.message, flow)
     await callback.message.answer("✖️ 已取消 AI 語音，卡片沒有變動。")
+
+
+async def _tell_stale(callback: CallbackQuery, text: str) -> None:
+    """Rewrite the pressed message to say its flow is gone; a message that cannot be edited any more is left alone.
+
+    把被按的那則訊息改寫成「流程已經不在了」；已經不能編輯的訊息就不管它。
+
+    The flow already belongs to someone else (or to nobody), so there is nothing to put back when this fails.
+
+    流程已經不是這次的了（或已經沒有流程），改寫失敗也沒有東西要復原。
+    """
+    try:
+        await callback.message.edit_text(text)
+    except TelegramAPIError as error:
+        logger.debug("AI 語音：改寫過期的訊息失敗（%s）", error)
 
 
 async def _remove_buttons(callback: CallbackQuery) -> None:
