@@ -20,6 +20,37 @@
   --animate-deck-input-out: deck-input-out 180ms ease-in;
 
   /*
+   * 劇情台詞抽屜在手機自動播放時換句的動畫（像遊戲換畫面）：新縮圖從稍微放大淡入、蓋在上一張縮圖上（交疊淡入，
+   * 中間不會暗掉）；台詞文字稍後由下往上浮現。縮圖沒變時只播文字動畫。
+   * Mobile auto-play line change: the new thumbnail cross-fades over the old one while settling from a slight
+   * zoom; the text floats up a moment later.
+   */
+  --animate-story-thumb-in: story-thumb-in 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-story-text-in: story-text-in 420ms ease-out 120ms both;
+
+  @keyframes story-thumb-in {
+    from {
+      opacity: 0;
+      transform: scale(1.06);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes story-text-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  /*
    * 牌組樹新增牌組的輸入列（DeckTreePanel 的 InputReveal）：展開時長高到稍微超過一列再回彈（曲線的
    * 控制點超過 1），收起時縮回 0。高度取自 Radix 量到的 `--radix-collapsible-content-height`；只在播放
    * 期間裁掉超出的部分，輸入框的焦點框平常不會被裁到。

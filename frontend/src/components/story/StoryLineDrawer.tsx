@@ -15,8 +15,9 @@
  * - 縮圖 230×129（三款統一成魔女的夜宴存檔縮圖的原尺寸，計畫書 §7 方案 D）；手機寬度（< sm）放在文字上方、
  *   拉滿整列寬（比例不變），寬螢幕在文字左邊。
  * - 語音音量與靜音照聲音設定（`pref_story_voice`，頁首音量面板與偏好設定頁共用），即時套用到正在播的那句。
- * - 自動播放（計畫書 §9.2，規則在 `lib/storyAudio`）：從選取的台詞（沒有選取時第一句）一句一句往下。寬螢幕選取並
- *   平滑捲到中間；手機寬度（< sm）只顯示正在播的那一句、固定在清單頂端，換句時原地淡出再淡入（不捲動）。按下開始
+ * - 自動播放（計畫書 §9.2，規則在 `lib/storyAudio`）：寬螢幕從選取的台詞（沒有選取時第一句）開始，一句一句往下選取
+ *   並平滑捲到中間。手機寬度（< sm）從按下時畫面最上面那句開始，只顯示正在播的那一句、固定在清單頂端，換句時播
+ *   像遊戲換畫面的動畫（新縮圖交疊淡入、文字浮現，縮圖沒變時只有文字動；`index.css` 的 `story-*-in`）。按下開始
  *   時先解鎖語音元素，之後計時器裡的播放才不會被 iOS Safari 擋下。有語音的播完再等，沒有語音的等設定的時間，背景語音跳過；讀完自動讀下一頁，節點只有一條出路時接著
  *   播下一個節點，遇到選項或分歧停下。再按一次、手動按語音鍵、關閉抽屜時停止；手動點別句從那句接著播。
  */
@@ -44,9 +45,6 @@ import { pathTo, pathVariables, localizedTitle, type StoryGraph, type StoryNode 
 import type { StoryCardAnnotation, StoryLine, StoryManifest } from '../../types/story'
 import { Button } from '../ui/button'
 import { ErrorNote } from '../shared/ErrorNote'
-
-/** 手機自動播放換句時淡出、淡入各自的毫秒數（和清單的 `duration-200` 一致）。Auto-play fade duration. */
-const AUTO_FADE_MS = 200
 
 /** 台詞顯示語言。Text display mode. */
 type TextMode = 'both' | 'ja-JP' | 'zh-Hant'
@@ -171,43 +169,52 @@ export function StoryLineDrawer({
   // 手機寬度（和抽屜佔滿全寬、縮圖改放上方的 sm 斷點一致）
   const narrow = useIsMobile(640)
 
-  // 選取的台詞捲到可見範圍。寬螢幕自動播放時平滑捲動；手機自動播放（focusMode）只顯示 shownId 那一句，
-  // 換句時先淡出、換成新的那句並回到頂端、再淡入。依賴台詞 id：讀下一頁時 selectedInList 會變成新物件，不能因此再跑一次
+  // 選取的台詞捲到可見範圍。寬螢幕自動播放時平滑捲動；手機自動播放（focusMode）只顯示 stage 那一句、固定在頂端，
+  // 換句時記下上一句的縮圖，讓新縮圖蓋在它上面淡入。依賴台詞 id：讀下一頁時 selectedInList 會變成新物件，不能因此再跑一次
   const scrollTargetId = selectedInList?.line_id
   const focusMode = auto && narrow
   const focusRef = useRef(focusMode)
   focusRef.current = focusMode
-  const [shownId, setShownId] = useState<number | undefined>(undefined)
-  const shownRef = useRef(shownId)
-  shownRef.current = shownId
+  const allRef = useRef(all)
+  allRef.current = all
+  const [stage, setStage] = useState<{ id: number; prevThumb: string | null } | null>(null)
   useEffect(() => {
-    const list = listRef.current
     if (!focusMode) {
-      setShownId(undefined)
-      if (scrollTargetId === undefined || !list) return
-      list.querySelector(`[data-line="${scrollTargetId}"]`)
+      setStage(null)
+      if (scrollTargetId === undefined) return
+      listRef.current?.querySelector(`[data-line="${scrollTargetId}"]`)
         ?.scrollIntoView({ block: 'center', behavior: autoRef.current ? 'smooth' : 'auto' })
       return
     }
-    if (scrollTargetId === undefined || !list || scrollTargetId === shownRef.current) return
-    if (shownRef.current === undefined) {
-      setShownId(scrollTargetId) // 剛開始自動播放：直接顯示，不用淡出
-      return
-    }
-    list.style.opacity = '0'
-    const timer = window.setTimeout(() => setShownId(scrollTargetId), AUTO_FADE_MS)
-    return () => {
-      window.clearTimeout(timer)
-      list.style.opacity = ''
-    }
+    if (scrollTargetId === undefined) return // 下一句還在讀：先留著目前這句
+    setStage((prev) => {
+      if (prev?.id === scrollTargetId) return prev
+      const prevThumb = prev ? allRef.current.find((l) => l.line_id === prev.id)?.thumb ?? null : null
+      return { id: scrollTargetId, prevThumb }
+    })
   }, [scrollTargetId, focusMode])
-  // 換好顯示的那句後回到頂端再淡入（在畫面更新前做，舊的那句不會閃一下）
+  const stageId = stage?.id
   useLayoutEffect(() => {
+    if (stageId === undefined) return
+    if (listRef.current) listRef.current.scrollTop = 0
+    // 先載入後面兩句的縮圖（其他列隱藏、縮圖是 lazy，不預先載入的話換句時圖還沒到）
+    const at = allRef.current.findIndex((l) => l.line_id === stageId)
+    for (const next of allRef.current.slice(at + 1, at + 3)) {
+      if (next.thumb) new Image().src = StoryAPI.thumbUrl(gameId, next.thumb)
+    }
+  }, [stageId, gameId])
+
+  /** 清單裡超過一半露出在畫面上的第一句（手機從這句開始自動播放）。The first line more than half visible. */
+  const topVisibleLine = (): number | undefined => {
     const list = listRef.current
-    if (shownId === undefined || !list) return
-    list.scrollTop = 0
-    list.style.opacity = ''
-  }, [shownId])
+    if (!list) return undefined
+    const top = list.getBoundingClientRect().top
+    for (const row of list.querySelectorAll<HTMLElement>('li[data-line]')) {
+      const box = row.getBoundingClientRect()
+      if (box.bottom - top > box.height / 2) return Number(row.dataset.line)
+    }
+    return undefined
+  }
 
   // 選取的台詞（點選或網址指定）：BGM 換成那句的曲子。依賴台詞 id 而不是 selectedInList：讀下一頁時它會變成
   // 新物件，不能因此蓋掉使用者用曲名鍵改播的曲子。playBgm 在 BGM 對應表載入後會換新，這時再跑一次，讓網址
@@ -438,10 +445,15 @@ export function StoryLineDrawer({
           </div>
           {node.line_count || auto ? (
             <Button size="sm" variant={auto ? 'default' : 'outline'} className="h-7 px-2 text-xs" aria-pressed={auto}
-              title={auto ? '停止自動播放' : '從選取的台詞（沒有選取時從第一句）一句一句自動播放；等待時間在偏好設定調整'}
+              title={auto ? '停止自動播放' : narrow ? '從畫面最上面那句一句一句自動播放；等待時間在偏好設定調整' : '從選取的台詞（沒有選取時從第一句）一句一句自動播放；等待時間在偏好設定調整'}
               onClick={() => {
-                // 開始時在這次點擊裡解鎖語音元素（iOS 之後才允許計時器裡播放）
-                if (!auto) voice.unlock()
+                if (!auto) {
+                  // 開始時在這次點擊裡解鎖語音元素（iOS 之後才允許計時器裡播放）
+                  voice.unlock()
+                  // 手機：從畫面最上面那句開始
+                  const top = narrow ? topVisibleLine() : undefined
+                  if (top !== undefined && top !== selectedLine) onSelectLine(top)
+                }
                 setAuto(!auto)
               }}>
               {auto ? <Square className="mr-1 h-3 w-3 fill-current" /> : <FastForward className="mr-1 h-3 w-3" />}
@@ -478,7 +490,7 @@ export function StoryLineDrawer({
         )}
       </header>
 
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto transition-opacity duration-200">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto">
         {node.type === 'condition' || node.type === 'route_exit' ? (
           <div className="space-y-2 p-4 text-sm">
             <p className="text-muted-foreground">{node.type === 'condition' ? '這是自動分歧點，沒有台詞。去向：' : '路線出口。'}</p>
@@ -503,19 +515,35 @@ export function StoryLineDrawer({
               const showPlay = line.kind !== 'choice'
               const playable = canPlay && !!line.voice
               const playingThis = voice.playing === line.line_id
+              // 手機自動播放中正在顯示的那句（其他句隱藏）。隱藏的列重新顯示時 CSS 動畫會重新播放
+              const staged = focusMode && stage?.id === line.line_id
+              const thumbChanged = staged && stage.prevThumb !== line.thumb
               return (
                 <li key={line.line_id} data-line={line.line_id}
                   className={cn('group relative px-3 py-2 text-sm', selected && 'bg-amber-50 dark:bg-amber-950/30',
-                    focusMode && shownId !== undefined && line.line_id !== shownId && 'hidden',
+                    focusMode && stage && !staged && 'hidden',
                     line.kind === 'bgv' && 'opacity-60')}
                   onClick={() => onSelectLine(selected ? null : line.line_id)}>
                   <div className="flex flex-col gap-2 sm:flex-row">
-                    {manifest.capabilities.thumbs && line.thumb && (
+                    {manifest.capabilities.thumbs && line.thumb && (staged ? (
+                      // 新縮圖蓋在上一張上面淡入；圖載入完才開始播，免得動畫播完圖才出現
+                      <div className="relative mt-0.5 aspect-[230/129] w-full shrink-0 overflow-hidden rounded">
+                        {thumbChanged && stage.prevThumb && (
+                          <img src={StoryAPI.thumbUrl(gameId, stage.prevThumb)} alt="" aria-hidden="true"
+                            className="absolute inset-0 h-full w-full object-cover" />
+                        )}
+                        <img src={StoryAPI.thumbUrl(gameId, line.thumb)} alt="" width={230} height={129}
+                          className={cn('absolute inset-0 h-full w-full object-cover', thumbChanged && 'motion-safe:animate-story-thumb-in')}
+                          style={thumbChanged ? { animationPlayState: 'paused' } : undefined}
+                          onLoad={(e) => { e.currentTarget.style.animationPlayState = 'running' }}
+                          onError={(e) => { e.currentTarget.style.animationPlayState = 'running' }} />
+                      </div>
+                    ) : (
                       <img src={StoryAPI.thumbUrl(gameId, line.thumb)} alt="" loading="lazy" width={230} height={129}
                         className="mt-0.5 aspect-[230/129] h-auto w-full shrink-0 self-start rounded object-cover sm:w-[230px] sm:max-w-[50%]"
                         onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />
-                    )}
-                    <div className="min-w-0 flex-1 space-y-0.5">
+                    ))}
+                    <div className={cn('min-w-0 flex-1 space-y-0.5', staged && 'motion-safe:animate-story-text-in')}>
                       <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                         <span>#{line.seq + 1}</span>
                         {line.speaker && <span className="font-medium text-foreground">{line.speakers['zh-Hant'] && textMode === 'zh-Hant' ? line.speakers['zh-Hant'] : line.speaker}</span>}
