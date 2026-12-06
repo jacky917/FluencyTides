@@ -86,7 +86,8 @@ python scripts/export_openapi.py
 | 映像 | `ghcr.io/jacky917/fluencytides-llm-service` |
 | 容器、compose 專案、Portainer stack | `fluencytides-llm-service` |
 | Docker 網路內的位址 | `http://llm-service:8100`（`fluencytides_net` 上的別名） |
-| 主機上的設定與資料 | `/DATA/AppData/LLMService/`（`.env`、`logs/`、`state/`） |
+| 區網位址 | `http://192.168.50.172:8100`（只綁 .172 的區網位址，給 192.168.50.* 的其他應用；每個應用用自己的 API key，以 `Authorization: Bearer` 帶） |
+| 主機上的設定與資料 | `/DATA/AppData/FluencyTides/llm-service/`（`.env`、`logs/`、`state/`；放在 Portainer 有掛的 `/DATA/AppData/FluencyTides` 底下） |
 
 服務不開埠到主機，也不經外網對外。
 
