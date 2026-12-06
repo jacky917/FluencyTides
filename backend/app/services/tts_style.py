@@ -55,10 +55,14 @@ class StyleRecommendation:
             念法，引擎自己的格式
         reason: the LLM's short explanation in Traditional Chinese; may be blank
             LLM 的簡短說明（繁體中文）；可能是空字串
+        summary: one line per sentence in the engine's words (:meth:`TTSEngine.style_summary`); blank for a
+            sentence read with the defaults
+            每句一行、用引擎自己的用語（``style_summary``）；照預設念的句子是空字串
     """
 
     style: TTSStyle
     reason: str
+    summary: tuple[str, ...] = ()
 
 
 def style_template(engine: TTSEngine) -> str | None:
@@ -168,7 +172,15 @@ def describe(engine: TTSEngine, style: TTSStyle) -> str:
         for example ``1. ツッコミ 0.6／話速 1.1；2. 預設``
         例如 ``1. ツッコミ 0.6／話速 1.1；2. 預設``
     """
-    return "；".join(f"{number}. {line or '預設'}" for number, line in enumerate(engine.style_summary(style), 1))
+    return _describe(engine.style_summary(style))
+
+
+def _describe(summary: Sequence[str]) -> str:
+    """Join the per-sentence summary lines of a style into one log line.
+
+    把念法逐句的摘要串成一行 log。
+    """
+    return "；".join(f"{number}. {line or '預設'}" for number, line in enumerate(summary, 1))
 
 
 async def recommend(
@@ -197,8 +209,8 @@ async def recommend(
             角色的引擎
 
     Returns:
-        the recommended style and the LLM's reason
-        推薦的念法與 LLM 的理由
+        the recommended style, the LLM's reason and the per-sentence summary
+        推薦的念法、LLM 的理由與逐句摘要
 
     Raises:
         LLMGenerationError: if the LLM's answer is not an object holding a ``style`` object
@@ -237,12 +249,13 @@ async def recommend(
         raise LLMGenerationError(f"模型 {result.model_name} 回傳的格式不對，請再試一次。")
     reason = data.get("reason")
     style = await engine.parse_style(voice.voice_id, sentences, style_data)
+    summary = tuple(engine.style_summary(style))
     logger.info(
         "念法推薦：%s 念 %s（%d 句），模型 %s：%s",
         voice.full_id,
         source.note_type or "?",
         len(sentences),
         result.model_name,
-        describe(engine, style),
+        _describe(summary),
     )
-    return StyleRecommendation(style=style, reason=reason.strip() if isinstance(reason, str) else "")
+    return StyleRecommendation(style=style, reason=reason.strip() if isinstance(reason, str) else "", summary=summary)

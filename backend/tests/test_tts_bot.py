@@ -124,7 +124,14 @@ class Flow:
 
     def press(self, verb: str):
         cb = self.callback(verb)
-        handler = {"v": tts_bot.handle_voice, "pick": tts_bot.handle_pick_again, "cancel": tts_bot.handle_cancel}
+        handler = {
+            "v": tts_bot.handle_voice,
+            "plain": tts_bot.handle_plain,
+            "go": tts_bot.handle_go,
+            "style": tts_bot.handle_style_switch,
+            "pick": tts_bot.handle_pick_again,
+            "cancel": tts_bot.handle_cancel,
+        }
         run(handler[verb.split(":")[0]](cb, self.manager))
         return cb
 
@@ -261,10 +268,10 @@ def test_a_failure_offers_retry_another_voice_or_cancel_and_is_logged(engine, ca
     last = cb.message.edit_text.await_args_list[-1]
     assert last.args[0] == "❌ 這段文字念不了：x"
     fid = flow.flow_id
-    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [f"tts:{fid}:v:0", f"tts:{fid}:pick", f"tts:{fid}:cancel"]
+    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [f"tts:{fid}:plain:0", f"tts:{fid}:pick", f"tts:{fid}:cancel"]
     assert flow.state.action == TTSPhase.PICK
     assert "TTS_REJECTED" in caplog.text and "SC_1" in caplog.text
-    flow.press("v:0")  # 重試會再合成一次
+    flow.press("plain:0")  # 重試會再合成一次
     assert len(engine.calls) == 2
 
 
@@ -690,3 +697,256 @@ def test_the_router_is_registered():
     assert "tts_router" in [router.name for router in dispatcher.sub_routers]
     # 試聽撤回的中介層也要接上（setup_dispatcher 每個 process 只能呼叫一次，所以在這裡一起檢查）
     assert any(isinstance(m, PreviewWithdrawMiddleware) for m in dispatcher.update.outer_middleware)
+
+
+# ---------------------------------------------------------------- 念法（tts_emotion 計畫書 §4.9）
+
+from app.infrastructure.tts.base import TTSProgress  # noqa: E402
+from app.services import tts_style  # noqa: E402
+from tests.test_tts_style import llm_route, voicepeak_registry  # noqa: E402
+from tests.test_tts_voicepeak_style import JobService  # noqa: E402
+
+TWO_SENTENCES = json.dumps([{"content": "もう、何やってるの！仕方ないなあ。", "audios": []}], ensure_ascii=False)
+ONE_ANSWER = {
+    "reason": "初次見面，帶點開心。",
+    "style": {"segments": [{"index": 0, "emotions": {"happy": 0.4}, "speed": 1.05, "pitch": 20}]},
+}
+
+
+@pytest.fixture
+def vp(monkeypatch, tmp_path) -> JobService:
+    """VOICEPEAK（真的引擎類別，接假服務）加上假引擎；回傳假的 VoicePeakService。"""
+    service = JobService()
+    registry = voicepeak_registry(service)
+    monkeypatch.setattr(tts_service, "get_registry", lambda: registry)
+
+    async def to_mp3(self, data, detected, *, purpose="upload"):
+        return b"ID3mp3"
+
+    monkeypatch.setattr(media_service.MediaService, "_to_mp3", to_mp3)
+    monkeypatch.setattr(media_staging, "root", MediaStaging(tmp_path / "staging").root)
+    monkeypatch.setattr(tts_service.avatar_service, "web_avatars", lambda: ["弦巻マキ.jpg"])
+    return service
+
+
+def answer_with(monkeypatch, parsed=None, error=None):
+    route, client = llm_route(parsed, error=error)
+    monkeypatch.setattr(tts_style, "STYLE_ROUTE", route)
+    return client
+
+
+def voice_index(flow: Flow, voice_id: str) -> str:
+    return str([voice[0] for voice in json.loads(flow.state.extra["voices"])].index(voice_id))
+
+
+def styled_flow(note=None) -> tuple[Flow, str]:
+    """開好「🎭 帶念法」的流程，與 VOICEPEAK 弦巻マキ的按鈕位置。"""
+    flow = Flow(None, client=anki(note))
+    flow.press("style")
+    return flow, voice_index(flow, "voicepeak:maki")
+
+
+def test_no_style_switch_without_a_voice_that_offers_styles(engine):
+    flow = Flow(engine)
+    markup = flow.status.edit_text.await_args.kwargs["reply_markup"]
+    assert not any("帶念法" in text for text, _ in buttons(markup))
+
+
+def test_the_style_switch_turns_on_and_off(vp):
+    flow = Flow(None)
+    markup = flow.status.edit_text.await_args.kwargs["reply_markup"]
+    assert ("🎭 帶念法：關", f"tts:{flow.flow_id}:style") in buttons(markup)
+    cb = flow.press("style")
+    assert flow.state.extra["style_on"] == "1" and flow.state.action == TTSPhase.PICK
+    edited = cb.message.edit_text.await_args
+    assert "帶念法開著" in edited.args[0]
+    assert ("🎭 帶念法：開", f"tts:{flow.flow_id}:style") in buttons(edited.kwargs["reply_markup"])
+    flow.press("style")
+    assert "style_on" not in flow.state.extra
+
+
+def test_a_voice_without_styles_is_synthesized_at_once_even_with_the_switch_on(vp, monkeypatch):
+    client = answer_with(monkeypatch, ONE_ANSWER)
+    flow, _ = styled_flow()
+    flow.press(f"v:{voice_index(flow, 'fake:maki')}")
+    client.generate_structured_data.assert_not_awaited()
+    assert flow.state.action == TTSPhase.PREVIEW
+
+
+def test_a_recommendation_is_shown_and_then_used(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    cb = flow.press(f"v:{maki}")
+    texts_sent = sent(cb.message.edit_text)
+    assert texts_sent[0] == "⏳ 推薦念法中…（弦巻マキ）"
+    shown = cb.message.edit_text.await_args
+    assert "念法建議（弦巻マキ）" in shown.args[0]
+    assert "喜び 0.4／話速 1.05、ピッチ +20" in shown.args[0] and "💬 初次見面，帶點開心。" in shown.args[0]
+    fid = flow.flow_id
+    assert [data for _, data in buttons(shown.kwargs["reply_markup"])] == [
+        f"tts:{fid}:go", f"tts:{fid}:plain:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
+    ]
+    assert flow.state.action == TTSPhase.CONFIRM_STYLE
+    assert json.loads(flow.state.extra["style"])["segments"][0]["emotions"] == {"happy": 0.4}
+
+    cb = flow.press("go")
+    assert sent(cb.message.edit_text)[0] == "⏳ 生成語音中…（弦巻マキ，帶念法）"
+    [job] = vp.bodies("/v1/voicepeak/jobs")
+    assert job["voice"] == "maki"
+    assert vp.count("/v1/audio/speech") == 0
+    assert flow.state.action == TTSPhase.PREVIEW
+    assert "style" not in flow.state.extra and flow.state.extra["style_on"] == "1"
+
+
+def test_a_recommendation_that_changes_nothing_says_so(vp, monkeypatch):
+    answer_with(monkeypatch, {"reason": "平鋪直敘就好。", "style": {"segments": [{"index": 0, "emotions": {}}]}})
+    flow, maki = styled_flow()
+    shown = flow.press(f"v:{maki}").message.edit_text.await_args.args[0]
+    assert "這段照預設念就好。" in shown and "💬 平鋪直敘就好。" in shown
+
+
+def test_several_sentences_list_only_what_changes(vp, monkeypatch):
+    answer_with(monkeypatch, {
+        "reason": "",
+        "style": {"segments": [{"index": 0, "emotions": {"tsukkomi": 0.6}}, {"index": 1, "emotions": {}}]},
+    })
+    note = _model_note(7, "Speaking_Coach_Dark", Prompt="財布忘れた", References=TWO_SENTENCES, Target_Language="ja-JP")
+    flow, maki = styled_flow(note)
+    shown = flow.press(f"v:{maki}").message.edit_text.await_args.args[0]
+    assert "1. もう、何やってるの！\n　→ ツッコミ 0.6" in shown
+    assert "2." not in shown and "其他句照預設念。" in shown and "💬" not in shown
+
+
+def test_the_flow_keeps_the_note_type_and_context_for_the_prompt(vp, monkeypatch):
+    client = answer_with(monkeypatch, ONE_ANSWER)
+    note = _model_note(7, "Speaking_Coach_Dark", Prompt="自己紹介", Context="新しい職場で", References=REFS, Target_Language="ja-JP")
+    flow, maki = styled_flow(note)
+    flow.press(f"v:{maki}")
+    assert "新しい職場で" in client.generate_structured_data.await_args.kwargs["user_prompt"]
+
+
+def test_a_failed_recommendation_offers_reading_without_a_style(vp, monkeypatch, caplog):
+    from app.core.exceptions import LLMServiceError
+
+    answer_with(monkeypatch, error=LLMServiceError("模型逾時"))
+    flow, maki = styled_flow()
+    with caplog.at_level(logging.WARNING):
+        cb = flow.press(f"v:{maki}")
+    last = cb.message.edit_text.await_args
+    assert last.args[0] == "❌ 念法推薦失敗：模型逾時"
+    fid = flow.flow_id
+    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [
+        f"tts:{fid}:plain:{maki}", f"tts:{fid}:v:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
+    ]
+    assert flow.state.action == TTSPhase.PICK
+    assert "模型逾時" in caplog.text
+    flow.press(f"plain:{maki}")
+    assert vp.count("/v1/audio/speech") == 1 and vp.count("/v1/voicepeak/jobs") == 0
+    assert flow.state.action == TTSPhase.PREVIEW
+
+
+def test_reading_without_the_recommended_style(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    cb = flow.press(f"plain:{maki}")
+    assert sent(cb.message.edit_text)[0] == "⏳ 生成語音中…（弦巻マキ）"
+    assert vp.count("/v1/audio/speech") == 1 and vp.count("/v1/voicepeak/jobs") == 0
+
+
+def test_another_voice_after_a_recommendation_keeps_the_switch_on(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    cb = flow.press("pick")
+    assert flow.state.action == TTSPhase.PICK
+    assert "style" not in flow.state.extra and flow.state.extra["style_on"] == "1"
+    markup = cb.message.answer.await_args.kwargs["reply_markup"]
+    assert any(text == "🎭 帶念法：開" for text, _ in buttons(markup))
+
+
+def test_cancel_while_confirming_a_style(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    flow.press("cancel")
+    assert flow.state is None
+
+
+@pytest.mark.parametrize("verb", ["go", "style"])
+def test_style_buttons_in_the_wrong_phase_do_nothing(vp, monkeypatch, verb):
+    """「用這個生成」只在確認念法時有效，「帶念法」開關只在選角色時有效。"""
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    if verb == "style":
+        flow.press(f"v:{maki}")
+    phase = flow.state.action
+    cb = flow.press(verb)
+    cb.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
+    assert flow.state.action == phase
+    assert vp.count("/v1/voicepeak/jobs") == 0
+
+
+def test_a_style_button_of_an_older_flow_does_nothing(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    cb = flow.callback("go", flow_id="abcdef")
+    run(tts_bot.handle_go(cb, flow.manager))
+    cb.answer.assert_awaited_once_with(tts_bot.TTS_EXPIRED_ALERT, show_alert=True)
+    assert flow.state.action == TTSPhase.CONFIRM_STYLE
+
+
+def test_a_failed_styled_synthesis_keeps_the_style_for_a_retry(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    vp.states = [{"status": "failed", "error": "VOICEPEAK が落ちました", "progress": None}]
+    cb = flow.press("go")
+    last = cb.message.edit_text.await_args
+    assert last.args[0].startswith("❌ ")
+    assert flow.state.action == TTSPhase.CONFIRM_STYLE and "style" in flow.state.extra
+    fid = flow.flow_id
+    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [
+        f"tts:{fid}:go", f"tts:{fid}:plain:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
+    ]
+    vp.states = [{"status": "done", "error": None, "progress": None}]
+    flow.press("go")
+    assert flow.state.action == TTSPhase.PREVIEW
+
+
+def test_a_queued_styled_synthesis_shows_its_position(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    vp.states = [
+        {"status": "queued", "error": None, "progress": {"jobs_ahead": 2, "estimated_remaining_seconds": 70}},
+        {"status": "done", "error": None, "progress": None},
+    ]
+    cb = flow.press("go")
+    assert "⏳ 生成中（前面還有 2 個）…約 70 秒（弦巻マキ，帶念法）" in sent(cb.message.edit_text)
+
+
+def test_progress_is_shown_at_most_every_few_seconds():
+    msg, _ = message()
+    now = [0.0]
+    report = tts_bot._progress_reporter(msg, "弦巻マキ", clock=lambda: now[0])
+    for at, progress in [(0, (2, 60)), (2, (1, 40)), (6, (1, 40)), (12, (1, 40)), (13, (0, 10)), (14, (0, None))]:
+        now[0] = at
+        run(report(TTSProgress(*progress)))
+    assert sent(msg.edit_text) == [
+        "⏳ 生成中（前面還有 2 個）…約 60 秒（弦巻マキ）",
+        "⏳ 生成中（前面還有 1 個）…約 40 秒（弦巻マキ）",
+        "⏳ 生成中…約 10 秒（弦巻マキ）",
+    ]
+
+
+def test_a_state_written_before_styles_still_reads():
+    """部署前寫下的狀態：角色只有三個欄位、沒有筆記類型與情境。"""
+    state = mock.MagicMock(extra={
+        "flow": "abc123", "note_id": "7", "field_name": "References", "index": "0", "text": "はじめまして",
+        "language": "JA", "voices": json.dumps([["fake:maki", "弦巻マキ", False]]),
+    })
+    flow = tts_bot._TTSFlow.from_state(state)
+    assert flow.voices == (("fake:maki", "弦巻マキ", False, False),)
+    assert flow.source.note_type == "" and dict(flow.source.context) == {} and not flow.style_on

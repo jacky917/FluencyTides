@@ -240,6 +240,30 @@ async def _voice_engine(source: TTSSource, voice_id: str, registry: TTSRegistry)
     return voice, engine
 
 
+def offers_style(voice: TTSVoice, *, registry: TTSRegistry | None = None) -> bool:
+    """Return whether ``voice`` can be read with a reading style, without asking its engine anything.
+
+    回傳 ``voice`` 能不能帶念法念，不向引擎發任何請求。
+
+    Unlike :func:`style_info` this only looks at the engine's type, so the Telegram voice list stays as quick as
+    before; a voice whose controls turn out to be unreadable fails later, at the recommendation.
+
+    和 ``style_info`` 不同，這裡只看引擎的種類，TG 的角色清單和以前一樣快；控制項讀不到的角色會在推薦時才失敗。
+
+    Args:
+        voice: the voice
+            角色
+        registry: the engines to use; ``None`` means the process-wide registry
+            要用的引擎；``None`` 代表整個行程共用的 registry
+
+    Returns:
+        ``True`` when the voice's engine is enabled and offers reading styles
+        角色的引擎有啟用而且提供念法時為 ``True``
+    """
+    engine = (registry or get_registry()).engine(voice.engine_id)
+    return engine is not None and tts_style.supports_style(engine)
+
+
 async def style_info(voice: TTSVoice, *, registry: TTSRegistry | None = None) -> dict[str, Any] | None:
     """Return the reading-style controls the web shows for ``voice``, or ``None`` when it has no reading styles.
 
