@@ -44,6 +44,8 @@ import type {
   PersonTopicsResult,
   TtsChoice,
   TtsClip,
+  TtsStyleRecommendation,
+  VoicePeakStyle,
 } from '../types/api';
 import { readErrorBody } from '../lib/apiError';
 import { encodeRouteKey } from '../lib/capabilityRoutes';
@@ -546,15 +548,30 @@ export const FluencyTidesAPI = {
    * Synthesizes a card position into the staging area.
    * @param handlerName - handler 名稱。Handler name.
    * @param noteId - 筆記 ID。Note ID.
-   * @param body - 欄位、位置與角色。The field, slot and voice.
+   * @param body - 欄位、位置、角色與念法（選填；沒給用預設的念法）。The field, slot, voice and optional style.
    * @returns 暫存檔與存檔要帶的說話者、頭像。The staged clip.
    */
   synthesizeTts: (
     handlerName: string,
     noteId: number,
-    body: { field_name: string; index: string; voice: string },
+    body: { field_name: string; index: string; voice: string; style?: VoicePeakStyle },
   ): Promise<TtsClip> =>
     apiClient.post(`/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/tts`, body, { timeout: 700_000 }),
+
+  /**
+   * 「AI 語音」的「✨ AI 推薦」：請 LLM 依卡片情境推薦這個角色逐句怎麼念（幾秒到半分鐘），不合成、不寫入。
+   * Asks the LLM how a voice should read a card position, sentence by sentence.
+   * @param handlerName - handler 名稱。Handler name.
+   * @param noteId - 筆記 ID。Note ID.
+   * @param body - 欄位、位置與角色。The field, slot and voice.
+   * @returns 念法與理由。The style and the reason.
+   */
+  recommendTtsStyle: (
+    handlerName: string,
+    noteId: number,
+    body: { field_name: string; index: string; voice: string },
+  ): Promise<TtsStyleRecommendation> =>
+    apiClient.post(`/handlers/${encodeURIComponent(handlerName)}/notes/${noteId}/tts/style`, body, { timeout: 100_000 }),
 
   /**
    * 上傳一個檔案（`docs/wip/media_upload_FEAT_2026-10-20.md` D1、D2）：只放在後端的暫存區，不寫進 Anki。

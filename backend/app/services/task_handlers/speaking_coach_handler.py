@@ -38,7 +38,7 @@ from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, Delete
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
 from app.services.task_handlers.shared.field_language import guess_locale
-from app.services.task_handlers.shared.tts_source import field_plain_text, reference_text, require_text
+from app.services.task_handlers.shared.tts_source import context_fields, field_plain_text, reference_text, require_text
 from app.services.task_handlers.shared.speaking_actions import (
     AddAudioParams,
     AddRecordingParams,
@@ -258,6 +258,18 @@ class SpeakingCoachHandler(BaseHandler):
         if field_name == "References":
             return reference_text(fields, "References", index, "參考回答")
         return None
+
+    @override
+    def tts_context(self, field_name: str, index: str, fields: Mapping[str, Any]) -> Mapping[str, str]:
+        """Give the scenario for the prompt, and the prompt with its scenario for a reference answer.
+
+        題目給情境；參考回答給題目與情境。
+        """
+        if field_name == "Prompt_Audios":
+            return context_fields(fields, ("Context",))
+        if field_name == "References":
+            return context_fields(fields, ("Prompt", "Context"))
+        return {}
 
     @property
     @override

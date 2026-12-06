@@ -67,7 +67,7 @@ from app.services.task_handlers.shared import audio_actions
 from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, DeleteAudioParams
 from app.services.task_handlers.shared import speaking_actions
 from app.services.task_handlers.shared.recording_spec import RecordingEvaluation, RecordingTarget
-from app.services.task_handlers.shared.tts_source import reference_text
+from app.services.task_handlers.shared.tts_source import context_fields, reference_text
 from app.services.task_handlers.shared.speaking_actions import AddAudioParams, AddRecordingParams, DeleteEntryParams
 from app.services.task_handlers.shared.trilingual_familiarity import parse_familiarity
 from app.services.task_handlers.shared.trilingual_title import (
@@ -388,6 +388,17 @@ class SpeakingTrilingualHandler(BaseHandler):
         if lang is None or not field_name.startswith("References_"):
             return None
         return reference_text(fields, field_name, index, f"{LANG_DISPLAY[lang]}文參考回答")
+
+    @override
+    def tts_context(self, field_name: str, index: str, fields: Mapping[str, Any]) -> Mapping[str, str]:
+        """Give the title, the scenario and its notes for a reference answer.
+
+        參考回答給標題、情境與補充。
+        """
+        if lang_from_field(field_name) is None or not field_name.startswith("References_"):
+            return {}
+        return context_fields(fields, (TITLE_FIELD, "Prompt", "Context"))
+
     #: The web field-search buttons, the short title first. References are JSON holding both sentences and notes,
     #: so a "contains" match finds both.
     #: 網頁欄位搜尋的按鈕，短標題排第一個。參考答案是 JSON，句子與說明都在裡面，「包含」比對會一起找到。

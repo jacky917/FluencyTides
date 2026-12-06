@@ -24,7 +24,7 @@ import hashlib
 import html
 import logging
 from functools import cache
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, create_model
 
@@ -57,6 +57,7 @@ from app.services import tts_service
 from app.services.media_service import MediaService
 from app.services.media_staging import media_staging
 from app.services.task_handlers.shared.tts_source import TTSSource
+from app.infrastructure.tts.sentences import split_sentences
 from app.services.task_handlers.base import (
     DRAFT_SYSTEM_KEYS,
     DUPLICATE_CHECK_SKIPPED_KEY,
@@ -1133,7 +1134,7 @@ class NoteService:
         if not isinstance(fields, dict):
             logger.error("AI 語音：筆記 %s 的欄位格式不對（%s），無法讀出要念的文字", note_id, type(fields).__name__)
             raise AnkiFieldCorruptedError(f"筆記 {note_id} 的欄位格式不對，無法讀出要念的文字。")
-        return tts_service.source_for(handler, field_name, index, fields)
+        return tts_service.source_for(handler, field_name, index, fields, note_type=str(note["modelName"]))
 
     async def tts_choice(self, handler_name: str, note_id: int, field_name: str, index: str) -> dict[str, object]:
         """Return what a card position reads aloud and the voices that can read it, default first.
@@ -1151,8 +1152,10 @@ class NoteService:
                 連結上的位置
 
         Returns:
-            ``{"text", "language", "voices": [{"id", "name", "avatar", "starred"}], "default_voice"}``
-            ``{"text", "language", "voices": [{"id", "name", "avatar", "starred"}], "default_voice"}``
+            ``{"text", "sentences", "language", "voices": [{"id", "name", "avatar", "starred", "style"}],
+            "default_voice"}``; ``style`` is ``{"kind", "controls"}`` or ``None`` (see ``tts_service.style_info``)
+            ``{"text", "sentences", "language", "voices": [{"id", "name", "avatar", "starred", "style"}],
+            "default_voice"}``；``style`` 是 ``{"kind", "controls"}`` 或 ``None``（見 ``tts_service.style_info``）
 
         Raises:
             HandlerNotFoundError: if there is no such handler
@@ -1175,6 +1178,7 @@ class NoteService:
         choice = await tts_service.voice_choice(source)
         return {
             "text": source.text,
+            "sentences": split_sentences(source.text),
             "language": source.language,
             "voices": [
                 {
@@ -1182,14 +1186,75 @@ class NoteService:
                     "name": voice.name,
                     "avatar": tts_service.avatar_for(voice),
                     "starred": voice.full_id in choice.starred,
+                    "style": await tts_service.style_info(voice),
                 }
                 for voice in choice.voices
             ],
             "default_voice": choice.default_voice,
         }
 
-    async def tts_synthesize(
+    async def tts_style(
         self, handler_name: str, note_id: int, field_name: str, index: str, voice: str
+    ) -> dict[str, object]:
+        """Ask the LLM how one voice should read a card position, sentence by sentence.
+
+        請 LLM 推薦某個角色逐句怎麼念卡片的某個位置。
+
+        Nothing is synthesized or written; the web shows the style for the user to adjust, then sends it with
+        :meth:`tts_synthesize`.
+
+        不合成也不寫入；網頁把念法顯示給使用者調整，再隨 ``tts_synthesize`` 送出。
+
+        Args:
+            handler_name: the handler name
+                handler 名稱
+            note_id: the note ID
+                筆記 ID
+            field_name: the field the audio goes into
+                音檔要寫進的欄位
+            index: the slot index from the link
+                連結上的位置
+            voice: the full voice ID
+                完整的角色 ID
+
+        Returns:
+            ``{"style", "reason"}``: the style as the engine's JSON (with ``kind``) and the LLM's reason
+            ``{"style", "reason"}``：念法（引擎的 JSON，帶 ``kind``）與 LLM 的理由
+
+        Raises:
+            HandlerNotFoundError: if there is no such handler
+                若沒有這個 handler
+            HandlerOperationUnsupportedError: if the handler does not offer ``add_audio`` to the web
+                若 handler 沒有對網頁開放 ``add_audio``
+            NoteNotFoundError: if the note does not exist
+                若筆記不存在
+            NoteNotOwnedByHandlerError: if the note does not belong to this handler
+                若筆記不歸這個 handler
+            AnkiFieldCorruptedError: if a field cannot be read
+                若欄位讀不出來
+            JsonItemChangedError: if the position points at an answer that does not exist
+                若位置指到不存在的回答
+            LLMGenerationError: if the LLM's answer has the wrong shape
+                若 LLM 的回答格式不對
+            LLMServiceError: if the LLM call fails (or a related error)
+                若 LLM 呼叫失敗（或同類錯誤）
+            TemplateEngineError: if a prompt template is broken
+                若提示詞模板有誤
+            TTSError: if the position cannot be read, or the voice has no reading styles (see ``tts_service``)
+                若這個位置無法朗讀，或角色沒有念法（見 ``tts_service``）
+        """
+        source = await self._tts_source(handler_name, note_id, field_name, index)
+        recommended = await tts_service.recommend_style(source, field_name, voice)
+        return {"style": recommended.style.to_json(), "reason": recommended.reason}
+
+    async def tts_synthesize(
+        self,
+        handler_name: str,
+        note_id: int,
+        field_name: str,
+        index: str,
+        voice: str,
+        style: Mapping[str, Any] | None = None,
     ) -> dict[str, object]:
         """Synthesize a card position with one voice and put the mp3 in the staging area.
 
@@ -1210,6 +1275,8 @@ class NoteService:
                 連結上的位置
             voice: the full voice ID
                 完整的角色 ID
+            style: the reading style sent by the web (checked by the engine); ``None`` reads with the defaults
+                網頁送來的念法（由引擎檢查）；``None`` 用預設的念法
 
         Returns:
             ``{"filename", "kind", "size", "speaker", "avatar"}``
@@ -1240,7 +1307,7 @@ class NoteService:
                 若這個位置無法朗讀或合成失敗
         """
         source = await self._tts_source(handler_name, note_id, field_name, index)
-        clip = await tts_service.synthesize(source, voice, media=MediaService(staging=self.staging))
+        clip = await tts_service.synthesize(source, voice, style=style, media=MediaService(staging=self.staging))
         return {"filename": clip.filename, "kind": "audio", "size": clip.size, "speaker": clip.speaker, "avatar": clip.avatar}
 
     async def delete(self, handler_name: str, note_id: int) -> str | None:

@@ -767,6 +767,32 @@ class BaseHandler(ABC):
         """
         return None
 
+    def tts_context(self, field_name: str, index: str, fields: Mapping[str, Any]) -> Mapping[str, str]:
+        """Return the fields that tell how the text of :meth:`tts_text` is meant, for the reading-style prompt.
+
+        回傳說明 ``tts_text`` 那段文字語氣的欄位，給念法提示詞用。
+
+        Overridden by handlers whose card faces have the AI voice button. The keys are field names and the values
+        plain text; how to read them is explained by the note type's prompt part
+        (``prompts/tts/shared/note/<note type>.j2``), so a handler writes no prompt text here.
+
+        卡面有 AI 語音按鈕的 handler 覆寫它。鍵是欄位名、值是純文字；怎麼解讀由筆記類型的提示詞片段
+        （``prompts/tts/shared/note/<筆記類型>.j2``）說明，所以 handler 這裡不寫任何提示詞。
+
+        Args:
+            field_name: the field the audio goes into, as for :meth:`tts_text`
+                音檔要放進的欄位，同 ``tts_text``
+            index: the slot index from the link, as for :meth:`tts_text`
+                連結上的位置，同 ``tts_text``
+            fields: the note's fields, ``{name: {"value": ...}}``
+                筆記欄位，``{名稱: {"value": ...}}``
+
+        Returns:
+            field name to plain text, without blank fields; empty by default
+            欄位名對純文字，不含空白的欄位；預設是空的
+        """
+        return {}
+
     def item_segments(self, field_name: str, items: list[object]) -> list[str | None] | None:
         """Return the card-face segment of each item of a ``segmented`` list (person_list_reorder plan D3).
 

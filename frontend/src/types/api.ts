@@ -249,11 +249,59 @@ export interface TtsVoice {
   avatar: string;
   /** 是否標星號（常用角色，排在右邊）。Whether the voice is starred (shown on the right). */
   starred: boolean;
+  /** 可以調的念法；不支援念法時是 null。The reading-style controls, or null. */
+  style: TtsStyleControls | null;
+}
+
+/** 一個角色的念法控制項：`kind` 決定用哪個編輯元件。A voice's reading-style controls; `kind` picks the editor. */
+export interface TtsStyleControls {
+  kind: string;
+  /** 引擎自訂；`voicepeak` 是 {@link VoicePeakControls}。Engine-specific. */
+  controls: Record<string, unknown>;
+}
+
+/** 一條可以調的數值（情緒強度或參數）的範圍。The range of one adjustable value. */
+export interface StyleRange {
+  min: number;
+  max: number;
+  default: number;
+  step: number;
+}
+
+/** VOICEPEAK 一個角色的念法控制項（名稱是日文原文）。A VOICEPEAK voice's controls. */
+export interface VoicePeakControls {
+  emotions: { id: string; label: string }[];
+  emotion_range: StyleRange;
+  /** speed、pitch、pause、volume，依序。The four parameters, in order. */
+  parameters: (StyleRange & { id: string; label: string })[];
+}
+
+/** VOICEPEAK 一句的念法：情緒強度與四個參數（省略＝預設）。One sentence's VOICEPEAK reading. */
+export interface VoicePeakSegment {
+  emotions: Record<string, number>;
+  speed?: number;
+  pitch?: number;
+  pause?: number;
+  volume?: number;
+}
+
+/** VOICEPEAK 的念法：每句一段，和 `TtsChoice.sentences` 一一對應。A VOICEPEAK reading style. */
+export interface VoicePeakStyle {
+  kind: 'voicepeak';
+  segments: VoicePeakSegment[];
+}
+
+/** `POST …/notes/{id}/tts/style`：AI 推薦的念法與理由。The recommended style and the reason. */
+export interface TtsStyleRecommendation {
+  style: { kind: string } & Record<string, unknown>;
+  reason: string;
 }
 
 /** `GET …/notes/{id}/tts`：這個位置要念什麼、哪些角色能念。What a card position reads and who can read it. */
 export interface TtsChoice {
   text: string;
+  /** 切好的句子；念法的 segments 與它一一對應。The sentences, matching the style's segments. */
+  sentences: string[];
   language: 'ZH' | 'JA' | 'EN';
   /** 依顯示順序：沒標星號的在前（左）、標星號的在後（右）；不會是空的。In display order; never empty. */
   voices: [TtsVoice, ...TtsVoice[]];

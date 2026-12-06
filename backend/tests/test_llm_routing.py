@@ -44,6 +44,7 @@ _PRODUCTION_ROUTES = {
     "person_profile": "app.services.person_profile_ingest",
     "person_profile.fill": "app.services.person_profile_fill",
     "person_profile.topics": "app.services.person_profile_topics",
+    "tts.style": "app.services.tts_style",
 }
 
 

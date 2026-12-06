@@ -14,8 +14,8 @@ two into a :class:`TTSSource`. This layer knows nothing about engines, so adding
 
 import html
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.core.exceptions import AnkiFieldCorruptedError, JsonItemChangedError
@@ -29,19 +29,27 @@ _TAG = re.compile(r"<[^>]+>")
 
 @dataclass(frozen=True)
 class TTSSource:
-    """The text one card position reads, and its language.
+    """The text one card position reads, its language, and what the reading-style prompt knows about the card.
 
-    某個卡片位置要念的文字與它的語言。
+    某個卡片位置要念的文字、它的語言，以及念法提示詞可以知道的卡片內容。
 
     Attributes:
         text: the plain text; not blank
             純文字，不是空白
         language: the language of the text
             文字的語言
+        note_type: the card's note type (for example ``Speaking_Coach_Dark``), which picks the prompt's note-type
+            part; blank when not known
+            卡片的筆記類型（例如 ``Speaking_Coach_Dark``），用來挑提示詞的筆記類型片段；不知道時是空字串
+        context: field name to plain text of the fields that tell how the text is meant (see
+            ``BaseHandler.tts_context``); no blank values
+            說明這段文字語氣的欄位，欄位名對純文字（見 ``BaseHandler.tts_context``）；沒有空白的值
     """
 
     text: str
     language: Language
+    note_type: str = ""
+    context: Mapping[str, str] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         """Refuse blank text.
@@ -96,6 +104,25 @@ def field_plain_text(fields: Mapping[str, Any], name: str) -> str:
     """
     field = fields.get(name)
     return plain_text(field.get("value") if isinstance(field, Mapping) else None)
+
+
+def context_fields(fields: Mapping[str, Any], names: Iterable[str]) -> dict[str, str]:
+    """Return the plain text of the named fields, leaving out missing and blank ones.
+
+    回傳指定欄位的純文字，沒有或空白的欄位不放。
+
+    Args:
+        fields: the note's fields, ``{name: {"value": ...}}``
+            筆記欄位，``{名稱: {"value": ...}}``
+        names: the field names, in the order the prompt should show them
+            欄位名，依提示詞要顯示的順序
+
+    Returns:
+        field name to plain text
+        欄位名對純文字
+    """
+    texts = {name: field_plain_text(fields, name) for name in names}
+    return {name: text for name, text in texts.items() if text}
 
 
 def require_text(text: str, what: str) -> str:

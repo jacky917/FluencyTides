@@ -38,7 +38,9 @@ from tests.tts_fakes import FakeEngine, fake_registry, wav_bytes
 def source(note_type: str, field_name: str, index: str = "none", **values: str) -> TTSSource:
     note = _model_note(1, note_type, **values)
     handler = handler_registry.handler_for_note_type(note_type)
-    return tts_service.source_for(handler, field_name, index, note.fields)
+    found = tts_service.source_for(handler, field_name, index, note.fields, note_type=note_type)
+    assert found.note_type == note_type
+    return TTSSource(found.text, found.language)
 
 
 # ---------------------------------------------------------------- 卡片：要念什麼
@@ -372,10 +374,11 @@ def test_get_choice(client, registry, coach_ja):
     assert response.status_code == 200
     assert response.json() == {
         "text": "はじめまして",
+        "sentences": ["はじめまして"],
         "language": "JA",
         "voices": [
-            {"id": "fake:maki", "name": "弦巻マキ", "avatar": "", "starred": False},
-            {"id": "fake:kou", "name": "水奈瀬コウ", "avatar": "", "starred": True},
+            {"id": "fake:maki", "name": "弦巻マキ", "avatar": "", "starred": False, "style": None},
+            {"id": "fake:kou", "name": "水奈瀬コウ", "avatar": "", "starred": True, "style": None},
         ],
         "default_voice": "fake:kou",
     }
