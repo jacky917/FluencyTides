@@ -33,6 +33,9 @@ class StoryGame:
     #: The config model of this game (may be replaced by a stricter subclass).
     #: 這款遊戲的設定模型（可以換成更嚴格的子類別）。
     config_model: type[StoryConfig] = StoryConfig
+    #: The flowchart theme used when the build config names none (``StoryConfig.default_theme`` wins).
+    #: 上線版本的設定沒有指定時使用的流程圖主題（以 ``StoryConfig.default_theme`` 為優先）。
+    default_theme: str | None = None
 
     def asset_root(self) -> str:
         """Return the root object key of this game's assets.
