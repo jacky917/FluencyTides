@@ -1133,7 +1133,7 @@ class NoteService:
         if not isinstance(fields, dict):
             logger.error("AI 語音：筆記 %s 的欄位格式不對（%s），無法讀出要念的文字", note_id, type(fields).__name__)
             raise AnkiFieldCorruptedError(f"筆記 {note_id} 的欄位格式不對，無法讀出要念的文字。")
-        return tts_service.source_for(handler, field_name, index, fields)
+        return tts_service.source_for(handler, field_name, index, fields, note_type=str(note["modelName"]))
 
     async def tts_choice(self, handler_name: str, note_id: int, field_name: str, index: str) -> dict[str, object]:
         """Return what a card position reads aloud and the voices that can read it, default first.

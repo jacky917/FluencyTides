@@ -411,7 +411,9 @@ async def start_tts(
         return
     status = await message.answer("⏳ 讀取卡片中…")
     try:
-        source = tts_service.source_for(handler, action.field_name, action.index, note.fields)
+        source = tts_service.source_for(
+            handler, action.field_name, action.index, note.fields, note_type=note.modelName
+        )
         choice = await tts_service.voice_choice(source)
     except FluencyTidesError as error:
         _log_failure(error, action.card_id, action.field_name, voice_id="")

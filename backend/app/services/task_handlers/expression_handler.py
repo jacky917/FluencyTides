@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.infrastructure.anki.search import deck_term, field_term, note_type_term
 from app.infrastructure.anki.client import AnkiConnectError
-from app.core.exceptions import HandlerOperationUnsupportedError
+from app.core.exceptions import AnkiFieldCorruptedError, HandlerOperationUnsupportedError
 from app.services.task_handlers.base import ActionParams, BaseHandler, DuplicateResolution
 from app.services.media_names import MediaFileName
 from app.services.task_handlers.capabilities import (
@@ -44,7 +44,8 @@ from app.services.task_handlers.shared import audio_actions
 from app.services.task_handlers.shared.audio_actions import DELETE_AUDIO, DeleteAudioParams
 from app.services.task_handlers.shared.anki_transaction import AnkiNoteTransaction
 from app.services.task_handlers.shared.field_language import guess_locale
-from app.services.task_handlers.shared.tts_source import field_plain_text, require_text
+from app.services.task_handlers.shared import tts_source
+from app.services.task_handlers.shared.tts_source import context_fields, field_plain_text, require_text
 
 if TYPE_CHECKING:
     from app.services.card_service import CardService
@@ -273,6 +274,35 @@ class _DeleteAudio(DeleteAudioParams):
 _SPOKEN_FIELD = {"Answer_Audios": "Reorganized_Expression", "Phrase_Audios": "Target_Phrase"}
 
 
+# The fields that tell how each audio field's text is meant (plan tts_emotion §3.2).
+# 說明各音檔欄位那段文字語氣的欄位（tts_emotion 計畫書 §3.2）。
+_SPOKEN_CONTEXT = {
+    "Answer_Audios": ("Context", "My_Original"),
+    "Phrase_Audios": ("Context_Sentence", "Context_Hint", "Native_Translation"),
+}
+
+
+def _master_context_text(fields: Mapping[str, object]) -> str:
+    """Return the master's ``Context`` (a JSON list of ``{"text"}`` parts) as plain text, one part per paragraph.
+
+    把母卡的 ``Context``（``{"text"}`` 片段的 JSON 串列）轉成純文字，每個片段一段。
+
+    A field that is not such a list (an old card, an edit in Anki) is read as plain text instead.
+
+    不是這種串列的欄位（舊卡、在 Anki 改過）改當純文字讀。
+    """
+    entry = fields.get("Context")
+    raw = str(entry.get("value", "")) if isinstance(entry, Mapping) else ""
+    if not raw.lstrip().startswith("["):
+        return tts_source.plain_text(raw)
+    try:
+        parts = AnkiJsonFieldManager.parse_field_string(raw)
+    except AnkiFieldCorruptedError:
+        return tts_source.plain_text(raw)
+    texts = [tts_source.plain_text(part.get("text")) for part in parts if isinstance(part, Mapping)]
+    return "\n\n".join(text for text in texts if text)
+
+
 def _spoken_text(fields: Mapping[str, object], audio_field: str) -> str:
     """Return the plain text an audio field of an expression card speaks; blank when there is none.
 
@@ -340,6 +370,19 @@ class ExpressionCorrectionHandler(BaseHandler):
             return None
         what = "改寫後的說法" if field_name == "Answer_Audios" else "目標片語"
         return require_text(_spoken_text(fields, field_name), what)
+
+    @override
+    def tts_context(self, field_name: str, index: str, fields: Mapping[str, object]) -> Mapping[str, str]:
+        """Give the master's conversation and original text, or the micro card's example sentence, hint and translation.
+
+        母卡給對話情境與原文；子卡給例句、提示與翻譯。
+        """
+        names = _SPOKEN_CONTEXT.get(field_name, ())
+        context = context_fields(fields, [name for name in names if name != "Context"])
+        if "Context" in names:
+            conversation = _master_context_text(fields)
+            context = {"Context": conversation, **context} if conversation else context
+        return context
 
     @property
     @override

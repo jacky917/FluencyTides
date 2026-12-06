@@ -25,15 +25,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.exceptions.failure_kind import FailureKind
-from app.infrastructure.tts.base import LANGUAGE_NAMES, TTSVoice
+from app.infrastructure.tts.base import LANGUAGE_NAMES, OnProgress, TTSEngine, TTSStyle, TTSVoice
 from app.infrastructure.tts.errors import TTSEngineError, TTSNotSupportedError
 from app.infrastructure.tts.registry import TTSRegistry, get_registry
 from app.infrastructure.tts.retry import OnRetry, run_with_retry
-from app.services import avatar_service
+from app.services import avatar_service, tts_style
 from app.services.media_service import MediaService
 from app.services.task_handlers.base import BaseHandler
 from app.services.task_handlers.shared.field_language import language_of_locale
 from app.services.task_handlers.shared.tts_source import TTSSource
+from app.services.tts_sentences import split_sentences
+from app.services.tts_style import StyleRecommendation
 
 logger = logging.getLogger(__name__)
 
@@ -103,15 +105,18 @@ class SynthesizedAudio:
     avatar: str
 
 
-def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mapping[str, Any]) -> TTSSource:
-    """Return what a card position reads aloud, and in which language.
+def source_for(
+    handler: BaseHandler, field_name: str, index: str, fields: Mapping[str, Any], *, note_type: str
+) -> TTSSource:
+    """Return what a card position reads aloud, in which language, and the card context for reading styles.
 
-    回傳某個卡片位置要念的內容與語言。
+    回傳某個卡片位置要念的內容、語言，以及念法要用的卡片情境。
 
-    The handler's ``tts_text`` gives the text and its ``field_language`` the language tag; only the languages the AI
-    voice knows (Japanese, English, Chinese) can be read.
+    The handler's ``tts_text`` gives the text, its ``field_language`` the language tag and its ``tts_context`` the
+    context fields; only the languages the AI voice knows (Japanese, English, Chinese) can be read.
 
-    handler 的 ``tts_text`` 給文字、``field_language`` 給語言標籤；只有 AI 語音認得的語言（日文、英文、中文）能念。
+    handler 的 ``tts_text`` 給文字、``field_language`` 給語言標籤、``tts_context`` 給情境欄位；只有 AI 語音認得的
+    語言（日文、英文、中文）能念。
 
     Args:
         handler: the handler of the note's type
@@ -122,10 +127,12 @@ def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mappin
             連結上的位置
         fields: the note's fields, ``{name: {"value": ...}}``
             筆記欄位，``{名稱: {"value": ...}}``
+        note_type: the note's type (Anki ``modelName``), which picks the reading-style prompt's note-type part
+            筆記類型（Anki 的 ``modelName``），用來挑念法提示詞的筆記類型片段
 
     Returns:
-        the text and its language
-        文字與它的語言
+        the text, its language, the note type and the context
+        文字、語言、筆記類型與情境
 
     Raises:
         AnkiFieldCorruptedError: if a JSON field cannot be parsed
@@ -146,7 +153,8 @@ def source_for(handler: BaseHandler, field_name: str, index: str, fields: Mappin
         if locale:
             raise TTSNotSupportedError(f"這張卡片的語言是 {locale}，還不支援 AI 語音。")
         raise TTSNotSupportedError("判斷不出這張卡片是什麼語言，還不能用 AI 語音。")
-    return TTSSource(text=text, language=language)
+    context = dict(handler.tts_context(field_name, index, fields))
+    return TTSSource(text=text, language=language, note_type=note_type, context=context)
 
 
 async def voice_choice(source: TTSSource, *, registry: TTSRegistry | None = None) -> VoiceChoice:
@@ -208,11 +216,105 @@ def avatar_for(voice: TTSVoice) -> str:
     return next((name for name in avatar_service.web_avatars() if avatar_service.speaker_of(name) == voice.name), "")
 
 
+async def _voice_engine(source: TTSSource, voice_id: str, registry: TTSRegistry) -> tuple[TTSVoice, TTSEngine]:
+    """Find a voice that can read ``source``, and its engine.
+
+    找出能念 ``source`` 的角色與它的引擎。
+
+    Raises:
+        TTSEngineError: if the engine cannot list its voices or is not enabled
+            若引擎取不到角色清單或沒有啟用
+        TTSNotSupportedError: if the voice does not exist or cannot read the language
+            若角色不存在或念不了這個語言
+    """
+    voice = await registry.find_voice(voice_id)
+    if voice is None:
+        raise TTSNotSupportedError(f"找不到角色 {voice_id}，請重新選擇。")
+    if source.language not in voice.languages:
+        raise TTSNotSupportedError(f"{voice.name}念不了{LANGUAGE_NAMES[source.language]}，請換一個角色。")
+    engine = registry.engine(voice.engine_id)
+    if engine is None:
+        # Defensive: find_voice only returns voices of enabled engines.
+        # 防禦性檢查：find_voice 只回傳啟用引擎的角色。
+        raise TTSEngineError(f"語音引擎 {voice.engine_id} 沒有啟用。", kind=FailureKind.CONFIG, engine_id=voice.engine_id)
+    return voice, engine
+
+
+async def style_info(voice: TTSVoice, *, registry: TTSRegistry | None = None) -> dict[str, Any] | None:
+    """Return the reading-style controls the web shows for ``voice``, or ``None`` when it has no reading styles.
+
+    回傳網頁要為 ``voice`` 顯示的念法控制項；沒有念法時回傳 ``None``。
+
+    A voice whose controls cannot be read right now (the engine went down after listing its voices) is shown
+    without reading styles rather than failing the whole dialog; the failure is logged.
+
+    暫時讀不到控制項的角色（引擎在列出角色之後掛掉）顯示成沒有念法，而不是讓整個對話框失敗；失敗會記在 log。
+
+    Args:
+        voice: the voice
+            角色
+        registry: the engines to use; ``None`` means the process-wide registry
+            要用的引擎；``None`` 代表整個行程共用的 registry
+
+    Returns:
+        ``{"kind", "controls"}`` (the engine's ``STYLE_KIND`` and :meth:`TTSEngine.style_controls`), or ``None``
+        ``{"kind", "controls"}``（引擎的 ``STYLE_KIND`` 與 ``style_controls``），或 ``None``
+    """
+    engine = (registry or get_registry()).engine(voice.engine_id)
+    if engine is None or not tts_style.supports_style(engine):
+        return None
+    try:
+        controls = await engine.style_controls(voice.voice_id)
+    except TTSEngineError as error:
+        logger.warning("AI 語音：讀不到 %s 的念法控制項（%s），先不提供念法", voice.full_id, error.message)
+        return None
+    return {"kind": engine.STYLE_KIND, "controls": controls}
+
+
+async def recommend_style(
+    source: TTSSource, field_name: str, voice_id: str, *, registry: TTSRegistry | None = None
+) -> StyleRecommendation:
+    """Ask the LLM how one voice should read ``source``, sentence by sentence.
+
+    請 LLM 推薦某個角色逐句怎麼念 ``source``。
+
+    Args:
+        source: the text, its language, the note type and the context
+            文字、語言、筆記類型與情境
+        field_name: the field the audio goes into
+            音檔要寫進的欄位
+        voice_id: the full voice ID, ``<engine ID>:<voice ID>``
+            完整的角色 ID，``<引擎 ID>:<角色 ID>``
+        registry: the engines to use; ``None`` means the process-wide registry
+            要用的引擎；``None`` 代表整個行程共用的 registry
+
+    Returns:
+        the recommended style and the LLM's reason
+        推薦的念法與 LLM 的理由
+
+    Raises:
+        LLMGenerationError: if the LLM's answer has the wrong shape
+            若 LLM 的回答格式不對
+        LLMServiceError: if the LLM call fails (or a related error)
+            若 LLM 呼叫失敗（或同類錯誤）
+        TemplateEngineError: if a prompt template is broken
+            若提示詞模板有誤
+        TTSEngineError: if the engine cannot list its voices or read the voice's controls, or is not enabled
+            若引擎取不到角色清單或這個角色的控制項，或沒有啟用
+        TTSNotSupportedError: if the voice does not exist, cannot read the language or has no reading styles
+            若角色不存在、念不了這個語言，或沒有念法
+    """
+    voice, engine = await _voice_engine(source, voice_id, registry or get_registry())
+    return await tts_style.recommend(source, field_name, split_sentences(source.text), voice, engine)
+
+
 async def synthesize(
     source: TTSSource,
     voice_id: str,
     *,
+    style: TTSStyle | Mapping[str, Any] | None = None,
     on_retry: OnRetry | None = None,
+    on_progress: OnProgress | None = None,
     registry: TTSRegistry | None = None,
     media: MediaService | None = None,
 ) -> SynthesizedAudio:
@@ -220,13 +322,25 @@ async def synthesize(
 
     用一個角色合成 ``source``，把 mp3 放進暫存區。
 
+    Without ``style`` the engine is called exactly as before reading styles existed. A ``style`` sent by a client
+    (a mapping) is first checked by the engine's :meth:`TTSEngine.check_style` against the sentences of
+    ``source.text``; a :class:`TTSStyle` (from :func:`recommend_style`) is used as is.
+
+    沒有 ``style`` 時，對引擎的呼叫和有念法之前完全一樣。用戶端送來的 ``style``（對照）先交給引擎的
+    ``check_style`` 對照 ``source.text`` 的句子檢查；``TTSStyle``（來自 ``recommend_style``）直接用。
+
     Args:
         source: the text and its language
             文字與它的語言
         voice_id: the full voice ID, ``<engine ID>:<voice ID>``
             完整的角色 ID，``<引擎 ID>:<角色 ID>``
+        style: the reading style; ``None`` reads with the engine's defaults
+            念法；``None`` 用引擎的預設念
         on_retry: awaited before each retry with (attempt number, total attempts)
             每次重試前以（第幾次、共幾次）呼叫
+        on_progress: awaited with the queue position while a styled synthesis waits (engines that queue); only used
+            with ``style``
+            帶念法的合成在排隊時以排隊狀況呼叫（會排隊的引擎）；只在有 ``style`` 時使用
         registry: the engines to use; ``None`` means the process-wide registry
             要用的引擎；``None`` 代表整個行程共用的 registry
         media: the media service holding the staging area; ``None`` means a new one
@@ -245,32 +359,36 @@ async def synthesize(
             若 mp3 超過音檔的大小上限
         OSError: if the staging directory cannot be written
             若暫存目錄寫不進去
-        TTSEngineError: if the engine cannot list its voices, is not enabled, or the synthesis still fails after the
-            retries the engine allows
-            若引擎取不到角色清單、沒有啟用，或引擎允許的重試都用完後仍合成失敗
-        TTSNotSupportedError: if the voice does not exist or cannot read the language
-            若角色不存在或念不了這個語言
+        TTSEngineError: if the engine cannot list its voices, is not enabled, rejects ``style`` (``REJECTED``), or
+            the synthesis still fails after the retries the engine allows
+            若引擎取不到角色清單、沒有啟用、不接受 ``style``（``REJECTED``），或引擎允許的重試都用完後仍合成失敗
+        TTSNotSupportedError: if the voice does not exist, cannot read the language, or ``style`` is given for a
+            voice without reading styles
+            若角色不存在、念不了這個語言，或給了 ``style`` 但角色沒有念法
     """
-    registry = registry or get_registry()
-    voice = await registry.find_voice(voice_id)
-    if voice is None:
-        raise TTSNotSupportedError(f"找不到角色 {voice_id}，請重新選擇。")
-    if source.language not in voice.languages:
-        raise TTSNotSupportedError(f"{voice.name}念不了{LANGUAGE_NAMES[source.language]}，請換一個角色。")
-    engine = registry.engine(voice.engine_id)
-    if engine is None:
-        # Defensive: find_voice only returns voices of enabled engines.
-        # 防禦性檢查：find_voice 只回傳啟用引擎的角色。
-        raise TTSEngineError(f"語音引擎 {voice.engine_id} 沒有啟用。", kind=FailureKind.CONFIG, engine_id=voice.engine_id)
+    voice, engine = await _voice_engine(source, voice_id, registry or get_registry())
+    options: dict[str, Any] = {}
+    if style is not None:
+        if not tts_style.supports_style(engine):
+            raise TTSNotSupportedError(f"{voice.name}沒有念法可以選，請重新整理後再試。")
+        sentences = split_sentences(source.text)
+        if not isinstance(style, TTSStyle):
+            style = await engine.check_style(voice.voice_id, sentences, style)
+        options = {"style": style, "sentences": sentences, "on_progress": on_progress}
     audio = await run_with_retry(
         engine,
-        lambda: engine.synthesize(source.text, voice.voice_id, source.language),
+        lambda: engine.synthesize(source.text, voice.voice_id, source.language, **options),
         action=f"synthesize voice={voice.voice_id}",
         on_retry=on_retry,
     )
     staged = await (media or MediaService()).stage_as_mp3(audio.data, audio.format)
     logger.info(
-        "AI 語音：%s 念了 %d 字（%s），暫存為 %s", voice.full_id, len(source.text), source.language, staged["filename"]
+        "AI 語音：%s 念了 %d 字（%s%s），暫存為 %s",
+        voice.full_id,
+        len(source.text),
+        source.language,
+        f"，念法：{'；'.join(engine.style_summary(options['style'])) or '預設'}" if options else "",
+        staged["filename"],
     )
     return SynthesizedAudio(
         filename=staged["filename"], size=staged["size"], speaker=voice.name, avatar=avatar_for(voice)

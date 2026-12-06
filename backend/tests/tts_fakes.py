@@ -58,13 +58,14 @@ class DownEngine(FakeEngine):
         raise TTSEngineError("連不上語音服務（FAKE），可能沒開機", kind=FailureKind.UNREACHABLE, engine_id=self.engine_id)
 
 
-def fake_registry(engines=None, defaults=None, **types) -> TTSRegistry:
+def fake_registry(engines=None, defaults=None, engine_kwargs=None, **types) -> TTSRegistry:
     """A registry of fake engines; ``engines`` defaults to one ``fake`` engine with ``JA`` default ``fake:kou``."""
     engine_types = {"fake": FakeEngine, "down": DownEngine, **types}
     return TTSRegistry(
         {"fake": {}} if engines is None else engines,
         {"JA": "fake:kou"} if defaults is None else defaults,
         engine_types=engine_types,
+        engine_kwargs=engine_kwargs,
     )
 
 
