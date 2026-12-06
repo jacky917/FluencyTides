@@ -1,0 +1,19 @@
+/* 紅月之夜：夜色深藍黑底、象牙白節點、緋紅選取路徑、金色分歧；背景是滿月、海上都市剪影與蝙蝠。只覆寫 .sf-* 的外觀，元件程式碼不用改。 */
+.sf-root[data-theme='dracu-night'] .sf-node--option,
+.sf-root[data-theme='dracu-night'] .sf-node--merge {
+  border-image: linear-gradient(135deg, #e0344f, #7a1426) 1;
+}
+/* 只給一般狀態的節點加陰影，不蓋掉選取、路徑、搜尋命中的外框 */
+.sf-root[data-theme='dracu-night'] .sf-node[data-state='normal']:not([data-selected]):not([data-on-path]) {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+.sf-root[data-theme='dracu-night'] .sf-node--ending {
+  color: #f0c96a;
+}
+.sf-root[data-theme='dracu-night'] .sf-band__label {
+  text-shadow: 0 0 12px rgba(224, 52, 79, 0.55);
+}
+.sf-root[data-theme='dracu-night'] .sf-edge__label,
+.sf-root[data-theme='dracu-night'] .sf-back__label {
+  stroke: #12131d;
+}
