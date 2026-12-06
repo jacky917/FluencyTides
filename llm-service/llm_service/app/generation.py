@@ -333,6 +333,7 @@ async def generate_structured(
     system_prompt: str,
     user_prompt: str,
     response_schema: dict[str, object],
+    cache_system_prompt: bool = False,
     request_id: str,
     metadata: dict[str, str],
 ) -> Outcome:
@@ -357,6 +358,8 @@ async def generate_structured(
             使用者輸入，原樣交給模型
         response_schema: the JSON Schema the answer must conform to
             回答必須符合的 JSON Schema
+        cache_system_prompt: ask the provider to cache the system prompt (see ``StructuredRequest``)
+            請模型商快取系統提示（見 ``StructuredRequest``）
         request_id: the request ID
             請求 ID
         metadata: the caller's labels; they only go to logs and audit records
@@ -375,7 +378,9 @@ async def generate_structured(
 
     async def produce() -> LLMGenerateResult:
         client = build_client(resolved.selection)
-        return await client.generate_structured_data(system_prompt, user_prompt, response_schema)
+        return await client.generate_structured_data(
+            system_prompt, user_prompt, response_schema, cache_system_prompt=cache_system_prompt
+        )
 
     return await _run(runtime, app_key, resolved, request_id=request_id, metadata=metadata, produce=produce)
 

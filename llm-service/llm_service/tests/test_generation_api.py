@@ -33,10 +33,12 @@ class FakeClient:
         self.model_label = label
         self.error = error
         self.calls: list[tuple[str, str, dict]] = []
+        self.cache_flags: list[bool] = []
         self.seen_request = None
 
-    async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+    async def generate_structured_data(self, system_prompt, user_prompt, response_schema, *, cache_system_prompt=False):
         self.calls.append((system_prompt, user_prompt, response_schema))
+        self.cache_flags.append(cache_system_prompt)
         self.seen_request = current_request()
         if self.error is not None:
             raise self.error
@@ -134,6 +136,18 @@ def test_effort_decided_by_the_service(client, built, choice, expected_effort_ar
     assert response.status_code == 200
     assert built["args"][0]["effort"] == expected_effort_arg
     assert (response.json()["effort"], response.json()["model_label"]) == (expected_effort, label)
+
+
+@pytest.mark.parametrize(("fields", "expected"), [({}, False), ({"cache_system_prompt": True}, True)],
+                         ids=["default-off", "asked"])
+def test_cache_flag_reaches_the_client(client, built, fields, expected):
+    """要不要快取系統提示由呼叫端決定，預設不快取，原樣交給客戶端。"""
+    response = client.post(
+        "/v1/structured", headers=bearer(), json=_body(endpoint="relay", model="gemini-3.5-flash", **fields)
+    )
+
+    assert response.status_code == 200, response.text
+    assert built["clients"][0].cache_flags == [expected]
 
 
 def test_request_id_is_generated_when_absent(client, built):

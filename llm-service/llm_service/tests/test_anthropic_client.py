@@ -135,8 +135,8 @@ def _client(server: Server, **kwargs) -> AnthropicLLMClient:
     return client
 
 
-def _generate(client: AnthropicLLMClient, system: str = "SYSTEM", user: str = "USER"):
-    return asyncio.run(client.generate_structured_data(system, user, SCHEMA))
+def _generate(client: AnthropicLLMClient, system: str = "SYSTEM", user: str = "USER", *, cache: bool = False):
+    return asyncio.run(client.generate_structured_data(system, user, SCHEMA, cache_system_prompt=cache))
 
 
 @pytest.fixture
@@ -198,6 +198,25 @@ def test_empty_system_prompt_is_left_out(no_sleep):
     server = Server(_message())
 
     _generate(_client(server), system="")
+
+    assert "system" not in server.bodies[0]
+
+
+def test_cached_system_prompt_is_one_block_with_a_breakpoint(no_sleep):
+    """要快取時，system 改成一個文字區塊並在結尾放快取斷點；使用者訊息不變。"""
+    server = Server(_message())
+
+    _generate(_client(server), cache=True)
+
+    [body] = server.bodies
+    assert body["system"] == [{"type": "text", "text": "SYSTEM", "cache_control": {"type": "ephemeral"}}]
+    assert body["messages"] == [{"role": "user", "content": "USER"}]
+
+
+def test_cache_with_an_empty_system_prompt_sends_no_system(no_sleep):
+    server = Server(_message())
+
+    _generate(_client(server), system="", cache=True)
 
     assert "system" not in server.bodies[0]
 

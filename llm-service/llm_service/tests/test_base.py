@@ -30,7 +30,7 @@ class _Concrete(BaseLLMClient):
     PROVIDER_NAME = "fake"
     ENDPOINT_TYPES = frozenset({"openai", "claude-code"})
 
-    async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+    async def generate_structured_data(self, system_prompt, user_prompt, response_schema, *, cache_system_prompt=False):
         return LLMGenerateResult(
             raw_content="{}", parsed_data={}, model_name=self.model_label, attempt_count=1
         )

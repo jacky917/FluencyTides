@@ -3,11 +3,6 @@
 【目標動詞】
 {{ target_verb }}
 
-{% if source_game %}
-【世界觀與人物設定】
-{% include "prompts/worldviews/" ~ source_game ~ ".j2" ignore missing %}
-{% endif %}
-
 【原始遊戲上下文對話】
 {{ context_text }}
 

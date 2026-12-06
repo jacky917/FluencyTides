@@ -41,7 +41,7 @@ class FakeClient:
         if self.record["error"] is not None:
             raise self.record["error"]
 
-    async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+    async def generate_structured_data(self, system_prompt, user_prompt, response_schema, *, cache_system_prompt=False):
         await self._answer()
         return LLMGenerateResult(
             raw_content='{"word": "ok"}', parsed_data={"word": "ok"}, model_name=self.model_label, attempt_count=1
@@ -530,7 +530,7 @@ def test_a_client_without_text_refuses_with_a_config_error():
     class Plain(BaseLLMClient):
         ENDPOINT_TYPES = frozenset({"openai"})
 
-        async def generate_structured_data(self, system_prompt, user_prompt, response_schema):
+        async def generate_structured_data(self, system_prompt, user_prompt, response_schema, *, cache_system_prompt=False):
             raise NotImplementedError
 
     client = Plain(model="m", endpoint=openai_endpoint("yinli"))

@@ -244,6 +244,8 @@ class GeminiNativeLLMClient(BaseLLMClient):
         system_prompt: str,
         user_prompt: str,
         response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> LLMGenerateResult:
         """Call Gemini and obtain JSON data that strictly conforms to ``response_schema``.
 
@@ -256,6 +258,8 @@ class GeminiNativeLLMClient(BaseLLMClient):
                 使用者輸入
             response_schema: the JSON Schema definition dict
                 JSON Schema 定義字典
+            cache_system_prompt: ignored; this provider has no explicit prompt caching
+                不理會；這個模型商沒有明確的提示快取
 
         Returns:
             an ``LLMGenerateResult`` instance

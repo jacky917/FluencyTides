@@ -228,6 +228,8 @@ class LLMClient(BaseLLMClient):
         system_prompt: str,
         user_prompt: str,
         response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> LLMGenerateResult:
         """Call the LLM and obtain JSON data that strictly conforms to ``response_schema``.
 
@@ -248,6 +250,8 @@ class LLMClient(BaseLLMClient):
                 使用者的輸入內容
             response_schema: the JSON Schema definition dict
                 JSON Schema 定義字典
+            cache_system_prompt: ignored; this provider has no explicit prompt caching
+                不理會；這個模型商沒有明確的提示快取
 
         Returns:
             an ``LLMGenerateResult`` Pydantic model instance

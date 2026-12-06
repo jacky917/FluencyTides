@@ -88,6 +88,18 @@ def test_effort_has_three_states_on_the_wire(service, model, effort, expected_fi
     assert "metadata" not in body
 
 
+def test_cache_flag_is_sent_only_when_asked(service):
+    """只有要快取時才帶 cache_system_prompt：還沒更新的服務不認得這個欄位。"""
+    client = RemoteLLMClient(endpoint_id="claude-code", model="opus")
+
+    _generate(client)
+    asyncio.run(client.generate_structured_data("SYS", "USER", _SCHEMA, cache_system_prompt=True))
+
+    plain, cached = service.bodies("/v1/structured")
+    assert "cache_system_prompt" not in plain
+    assert cached["cache_system_prompt"] is True
+
+
 def test_each_generation_gets_its_own_request_id(service):
     client = RemoteLLMClient(endpoint_id="yinli", model="m1")
 

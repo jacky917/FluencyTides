@@ -18,6 +18,7 @@ changes its contract, a backend test fails instead of the first real request.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,9 @@ from typing import Any
 import httpx
 import pytest
 
+from app.infrastructure.llm import catalog
 from app.infrastructure.llm.endpoints import get_endpoint
+from app.infrastructure.llm.remote_client import RemoteLLMClient
 from tests.fake_llm_service import WHITELIST_ENDPOINTS, FakeLLMService, endpoint, error_response
 
 _DESIGN = Path(__file__).resolve().parents[2] / "llm-service" / "llm_service" / "docs" / "design"
@@ -126,6 +129,18 @@ def test_every_field_the_backend_reads_is_in_the_contract(schema, fields):
     properties = _resolve(_SCHEMAS[schema]).get("properties", {})
 
     assert fields <= properties.keys(), f"{schema} 沒有 {sorted(fields - properties.keys())}"
+
+
+def test_the_structured_request_the_backend_sends_is_in_the_contract():
+    """後端送出的 ``POST /v1/structured`` body（含快取旗標）符合契約的 StructuredRequest。"""
+    with FakeLLMService().installed() as service:
+        asyncio.run(catalog.refresh())
+        client = RemoteLLMClient(endpoint_id="claude-code", model="opus", effort="low", metadata={"route_key": "jp"})
+        asyncio.run(client.generate_structured_data("S", "U", {"type": "object"}, cache_system_prompt=True))
+        (body,) = service.bodies("/v1/structured")
+
+    assert body["cache_system_prompt"] is True
+    assert _problems(body, _SCHEMAS["StructuredRequest"], "StructuredRequest") == []
 
 
 @pytest.mark.parametrize(
