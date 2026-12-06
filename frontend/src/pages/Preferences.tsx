@@ -1,6 +1,7 @@
 /**
  * 偏好設定頁面：網頁顯示方面的個人設定，存在這個瀏覽器（localStorage），不影響後端。
- * 包含外觀主題、側欄選單要顯示哪些頁面與卡片動畫（翻面與換卡）；後端的工具與模型設定在「Tool Settings」。
+ * 包含外觀主題、側欄選單要顯示哪些頁面、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與自動播放的
+ * 等待時間）；後端的工具與模型設定在「Tool Settings」。
  *
  * Preferences: per-browser display settings (localStorage). Backend tool
  * and model settings live on the Tool Settings page.
@@ -9,6 +10,7 @@
 import { useState } from 'react'
 import { Check, RotateCcw } from 'lucide-react'
 import { FaceTransition } from '../components/FaceTransition'
+import { AutoPlaySettings, StoryVolumeRows } from '../components/story/StoryAudioSettings'
 import { ThemeSwitch } from '../components/shared/ThemeSwitch'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
@@ -40,7 +42,40 @@ export default function Preferences() {
       <AppearanceSettings />
       <SidebarMenuSettings />
       <CardAnimationSettings />
+      <StoryFlowchartSettings />
     </div>
+  )
+}
+
+/**
+ * Story Flowchart（劇情流程圖）：人物語音與背景音樂的音量、自動播放的等待時間。和流程圖頁首的音量面板是同一份
+ * 設定，三款遊戲共用。
+ * The story flowchart's sound: voice and BGM volume, and the auto-play waits.
+ * @returns 設定區塊 JSX。Section JSX.
+ */
+function StoryFlowchartSettings() {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg">Story Flowchart</CardTitle>
+        <CardDescription>
+          劇情流程圖的聲音，三款遊戲共用；流程圖頁首的音量圖示也能調。預設照遊戲原版：語音 100%、BGM 50%。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <section className="max-w-md space-y-2">
+          <h3 className="text-sm font-medium">音量</h3>
+          <StoryVolumeRows />
+        </section>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">自動播放</h3>
+          <p className="text-xs text-muted-foreground">
+            台詞抽屜按「自動播放」後，一句一句往下播並自動捲動：有語音的等語音播完，沒有語音的等下面設定的時間。
+          </p>
+          <AutoPlaySettings />
+        </section>
+      </CardContent>
+    </Card>
   )
 }
 

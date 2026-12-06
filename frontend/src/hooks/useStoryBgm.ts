@@ -4,10 +4,10 @@ import { toast } from 'sonner'
 import { StoryAPI } from '../api/story'
 import { describeApiError } from '../lib/apiError'
 import { BgmPlayer, type BgmContext, type BgmState } from '../lib/bgmPlayer'
-import { BGM_PREFS_KEY, DEFAULT_BGM_PREFS, canPlayBgm, entryTrack, nodeTrack, sanitizeBgmPrefs, type BgmPrefs } from '../lib/storyBgm'
+import { canPlayBgm, entryTrack, nodeTrack, type BgmPrefs } from '../lib/storyBgm'
 import { describeVoiceFailure } from '../lib/voicePlayer'
 import type { StoryBgmMap, StoryManifest } from '../types/story'
-import { useLocalStorage } from './useStoredState'
+import { useBgmPrefs } from './useStoryAudioPrefs'
 
 /** 沒有播放器時的狀態。The state without a player. */
 const NO_PLAYER: BgmState = { code: null, status: 'idle' }
@@ -73,8 +73,7 @@ export function useStoryBgm(gameId: string, manifest: StoryManifest | undefined,
     staleTime: Infinity,
   })
   const map = mapQuery.data
-  const [stored, setStored] = useLocalStorage<unknown>(BGM_PREFS_KEY, DEFAULT_BGM_PREFS)
-  const prefs = sanitizeBgmPrefs(stored)
+  const [prefs, setPrefs] = useBgmPrefs()
   const prefsRef = useRef(prefs)
   prefsRef.current = prefs
   const [player, setPlayer] = useState<BgmPlayer | null>(null)
@@ -153,10 +152,6 @@ export function useStoryBgm(gameId: string, manifest: StoryManifest | undefined,
       document.removeEventListener('keydown', onGesture, opts)
     }
   }, [state.status, unlock])
-
-  const setPrefs = useCallback((changes: Partial<BgmPrefs>) => {
-    setStored({ ...prefsRef.current, ...changes })
-  }, [setStored])
 
   return { available, map, state, prefs, setPrefs, play, unlock }
 }

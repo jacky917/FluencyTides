@@ -18,7 +18,7 @@ import {
   type NodeState,
   type StoryNode,
 } from '@/features/graph-views/engines/story-flowchart'
-import { StoryBgmControl, StoryBgmIndicator } from '../components/story/StoryBgmControl'
+import { StoryAudioControl, StoryBgmIndicator } from '../components/story/StoryBgmControl'
 import { StoryGameCard } from '../components/story/StoryGameCard'
 import { StoryLineDrawer } from '../components/story/StoryLineDrawer'
 import { ErrorNote } from '../components/shared/ErrorNote'
@@ -214,7 +214,7 @@ export default function StoryGraph() {
           </span>
         )}
         <div className="ml-auto flex min-w-0 items-center gap-2">
-          <StoryBgmControl bgm={bgm} />
+          <StoryAudioControl bgm={bgm} voices={m.capabilities.voices === true} />
           <select className={cn("h-8 rounded-md border bg-background px-2 text-sm", FIELD_FOCUS)} value={themeId} aria-label="主題"
             onChange={(e) => choose(e.target.value === m.default_theme ? null : e.target.value)}>
             {(themes.data ?? [{ id: themeId, label: themeId }]).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}

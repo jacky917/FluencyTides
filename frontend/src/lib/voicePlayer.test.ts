@@ -27,6 +27,7 @@ function setup() {
   const audios: FakeAudio[] = []
   const changes: (number | null)[] = []
   const errors: { key: number; url: string; cause: unknown }[] = []
+  const ended: number[] = []
   const player = new VoicePlayer<number>({
     createAudio: (url) => {
       const a = new FakeAudio(url)
@@ -35,13 +36,29 @@ function setup() {
     },
     onChange: (key) => changes.push(key),
     onError: (key, url, cause) => errors.push({ key, url, cause }),
+    onEnded: (key) => ended.push(key),
   })
-  return { player, audios, changes, errors }
+  return { player, audios, changes, errors, ended }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
 describe('VoicePlayer', () => {
+  it('自然播完才通知 onEnded；手動停止、換句、已停止的舊元素播完都不通知', () => {
+    const { player, audios, changes, ended } = setup()
+    player.toggle(1, '/v/a')
+    audios[0].onended?.()
+    expect(ended).toEqual([1])
+    expect(changes).toEqual([1, null])
+    player.toggle(2, '/v/b')
+    const old = audios[1]
+    const oldEnded = old.onended
+    player.toggle(3, '/v/c')
+    oldEnded?.()
+    player.stop()
+    expect(ended).toEqual([1])
+  })
+
   it('按一下播放、再按同一句停止', () => {
     const { player, audios, changes } = setup()
     player.toggle(1, '/v/a')

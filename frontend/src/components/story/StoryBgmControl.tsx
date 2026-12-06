@@ -1,18 +1,21 @@
 /**
- * 劇情流程圖頁的 BGM 控制（計畫書 D4）與換曲時的曲名浮窗（照遊戲的 `bgmtitleindicator`）。
- * The story page's BGM control and the track-title popup shown on a switch.
+ * 劇情流程圖頁首的聲音控制（計畫書 D4、§9.1）與換曲時的曲名浮窗（照遊戲的 `bgmtitleindicator`）。
+ * The story page's sound control and the track-title popup shown on a switch.
  *
- * - 控制：喇叭鍵（開／關）、音量滑桿、目前曲名（跟著抽屜的台詞語言）。瀏覽器擋下自動播放時，喇叭鍵旁顯示
- *   「點一下播放 BGM」。
+ * - 控制：音量圖示，點開是面板：人物語音、背景音樂各一列（開關＋滑桿，和偏好設定頁同一份設定）；這款遊戲
+ *   不能播 BGM 時只有語音那列。圖示旁顯示目前曲名（跟著抽屜的台詞語言）；瀏覽器擋下自動播放時改成
+ *   「點一下播放 BGM」。面板在點外面或按 Esc 時關上。
  * - 浮窗：開始播一首新的曲子時，流程圖左上角淡入「♪ 曲名」，幾秒後淡出；同一首重播不再顯示。
  */
 
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Music, Volume2, VolumeX } from 'lucide-react'
+import { useVoicePrefs } from '../../hooks/useStoryAudioPrefs'
 import { useLocalStorage } from '../../hooks/useStoredState'
 import type { StoryBgm } from '../../hooks/useStoryBgm'
 import { bgmMapTitle, type BgmTextMode } from '../../lib/storyBgm'
 import { cn } from '../../lib/utils'
+import { StoryVolumeRows } from './StoryAudioSettings'
 
 /** 曲名浮窗顯示的毫秒數。How long the title popup stays. */
 const INDICATOR_MS = 4000
@@ -24,28 +27,54 @@ function useTextMode(): BgmTextMode {
 }
 
 /**
- * 頁首的 BGM 控制。The header BGM control.
+ * 頁首的聲音控制：音量圖示（點開調語音與 BGM）、目前曲名。The header sound control.
  * @param props.bgm - {@link useStoryBgm} 的回傳值。The page BGM.
- * @returns 控制 JSX；這款遊戲沒有 BGM 時為 null。Control JSX, or null.
+ * @param props.voices - 這款遊戲有沒有語音素材來源。Whether voices are available.
+ * @returns 控制 JSX；語音和 BGM 都沒有時為 null。Control JSX, or null.
  */
-export function StoryBgmControl({ bgm }: { bgm: StoryBgm }) {
+export function StoryAudioControl({ bgm, voices }: { bgm: StoryBgm; voices: boolean }) {
   const mode = useTextMode()
-  if (!bgm.available) return null
+  const [voicePrefs] = useVoicePrefs()
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointer = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  if (!bgm.available && !voices) return null
   const { prefs, state } = bgm
-  const blocked = prefs.enabled && state.status === 'blocked'
-  const title = state.code ? bgmMapTitle(bgm.map, state.code, mode) : null
-  const percent = Math.round(prefs.volume * 100)
+  const blocked = bgm.available && prefs.enabled && state.status === 'blocked'
+  const title = bgm.available && state.code ? bgmMapTitle(bgm.map, state.code, mode) : null
+  // 有一種聲音開著就顯示喇叭；全部關掉時顯示靜音
+  const audible = (voices && voicePrefs.enabled) || (bgm.available && prefs.enabled)
   return (
-    <div className="flex min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs" role="group" aria-label="BGM">
-      <button type="button" aria-pressed={prefs.enabled}
-        aria-label={prefs.enabled ? '關掉 BGM' : '打開 BGM'} title={prefs.enabled ? '關掉 BGM' : '打開 BGM'}
-        className="rounded p-1 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => bgm.setPrefs({ enabled: !prefs.enabled })}>
-        {prefs.enabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4 text-muted-foreground" />}
+    <div ref={root} className="relative flex min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs" role="group" aria-label="聲音">
+      <button type="button" aria-expanded={open} aria-haspopup="dialog" aria-label="音量設定" title="音量設定（人物語音、背景音樂）"
+        className={cn('rounded p-1 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', open && 'bg-accent')}
+        onClick={() => setOpen((o) => !o)}>
+        {audible ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4 text-muted-foreground" />}
       </button>
-      <input type="range" min={0} max={100} step={5} value={percent} disabled={!prefs.enabled}
-        onChange={(e) => bgm.setPrefs({ volume: Number(e.target.value) / 100 })}
-        className="w-20 accent-primary disabled:opacity-40" aria-label="BGM 音量" title={`BGM 音量 ${percent}%`} />
+      {open && (
+        <div role="dialog" aria-label="音量設定"
+          className="absolute right-0 top-full z-40 mt-1 w-72 rounded-md border bg-popover p-3 text-popover-foreground shadow-lg">
+          <StoryVolumeRows bgm={bgm.available} />
+          {!bgm.available && <p className="mt-2 text-xs text-muted-foreground">這款遊戲還沒有 BGM 音檔。</p>}
+          <p className="mt-2 text-xs text-muted-foreground">自動播放的等待時間在「偏好設定」調整。</p>
+        </div>
+      )}
       {blocked ? (
         <button type="button" className="truncate rounded px-1 text-primary underline-offset-2 hover:underline"
           onClick={bgm.unlock}>
