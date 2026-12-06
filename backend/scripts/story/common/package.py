@@ -7,7 +7,7 @@ Write, read and validate a story build package.
     manifest.json        BuildManifest（遊戲、擷取器、設定、統計、素材）
     graph.json           劇情圖（schema v1）
     node_lines.jsonl     每行一筆 {node_key, seq, line_id}
-    assets/templates/…   存檔樣板（物件鍵見 manifest.assets.templates）
+    assets/templates/…   存檔樣板（manifest.assets.templates：相對於遊戲素材根目錄的鍵 → 建置包內的檔案）
                          （縮圖、語音與 BGM 不在建置包裡：manifest.assets 的 thumbs_dir／voices_dir／bgm_dir
                          指向來源資料夾）
     graph.mmd.md         Mermaid 版，人工核對用（不算進雜湊）
@@ -39,6 +39,11 @@ GRAPH_FILE = "graph.json"
 ROWS_FILE = "node_lines.jsonl"
 MANIFEST_FILE = "manifest.json"
 MERMAID_FILE = "graph.mmd.md"
+#: Fields that old packages used for full object-key prefixes; the asset root now comes from the game adapter
+#: (``asset_root()``), so a package that still has them was extracted by an old extractor.
+#: 舊建置包用來存完整物件鍵前綴的欄位；素材根目錄現在由遊戲適配器（``asset_root()``）決定，
+#: 還帶這些欄位的建置包是舊擷取器產生的。
+LEGACY_PREFIX_FIELDS = ("thumbs_prefix", "voices_prefix", "bgm_prefix")
 
 
 @dataclass
@@ -52,7 +57,11 @@ class BuildPackage:
     source_hash: str
 
     def template_files(self) -> dict[str, Path]:
-        """物件鍵 → 建置包內的樣板檔。Object key to template file."""
+        """相對鍵（例 ``templates/quick.jpg``）→ 建置包內的樣板檔。
+
+        Key relative to the game's asset root (for example ``templates/quick.jpg``) to template file; the upload
+        joins it onto the adapter's ``asset_root()``.
+        """
         templates = self.manifest.assets.get("templates") or {}
         return {key: self.root / rel for key, rel in templates.items()}
 
@@ -87,7 +96,8 @@ def write_package(
         manifest: manifest；``assets.templates`` 由本函式填。The manifest.
         graph: 劇情圖。The graph.
         rows: 節點成員列。Membership rows.
-        templates: 物件鍵 → 本機樣板檔，會複製進 ``assets/templates/``。Templates to copy.
+        templates: 相對於遊戲素材根目錄的鍵（例 ``templates/quick.jpg``）→ 本機樣板檔，會複製進
+            ``assets/templates/``。Relative key to local template file; copied into the package.
         mermaid: Mermaid 版文字（選填）。Optional Mermaid text.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -144,6 +154,10 @@ def validate_package(pkg: BuildPackage) -> list[str]:
     API uses at runtime.
     """
     errors: list[str] = []
+    legacy = sorted(k for k in LEGACY_PREFIX_FIELDS if k in pkg.manifest.assets)
+    if legacy:
+        errors.append(f"建置包是舊格式（manifest.assets 帶 {'、'.join(legacy)}，存的是完整物件鍵）；"
+                      "素材的位置現在由遊戲適配器決定，請用目前的擷取器重新擷取")
     if pkg.manifest.schema_version != SCHEMA_VERSION:
         errors.append(f"不支援的建置包版本 {pkg.manifest.schema_version}")
     try:

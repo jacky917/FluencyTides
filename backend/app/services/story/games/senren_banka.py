@@ -48,4 +48,5 @@ class SenrenBanka(StoryGame):
     千戀＊萬花。
     """
 
+    vendor = "yuzusoft"
     config_model = SenrenBankaConfig

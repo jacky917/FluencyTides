@@ -80,8 +80,8 @@ def session_factory():
                 await conn.execute(text(ddl))
             await conn.execute(text(
                 "INSERT INTO game_profiles VALUES ('SabbatOfTheWitch', 'サノバウィッチ', "
-                "'voice/yuzusoft/SabbatOfTheWitch', 'avatar/yuzusoft/SabbatOfTheWitch', 'サノバウィッチ'), "
-                "('NewGame', '新作', 'voice/x/NewGame', NULL, NULL)"
+                "'voices', 'avatars', 'サノバウィッチ'), "
+                "('NewGame', '新作', 'voices', NULL, NULL)"
             ))
             await conn.execute(text(
                 "INSERT INTO game_speakers VALUES (1, 'SabbatOfTheWitch', '寧々', NULL), "
@@ -221,9 +221,11 @@ class TestLineBgm:
 
 class TestGameProfiles:
     def test_profile_paths_and_es_source(self, session_factory, monkeypatch):
-        monkeypatch.setattr(cr.settings, "GAME_ASSETS_ROOT", r"C:\material", raising=False)
+        # 素材在 STORY_ASSETS_DIR 接上適配器的根目錄（廠商＋遊戲代號）與 game_profiles 的相對資料夾
+        monkeypatch.setenv("STORY_ASSETS_DIR", r"C:\story-assets")
         game = _call(session_factory, cr.get_game_profile, "SabbatOfTheWitch")
-        assert game.voice_path() == Path(r"C:\material") / "voice/yuzusoft/SabbatOfTheWitch"
+        assert game.voice_path() == Path(r"C:\story-assets") / "story/yuzusoft/SabbatOfTheWitch/voices"
+        assert game.avatar_path() == Path(r"C:\story-assets") / "story/yuzusoft/SabbatOfTheWitch/avatars"
         assert game.media_prefix == "SabbatOfTheWitch_"
         assert game.es_source == "サノバウィッチ"
         new_game = _call(session_factory, cr.get_game_profile, "NewGame")
@@ -237,10 +239,17 @@ class TestGameProfiles:
             _call(session_factory, cr.get_game_profile, "Nope")
 
     def test_missing_assets_root_is_explained(self, session_factory, monkeypatch):
-        monkeypatch.setattr(cr.settings, "GAME_ASSETS_ROOT", "", raising=False)
+        monkeypatch.setenv("STORY_ASSETS_DIR", "")
         game = _call(session_factory, cr.get_game_profile, "SabbatOfTheWitch")
-        with pytest.raises(ValueError, match="GAME_ASSETS_ROOT"):
+        with pytest.raises(ValueError, match="STORY_ASSETS_DIR"):
             game.voice_path()
+
+    def test_game_without_adapter_is_explained(self, session_factory, monkeypatch):
+        """沒有適配器就不知道廠商資料夾：報錯說明，而不是默默找 story/<遊戲代號>。"""
+        monkeypatch.setenv("STORY_ASSETS_DIR", r"C:\story-assets")
+        new_game = _call(session_factory, cr.get_game_profile, "NewGame")
+        with pytest.raises(ValueError, match="適配器"):
+            new_game.voice_path()
 
 
 # =============================================================================

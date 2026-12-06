@@ -2,36 +2,38 @@
 
 把遊戲的宣傳圖轉成 WebP、裁出遊戲清單用的封面，並上傳。
 
-The game folder is the extractor output (for example ``build/game-assets/yuzusoft/SenrenBanka``). The original
+The game folder is the extractor output (for example ``build/story-assets/story/yuzusoft/SenrenBanka``). The original
 image goes in ``<game folder>/art/source/`` (exactly one file, any format Pillow reads) and is never modified. This
 script writes next to it, into ``<game folder>/art/``:
 
 - ``original.webp``: the original at full size (quality 90), kept so other crops can be cut later
 - ``cover-1280x720.webp`` and ``cover-640x360.webp``: 16:9 covers for the ``/story`` game list (quality 85)
 
-遊戲資料夾是擷取器的輸出（例 ``build/game-assets/yuzusoft/SenrenBanka``）。原圖放在
+遊戲資料夾是擷取器的輸出（例 ``build/story-assets/story/yuzusoft/SenrenBanka``）。原圖放在
 ``<遊戲資料夾>/art/source/``（剛好一個檔案，Pillow 讀得懂的格式都可以），本腳本不會改動它。
 產出寫在旁邊的 ``<遊戲資料夾>/art/``：
 
 - ``original.webp``：原尺寸（品質 90），留著以後裁別的版本
 - ``cover-1280x720.webp``、``cover-640x360.webp``：``/story`` 遊戲清單的 16:9 封面（品質 85）
 
-With ``--assets``, the files written are uploaded to ``story/<game_id>/art/<name>.webp`` (overwriting),
+With ``--assets``, the files written are uploaded to ``<game root>/art/<name>.webp`` (overwriting; the root is the
+game adapter's ``asset_root()``, for example ``story/yuzusoft/SenrenBanka``),
 which is where ``GET /api/v1/story/games/{game}/art/{name}`` reads from. ``game_id`` comes from the game folder's
 ``MANIFEST.json``, or from ``--game``. Art is not part of a build, so this needs no database and can be re-run at any
 time. Pillow is only needed by this script, not by the backend.
 
-加上 ``--assets`` 時，寫出的檔案會上傳成 ``story/<game_id>/art/<圖名>.webp``（覆寫），
+加上 ``--assets`` 時，寫出的檔案會上傳成 ``<遊戲根目錄>/art/<圖名>.webp``（覆寫；根目錄是遊戲適配器的
+``asset_root()``，例 ``story/yuzusoft/SenrenBanka``），
 也就是 ``GET /api/v1/story/games/{game}/art/{name}`` 讀的位置。``game_id`` 取自遊戲資料夾的
 ``MANIFEST.json``，或用 ``--game`` 指定。宣傳圖不屬於建置版本，所以不需要資料庫，隨時可以重跑。
 只有這支腳本需要 Pillow，後端不需要。
 
 Usage / 用法::
 
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SenrenBanka
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SenrenBanka --assets local:build/story-assets
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SenrenBanka --assets minio
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SabbatOfTheWitch --focus 0.5,0.3
+    python backend/scripts/story/make_game_art.py build/story-assets/story/yuzusoft/SenrenBanka
+    python backend/scripts/story/make_game_art.py build/story-assets/story/yuzusoft/SenrenBanka --assets local:build/story-assets
+    python backend/scripts/story/make_game_art.py build/story-assets/story/yuzusoft/SenrenBanka --assets minio
+    python backend/scripts/story/make_game_art.py build/story-assets/story/yuzusoft/SabbatOfTheWitch --focus 0.5,0.3
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.story.import_story_build import make_sink  # noqa: E402
+
+from app.services.story.registry import require_story_game  # noqa: E402
 
 #: The crops cut from the original: name, then output size. The frontend (``StoryGameCard``) uses these names.
 #: 從原圖裁出的版本：圖名與輸出尺寸。前端（``StoryGameCard``）用的就是這些圖名。
@@ -208,15 +212,21 @@ def main() -> None:
     args = parser.parse_args()
 
     game_id = read_game_id(args.game_dir, args.game)
+    sink = make_sink(args.assets)
+    game = None
+    if sink is not None:
+        try:
+            game = require_story_game(game_id)  # 產生檔案前就檢查，免得做完才發現不能上傳
+        except LookupError as exc:
+            raise SystemExit(str(exc)) from exc
     art_dir = args.game_dir / "art"
     source = find_source(art_dir)
     print(f"{game_id}：{source.name} → {art_dir}")
     written = make_art(source, art_dir, args.focus)
-    sink = make_sink(args.assets)
-    if sink is None:
+    if game is None:
         return
     for path in written:
-        key = f"story/{game_id}/art/{path.name}"
+        key = game.asset_key(f"art/{path.name}")
         sink.put(key, path)
         print(f"  已上傳 {key}")
 

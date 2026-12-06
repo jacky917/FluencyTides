@@ -225,14 +225,8 @@ class Settings(BaseSettings):
     # ====================================================================
     # 遊戲素材（建卡管線用；遊戲本身的設定在語料庫的 game_profiles）
     # ====================================================================
-    GAME_ASSETS_ROOT: str = Field(
-        default="",
-        description=(
-            "遊戲素材（語音、頭像）的根目錄。各遊戲的資料夾存在語料庫 game_profiles 的 "
-            "voice_dir / avatar_dir（相對於這裡），例：<根目錄>/yuzusoft/SabbatOfTheWitch/voice。"
-            "只有在本機跑建卡管線時需要；正式機不跑管線，可以不設"
-        ),
-    )
+    # 語音、頭像的位置：STORY_ASSETS_DIR（不是 Settings 欄位，見 story_corpus_database.story_setting）
+    # 接上遊戲適配器的 asset_root() 與 game_profiles 的 voice_dir / avatar_dir（舊的 GAME_ASSETS_ROOT 已拿掉）
     JP_OFFICIAL_ZH_GAMES: str = Field(
         default="SenrenBanka,SabbatOfTheWitch",
         description=(

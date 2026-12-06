@@ -25,9 +25,43 @@ class StoryGame:
     #: The game id; set at registration.
     #: 遊戲代號；註冊時設定。
     game_id: str = ""
+    #: The vendor folder the game's assets sit under (for example ``yuzusoft``); empty puts them right under
+    #: ``story/``. Only the adapter decides it, so the database stores paths relative to :meth:`asset_root`.
+    #: 這款遊戲的素材放在哪個廠商資料夾底下（例 ``yuzusoft``）；空字串表示直接放在 ``story/`` 底下。
+    #: 只由適配器決定，所以資料庫存的是相對於 :meth:`asset_root` 的路徑。
+    vendor: str = ""
     #: The config model of this game (may be replaced by a stricter subclass).
     #: 這款遊戲的設定模型（可以換成更嚴格的子類別）。
     config_model: type[StoryConfig] = StoryConfig
+
+    def asset_root(self) -> str:
+        """Return the root object key of this game's assets.
+
+        回傳這款遊戲素材的根物件鍵。
+
+        Returns:
+            ``story/<vendor>/<game_id>``, or ``story/<game_id>`` when the game has no vendor
+            ``story/<vendor>/<game_id>``；沒有廠商時為 ``story/<game_id>``
+        """
+        return f"story/{self.vendor}/{self.game_id}" if self.vendor else f"story/{self.game_id}"
+
+    def asset_key(self, rel: str) -> str:
+        """Join a path relative to the game's asset root onto :meth:`asset_root`.
+
+        把相對於遊戲素材根目錄的路徑接到 :meth:`asset_root` 後面。
+
+        Args:
+            rel: the relative path, for example ``thumbs/ab12.jpg`` or ``templates/quick.jpg``. This method does not
+                check it: callers pass a fixed folder plus a name that is already validated (``SavesConfig`` checks
+                templates, the story service checks thumb, voice and BGM names, scripts use their own file names)
+                相對路徑，例 ``thumbs/ab12.jpg``、``templates/quick.jpg``。這裡不檢查：呼叫端傳的是固定的資料夾
+                加上已驗證的名稱（樣板由 ``SavesConfig`` 檢查，縮圖、語音、BGM 名稱由劇情服務檢查，腳本用自己的檔名）
+
+        Returns:
+            the object key, for example ``story/yuzusoft/SabbatOfTheWitch/thumbs/ab12.jpg``
+            物件鍵，例 ``story/yuzusoft/SabbatOfTheWitch/thumbs/ab12.jpg``
+        """
+        return f"{self.asset_root()}/{rel}"
 
     def parse_config(self, raw: dict[str, Any]) -> StoryConfig:
         """Validate and parse ``story_builds.config``.

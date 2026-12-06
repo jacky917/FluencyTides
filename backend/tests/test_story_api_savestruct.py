@@ -23,7 +23,8 @@ from app.services.story.registry import get_story_game  # noqa: E402
 from app.services.story.repository import BuildRecord, LineRecord  # noqa: E402
 from app.services.story.service import StoryService  # noqa: E402
 
-TEMPLATE_KEY = f"story/{base.GAME}/templates/quick.bmp"
+ROOT = f"story/yuzusoft/{base.GAME}"
+TEMPLATE_KEY = "templates/quick.bmp"
 CONFIG = {**base.CONFIG, "saves": {
     "template": TEMPLATE_KEY, "install_hint": "放到 savedata",
     "slots": [{"id": "quick", "label": "快速存檔", "filename": "data_quick_01.bmp"},
@@ -61,9 +62,9 @@ class CountingStore(StoryAssetStore):
 @pytest.fixture
 def setup(tmp_path):
     assets = tmp_path / "assets"
-    (assets / TEMPLATE_KEY).parent.mkdir(parents=True)
-    (assets / TEMPLATE_KEY).write_bytes(BMP + savestruct.pack_text(savestruct.dump(TEMPLATE_ROOT)))
-    thumb = assets / f"story/{base.GAME}/thumbs/{base.THUMB}.jpg"
+    (assets / ROOT / TEMPLATE_KEY).parent.mkdir(parents=True)
+    (assets / ROOT / TEMPLATE_KEY).write_bytes(BMP + savestruct.pack_text(savestruct.dump(TEMPLATE_ROOT)))
+    thumb = assets / f"{ROOT}/thumbs/{base.THUMB}.jpg"
     thumb.parent.mkdir(parents=True)
     thumb.write_bytes(base._jpeg(b"\x07\x07"))
     repo = SaveStructRepo()
@@ -98,11 +99,11 @@ def test_save_route_preset_overlays_path_variables(setup):
 
 def test_broken_template_is_a_business_error(setup):
     client, _, _, assets = setup
-    (assets / TEMPLATE_KEY).write_bytes(BMP + savestruct.pack_text("(const) %[\r\n]"))
+    (assets / ROOT / TEMPLATE_KEY).write_bytes(BMP + savestruct.pack_text("(const) %[\r\n]"))
     r = client.post(f"{base.BASE}/saves", json={"line_id": 2700})
     assert r.status_code == 500
     assert r.json()["error_code"] == "STORY_SAVE_TEMPLATE"
-    assert TEMPLATE_KEY in r.json()["message"]
+    assert f"{ROOT}/{TEMPLATE_KEY}" in r.json()["message"]
 
 
 def _line(label: str, point: int | None) -> LineRecord:

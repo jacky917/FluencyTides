@@ -35,7 +35,7 @@ GAME = "SabbatOfTheWitch"
 CONFIG = {
     "languages": [{"code": "ja-JP", "label": "日本語"}],
     "annotations": {"cards": {"card_types": [{"card_type": "jp_core_verb", "label": "核心動詞"}]}},
-    "saves": {"template": f"story/{GAME}/templates/quick.jpg",
+    "saves": {"template": "templates/quick.jpg",
               "slots": [{"id": "quick", "label": "快速存檔", "filename": "data_quick_01.jpg"}]},
     "route_presets": {"nene": {"nen_flag": 4}},
 }
@@ -131,11 +131,8 @@ def _package(tmp_path: Path, name="pkg", titles=None, thumbs_dir=None, with_temp
         config.pop("saves")
     manifest = BuildManifest(game_id=GAME, extractor="test@1", config=config, stats=result.stats,
                              assets={"thumbs_dir": str(thumbs_dir) if thumbs_dir else None,
-                                     "thumbs_prefix": f"story/{GAME}/thumbs/",
                                      "voices_dir": str(voices_dir) if voices_dir else None,
-                                     "voices_prefix": f"story/{GAME}/voices/",
-                                     "bgm_dir": str(bgm_dir) if bgm_dir else None,
-                                     "bgm_prefix": f"story/{GAME}/bgm/"})
+                                     "bgm_dir": str(bgm_dir) if bgm_dir else None})
     write_package(tmp_path / name, manifest, result.graph, result.rows,
                   templates={CONFIG["saves"]["template"]: template} if with_template else None)
     return read_package(tmp_path / name)
@@ -161,6 +158,14 @@ def test_validate_package_catches_missing_template_and_bad_presets(tmp_path):
     errors = validate_package(pkg)
     assert any("樣板檔不存在" in e for e in errors)
     assert any("nope" in e for e in errors)
+
+
+def test_legacy_package_with_prefix_fields_is_rejected(tmp_path):
+    """舊擷取器的建置包帶完整物件鍵前綴：素材位置現在由適配器決定，要重新擷取。"""
+    pkg = _package(tmp_path)
+    pkg.manifest.assets["voices_prefix"] = f"story/{GAME}/voices/"
+    errors = validate_package(pkg)
+    assert any("舊格式" in e and "voices_prefix" in e for e in errors)
 
 
 def test_config_is_validated_with_the_game_adapter_model(tmp_path):
@@ -273,7 +278,7 @@ def test_local_assets_upload_templates_archive_and_missing_thumbs(tmp_path):
     result = import_package(_package(tmp_path, thumbs_dir=thumbs), store, sink, log=logs.append)
     assert result.status == "imported"
     assert any(m.startswith("⚠") and "缺 1 張" in m and "bbbbbbbbbbbbbbbb" in m for m in logs)
-    root = tmp_path / "assets" / "story" / GAME
+    root = tmp_path / "assets" / "story" / "yuzusoft" / GAME
     assert (root / "templates" / "quick.jpg").read_bytes().startswith(b"\xff\xd8")
     assert (root / "thumbs" / "aaaaaaaaaaaaaaaa.jpg").read_bytes() == b"thumb"
     assert (root / "builds" / "1" / "package.zip").exists()
@@ -293,7 +298,7 @@ def test_upload_voices_only_referenced_skips_existing_and_reports_missing(tmp_pa
     pkg = _package(tmp_path, voices_dir=voices)
     root = tmp_path / "assets"
     sink = LocalAssetSink(root)
-    vdir = root / "story" / GAME / "voices"
+    vdir = root / "story" / "yuzusoft" / GAME / "voices"
     vdir.mkdir(parents=True)
     (vdir / "nen002_040.mp3").write_bytes(b"already")
     logs = []
@@ -304,7 +309,7 @@ def test_upload_voices_only_referenced_skips_existing_and_reports_missing(tmp_pa
     assert (vdir / "nen002_039.mp3").read_bytes() == b"ID3nen002_039"
     assert (vdir / "nen002_040.mp3").read_bytes() == b"already"  # 已存在不覆寫
     assert sorted(p.name for p in vdir.iterdir()) == ["nen002_039.mp3", "nen002_040.mp3"]  # 沒用到的不上傳
-    assert not (root / "story" / GAME / "evil.mp3").exists()
+    assert not (root / "story" / "yuzusoft" / GAME / "evil.mp3").exists()
     assert any(m.startswith("⚠") and "語音資料夾" in m and "nen999_001" in m for m in logs)
     assert any(m.startswith("⚠") and "格式不對" in m for m in logs)
 
@@ -312,7 +317,7 @@ def test_upload_voices_only_referenced_skips_existing_and_reports_missing(tmp_pa
 def test_no_voices_dir_uploads_no_voices(tmp_path):
     stats = upload_assets(_package(tmp_path), LocalAssetSink(tmp_path / "assets"), set(), {"nen002_039"},
                           log=lambda *_: None)
-    assert "voices_uploaded" not in stats and not (tmp_path / "assets" / "story" / GAME / "voices").exists()
+    assert "voices_uploaded" not in stats and not (tmp_path / "assets" / "story" / "yuzusoft" / GAME / "voices").exists()
 
 
 def _bgm(tmp_path: Path, *files: str) -> Path:
@@ -328,7 +333,7 @@ def test_upload_bgm_only_known_codes_prefers_ogg_and_reports_missing(tmp_path):
     bgm = _bgm(tmp_path, "BGM02.ogg", "BGM02.mp3", "BGM05.mp3", "BGM07.ogg", "BGM99.ogg")
     pkg = _package(tmp_path, bgm_dir=bgm)
     root = tmp_path / "assets"
-    bdir = root / "story" / GAME / "bgm"
+    bdir = root / "story" / "yuzusoft" / GAME / "bgm"
     bdir.mkdir(parents=True)
     (bdir / "BGM07.mp3").write_bytes(b"already")
     logs = []
@@ -346,7 +351,7 @@ def test_upload_bgm_only_known_codes_prefers_ogg_and_reports_missing(tmp_path):
 def test_no_bgm_dir_uploads_no_bgm(tmp_path):
     stats = upload_assets(_package(tmp_path), LocalAssetSink(tmp_path / "assets"), set(), set(), {"BGM02"},
                           log=lambda *_: None)
-    assert "bgm_uploaded" not in stats and not (tmp_path / "assets" / "story" / GAME / "bgm").exists()
+    assert "bgm_uploaded" not in stats and not (tmp_path / "assets" / "story" / "yuzusoft" / GAME / "bgm").exists()
 
 
 def test_assets_only_uploads_bgm_of_known_tracks(tmp_path):
@@ -358,7 +363,7 @@ def test_assets_only_uploads_bgm_of_known_tracks(tmp_path):
     with_bgm = _package(tmp_path, "b", bgm_dir=_bgm(tmp_path, "BGM02.ogg", "BGM03.ogg"))
     assert with_bgm.source_hash == plain.source_hash
     result = refresh_assets(with_bgm, store, sink, log=lambda *_: None)
-    bdir = tmp_path / "assets" / "story" / GAME / "bgm"
+    bdir = tmp_path / "assets" / "story" / "yuzusoft" / GAME / "bgm"
     assert result.status == "assets" and store.status() == {1: "active"}
     assert sorted(p.name for p in bdir.iterdir()) == ["BGM02.ogg"]
 
@@ -369,7 +374,7 @@ def test_import_uploads_voices_referenced_by_game_lines(tmp_path):
     result = import_package(_package(tmp_path, voices_dir=voices), store, LocalAssetSink(tmp_path / "assets"),
                             log=lambda *_: None)
     assert result.status == "imported"
-    assert (tmp_path / "assets" / "story" / GAME / "voices" / "nen002_039.mp3").exists()
+    assert (tmp_path / "assets" / "story" / "yuzusoft" / GAME / "voices" / "nen002_039.mp3").exists()
 
 
 def test_assets_only_uploads_for_active_build_without_new_build(tmp_path):
@@ -381,7 +386,7 @@ def test_assets_only_uploads_for_active_build_without_new_build(tmp_path):
     logs = []
     assert import_package(with_voices, store, sink, log=logs.append).status == "skipped"
     assert any("--assets-only" in m for m in logs)
-    voice = tmp_path / "assets" / "story" / GAME / "voices" / "nen002_039.mp3"
+    voice = tmp_path / "assets" / "story" / "yuzusoft" / GAME / "voices" / "nen002_039.mp3"
     assert not voice.exists()
 
     result = refresh_assets(with_voices, store, sink, log=lambda *_: None)
@@ -401,3 +406,18 @@ def test_assets_only_refuses_other_content_or_no_active_build(tmp_path):
     result = refresh_assets(other, store, sink, log=lambda *_: None)
     assert result.status == "invalid" and "不同" in result.errors[0]
     assert store.status() == {1: "active"}
+
+
+def test_uploading_assets_requires_the_game_adapter(tmp_path, monkeypatch):
+    """沒有適配器就不知道素材的廠商資料夾：要上傳素材時不匯入、不上傳；不上傳素材的匯入照常。"""
+    from app.services.story import registry
+
+    monkeypatch.delitem(registry._GAMES, GAME)
+    store = MemoryStore(_all_lines())
+    sink = LocalAssetSink(tmp_path / "assets")
+    result = import_package(_package(tmp_path), store, sink, log=lambda *_: None)
+    assert result.status == "invalid" and "沒有遊戲適配器" in result.errors[0]
+    assert store.builds == {} and not (tmp_path / "assets").exists()
+    result = refresh_assets(_package(tmp_path), store, sink, log=lambda *_: None)
+    assert result.status == "invalid" and "沒有遊戲適配器" in result.errors[0]
+    assert import_package(_package(tmp_path), store, log=lambda *_: None).status == "imported"
