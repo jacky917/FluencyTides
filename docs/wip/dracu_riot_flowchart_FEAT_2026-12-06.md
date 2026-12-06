@@ -25,7 +25,7 @@
 | `hist_matched` | 1、2、4 | 1 backlog、2 backlog_other、**5 probe**（`last_line_probe.py` 讀檔確認的結局最後一句）、0 沒有配對（選項與 3 句收尾） |
 | 檔號 | 檔名開頭的數字 | 遊戲內流程圖的檔案代號（`pro01`、`com03`、`miu04`…）；只有選項節點的檔（四個 `★本編－その１４` 臥底檔、`エリナ－その０．５`）用第一個任何種類的節點 |
 | 場景連接 | 都在有台詞的場景之間 | 校準的連接照劇本每個標籤走，515 個標籤自己沒有台詞（`Main_part_2`、`select6`、`branch13_1`、`route_azu.ks*start`…）。匯入時**收合**成有台詞的場景之間的直接連接（§3） |
-| BGM | 以代號對曲目 | 以封存檔段落對曲目：音樂鑑賞有三首沒對到代號（Scarlet ShortVer.、Boke and Tsukkomi、只屬於你的我 ShortVer.），標題曲（段 177）不在音樂鑑賞；這四首的代號是 `seg<段序號>`，沒有音檔 |
+| BGM | 以代號對曲目 | 以封存檔段落對曲目；代號以段落大小對原始 `BGMxx.ogg` 決定（§4.6），38 首都有音檔。標題曲（段 177＝BGM51）不在音樂鑑賞 |
 | 存檔 | savestruct，`user` 換成路徑旗標＋路線預設 | PackinOne JPG（同魔女的夜宴）。存檔的 `f` 用預設做法：路徑上選項連接的 `effects`（`com03*select3` 等，和真實存檔同名）。路線計數 `miu_flag` 等與 `sel3_azu`、`sel7_rio` 也在 `f`（校準 `calib_choice_effect_long.jsonl`），但語料庫沒有，存檔不帶；從共通路線後段下載的存檔，後面依計數的分歧（その１５_２ 的路線判定等）可能走預設分支。還沒有路線預設 |
 | 分頁 | 檔號百位數 | 檔案在遊戲內流程圖節點的分頁（共通、美羽、莉音、エリナ、ニコラ、梓） |
 | after story | 標題選單入口，部分推定 | 五個入口都實測過（`DR_scene_links.json` 的 `menu_entries`）；`unlock` 連接從設定 `clear_*` 的場景出發（尼古拉的檔案在結局後還有只在回想裡的 H 場景，不能用檔案最後一個場景） |
@@ -59,7 +59,7 @@ python -m scripts.database.corpus_rebuild.import_dracu_riot --material "<repo>/b
 
 - 在 worktree 跑時 `.env` 不在 worktree：從主 checkout 的 `backend/` 執行 worktree 的腳本（`settings` 依目前目錄找 `.env`）。
 - 寫入前查過：資料庫沒有 DracuRiot 的列，紀錄表也沒有引用。
-- 結果：`game_lines` id 109013～161750，52,738 句（line 52,685、choice 53）；檔案 70、場景 429、說話者 252、BGM 38 首（4 首 `seg*`）、台詞 BGM 51,308 筆、連接 565 條、注音 572 句；錨定 backlog 52,665、backlog_other 6、probe 11、空 56。
+- 結果：`game_lines` id 109013～161750，52,738 句（line 52,685、choice 53）；檔案 70、場景 429、說話者 252、BGM 38 首（當時 4 首 `seg*`，§4.6 已更正）、台詞 BGM 51,308 筆、連接 565 條、注音 572 句；錨定 backlog 52,665、backlog_other 6、probe 11、空 56。
 
 ### 4.2 流程圖
 
@@ -75,7 +75,7 @@ python backend/scripts/story/import_story_build.py build/dracu_riot --assets "lo
 - 分頁：共通 79 節點／9,291 句、美羽 74／10,262、莉音 29／9,359、エリナ 58／9,097、ニコラ 72／4,275、梓 48／10,454。
 - 類型：scene 102、option 114、choice 54、merge 53、condition 31、route_exit 5、ending 1（ノーマルエンド；五條路線的結局接 after story 的 `unlock`，同千戀＊萬花不標成結局）。
 - 警告 8 則：尼古拉三段只在回想裡的 H 場景與它們後面的標籤、梓 after story 的 `AEX_anus`（分歧在沒有台詞的選項畫面裡，沒有入邊）。和遊戲一致，不是錯誤。
-- 素材：縮圖、語音、BGM 都已在本機素材資料夾（跳過）；BGM 缺 4 首 `seg*`（播放按鈕會失敗）。
+- 素材：縮圖、語音、BGM 都已在本機素材資料夾（跳過）；當時 BGM 缺 4 首 `seg*`（§4.6 已更正，五個音檔正式機本來就有）。
 - 官方標題：場景節點取成員中第一句對得到官方節點的台詞（`fc_node`，沒有時用 `<檔名>*<標籤>`）；檔案第一個節點對不到時取該檔第一個官方場景節點（`★プロローグa` 的台詞都在 `dummy1`）。劇本變體（`variant_kind=variant`）沒有官方節點，標題用檔名＋序號。
 
 ### 4.3 ES 與正式機素材
@@ -101,6 +101,24 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 - 存檔下載 `data_quick_01.jpg`：JPEG，`scenePlayer` 是 `★本編－その３（初事件）.ks*Main_part_3`、point 26，`user` 是路徑上的分歧旗標，`lastText` 是那句台詞。
 - 瀏覽器：總覽 6 個分頁、紅月之夜主題；美羽分頁的章節帶、選項分歧、▲▼ 捲動鈕；抽屜有縮圖、說話者、BGM 曲名、日／繁台詞、注音、語音與存檔按鈕。
 
+### 4.6 BGM 代號更正（2026-12-06，PR #90 合併後）
+
+- 原因：舊的 `DR_bgm_titles.json` 用「`bgm_BGMxx` 旗標第一次出現時在播哪首」投票定代號。BGM02、BGM51、BGM53 投不出來，而且段 109（Dazzling Sun）被誤標成 BGM18（BGM18 旗標第一次出現時還在播 BGM02）。
+- 重新對照（DR 素材提取 session，離線）：data.xp3 的 BGM 依檔名排序連續存放，每段原始大小和 dump 的 `BGMxx.ogg` 一對一相同、且在封存檔內唯一；`DR_point_table` 的 `bgm_script` 和段號也一致。BGM53（片尾曲）和 BGM35（PianoVer.）是不同檔。
+- 線上影響：段 109 的 233 句播錯歌（播成 Boke and Tsukkomi）；段 137 的 2,132 句、標題曲的 51 句沒有聲音。
+- 更正：台詞對曲目（`game_line_bgm`，以段落對）本來就對，只改 `game_bgm_tracks.code` 五列（單一交易，先讓出 BGM18）；台詞 id、ES、流程圖版本都不動。
+
+| 段 | 曲目 | 舊代號 | 新代號 |
+|---|---|---|---|
+| 109 | Dazzling Sun | BGM18 | BGM02 |
+| 137 | Boke and Tsukkomi | seg137 | BGM18 |
+| 177 | 標題曲 | seg177 | BGM51 |
+| 179 | Scarlet (ShortVer.) | seg179 | BGM52 |
+| 182 | 只屬於你的我 (ShortVer.) | seg182 | BGM53 |
+
+- 本機素材的 `calib/DR_bgm_titles.json` 換成新版（`MANIFEST.json` 的大小一併更新），之後重匯結果相同。
+- 驗證：正式機五個音檔大小和本機相同；正式 API `/api/v1/story/games/DracuRiot/bgm/{BGM02,18,51,52,53}` 都回 200 `audio/ogg`；標題曲的台詞（line 117586，`dr:com14m`）的 `bgm` 是 `BGM51`。
+
 ### 4.5 測試
 
 - `tests/test_corpus_import_dracu_riot.py`：收合（直接連接、證據、選項經過中繼、分支展開、死路、迴圈、跳轉優先）、檔案代號、標題、欄位對應、BGM 以段落對曲目、`write()` 用 DR 的 profile 且只刪這款遊戲、內容和 profile 不同款時連線前就停、profile 依欄位名取值（缺欄、多欄拒絕）、空內容拒絕、紀錄表引用時拒絕；收合時的替代條件合併、旗標衝突、一條鏈兩個選項、起點格式錯、沒被走到的中繼，以及 `check()` 對這些情況、缺台詞文字、曲目代號重複的阻擋。
@@ -120,7 +138,7 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 ## 6. 後續（不在本計畫）
 
 - 建卡：`JP_OFFICIAL_ZH_GAMES` 加 `DracuRiot`（官方繁中已在 `text_zh_hant`）、世界觀提示詞 `app/templates/prompts/worldviews/ドラクリオット！.j2`。
-- 四首 `seg*` 曲目的音檔：BGM02、BGM51、BGM53 三個檔案沒對到曲名（`DR_bgm_titles.json` 的說明），標題曲不在 `data\BGM*.ogg`。對到後改 `DR_bgm_titles.json` 的 `code` 重匯即可。
+- 標題曲（BGM51）沒有曲名，抽屜的 BGM 曲名是空的；要顯示的話給 `DR_bgm_titles.json` 那筆補 `title_tw`／`title_jp`，再更新 `game_bgm_tracks`。
 - 遊戲的繁中標題（`game_profiles.title_zh_hant` 目前和日文相同）。
 - 錯誤處理審查中沒在這次處理的：`NO_ANCHOR`（沒有回想配對的台詞）沒有數量上限；`chapter_label` 沿用前一句時會跨檔；官方標題對不到的節點沒有列出；`packinone.load` 遇到截斷的樣板會丟 `struct.error`／`IndexError` 而不是 `PackError`；省略 `--template`、`--voices` 等時沒有提示。
 - 存檔的路線計數：要讓共通路線後段的存檔走對分歧，需要各選項對 `*_flag`、`sel*` 的影響（可由校準的 `calib_choice_effect*.jsonl` 推），或各路線的路線預設；做完後在遊戲內驗證。
