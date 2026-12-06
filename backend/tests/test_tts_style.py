@@ -411,3 +411,115 @@ def test_catalog_has_the_voices_the_templates_describe():
     """角色片段的檔名要對得上服務的角色 ID。"""
     voices = {path.stem for path in (TEMPLATES / "prompts" / "tts" / "voicepeak" / "voices").glob("*.j2")}
     assert voices == {voice["id"] for voice in CATALOG["voices"]}
+
+
+# ---------------------------------------------------------------- API
+
+from tests.test_note_actions_api import _coach, _error, avatars, client, staging  # noqa: E402, F401
+from tests.test_tts_service import coach_ja, mp3, tts_url  # noqa: E402, F401
+
+
+@pytest.fixture
+def vp_service():
+    return JobService()
+
+
+@pytest.fixture
+def vp_registry(vp_service):
+    registry = voicepeak_registry(vp_service)
+    with mock.patch.object(tts_service, "get_registry", return_value=registry):
+        yield registry
+
+
+@pytest.fixture
+def two_sentences(client):
+    refs = json.dumps([{"content": "もう、何やってるの！仕方ないなあ。", "audios": []}], ensure_ascii=False)
+    client.anki.notes[8] = _coach(8, Prompt="財布忘れちゃった", Context="友達", References=refs, Target_Language="ja-JP")
+    return 8
+
+
+def test_api_choice_has_sentences_and_style_controls(client, vp_registry, two_sentences):
+    response = client.get(tts_url("speaking_coach", two_sentences), params={"field_name": "References", "index": "0"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["sentences"] == ["もう、何やってるの！", "仕方ないなあ。"]
+    styles = {voice["id"]: voice["style"] for voice in body["voices"]}
+    assert styles["fake:maki"] is None
+    maki = styles["voicepeak:maki"]
+    assert maki["kind"] == "voicepeak"
+    assert [emotion["id"] for emotion in maki["controls"]["emotions"]] == ["tsukkomi", "amayakashi", "sekkyou", "happy", "teary"]
+    assert [parameter["label"] for parameter in maki["controls"]["parameters"]] == ["話速", "ピッチ", "ポーズ", "音量"]
+
+
+def test_api_recommend_style(client, vp_registry, two_sentences):
+    route, llm = llm_route(ANSWER)
+    with mock.patch.object(tts_style, "STYLE_ROUTE", route):
+        response = client.post(
+            tts_url("speaking_coach", two_sentences) + "/style",
+            json={"field_name": "References", "index": "0", "voice": "voicepeak:maki"},
+        )
+    assert response.status_code == 200, response.json()
+    body = response.json()
+    assert body["reason"] == ANSWER["reason"]
+    assert body["style"] == {
+        "kind": "voicepeak",
+        "segments": [
+            {"emotions": {"tsukkomi": 0.65}, "speed": 1.1, "pitch": 20.0, "pause": 1.0, "volume": 1.0},
+            {"emotions": {"amayakashi": 0.4}, "speed": 1.0, "pitch": 0.0, "pause": 1.0, "volume": 1.0},
+        ],
+    }
+    prompt = llm.generate_structured_data.await_args.kwargs["user_prompt"]
+    assert "財布忘れちゃった" in prompt and "**參考回答**" in prompt
+
+
+def test_api_recommend_errors(client, vp_registry, two_sentences):
+    url = tts_url("speaking_coach", two_sentences) + "/style"
+    route, _ = llm_route({"reason": "x"})
+    with mock.patch.object(tts_style, "STYLE_ROUTE", route):
+        response = client.post(url, json={"field_name": "References", "index": "0", "voice": "voicepeak:maki"})
+        assert _error(response) == (422, "LLM_GENERATION_FAILED")
+        response = client.post(url, json={"field_name": "References", "index": "0", "voice": "fake:maki"})
+        assert _error(response) == (422, "TTS_NOT_SUPPORTED")
+        response = client.post(url, json={"field_name": "References", "index": "5", "voice": "voicepeak:maki"})
+        assert _error(response) == (409, "JSON_ITEM_CHANGED")
+    route, _ = llm_route(error=LLMServiceError("down"))
+    with mock.patch.object(tts_style, "STYLE_ROUTE", route):
+        response = client.post(url, json={"field_name": "References", "index": "0", "voice": "voicepeak:maki"})
+    assert response.status_code >= 500 and response.json()["error_code"].startswith("LLM")
+
+
+def test_api_synthesize_with_style(client, vp_registry, vp_service, mp3, two_sentences):
+    style = {"kind": "voicepeak", "segments": [{"emotions": {"tsukkomi": 0.6}}, {"emotions": {}}]}
+    response = client.post(
+        tts_url("speaking_coach", two_sentences),
+        json={"field_name": "References", "index": "0", "voice": "voicepeak:maki", "style": style},
+    )
+    assert response.status_code == 201, response.json()
+    (job,) = vp_service.bodies("/v1/voicepeak/jobs")
+    assert job["blocks"][0] == {"text": "もう、何やってるの！", "emotions": {"tsukkomi": 0.6}, "speed": 1.0}
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        {"kind": "other", "segments": [{}, {}]},
+        {"kind": "voicepeak", "segments": [{}]},
+        {"kind": "voicepeak", "segments": [{"emotions": {"genki": 0.5}}, {}]},
+        {"kind": "voicepeak", "segments": [{"speed": 9}, {}]},
+    ],
+)
+def test_api_synthesize_rejects_a_bad_style(client, vp_registry, vp_service, mp3, two_sentences, style):
+    response = client.post(
+        tts_url("speaking_coach", two_sentences),
+        json={"field_name": "References", "index": "0", "voice": "voicepeak:maki", "style": style},
+    )
+    assert _error(response) == (422, "TTS_REJECTED")
+    assert vp_service.count("/v1/voicepeak/jobs") == 0
+
+
+def test_api_synthesize_without_style_uses_simple_speech(client, vp_registry, vp_service, mp3, two_sentences):
+    response = client.post(
+        tts_url("speaking_coach", two_sentences), json={"field_name": "References", "index": "0", "voice": "voicepeak:maki"}
+    )
+    assert response.status_code == 201
+    assert vp_service.count("/v1/audio/speech") == 1 and vp_service.count("/v1/voicepeak/jobs") == 0

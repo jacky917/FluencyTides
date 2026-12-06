@@ -98,6 +98,8 @@ from app.schemas.notes import (
     SearchQueryResponse,
     TagCount,
     TTSChoiceResponse,
+    TTSStyleRequest,
+    TTSStyleResponse,
     TTSSynthesizeRequest,
     TTSSynthesizeResponse,
     UpdateJsonRequest,
@@ -591,6 +593,7 @@ async def get_tts_choice(
         "用一個角色合成這個位置的文字，轉成 mp3 放進上傳暫存區（24 小時），不寫進 Anki。"
         "試聽用 GET /media/{filename}；存進卡片用 POST …/actions/add_audio，audio 填 filename，"
         "speaker、avatar 填回應裡的值。一句通常幾秒到十幾秒，語音服務排隊時會更久（最多約 10 分鐘）。"
+        "帶 style 時依念法合成（voicepeak 走細調合成，至少二十幾秒）；style 不合角色或句數時回 422 TTS_REJECTED。"
     ),
     responses={**_REFUSED, **_NOT_FOUND, **_TTS_ERRORS},
 )
@@ -618,7 +621,70 @@ async def synthesize_tts(
         the staged file name, its size, and the speaker and avatar for ``add_audio``
         暫存檔名、大小，以及給 ``add_audio`` 的說話者與頭像
     """
-    return await note_service.tts_synthesize(handler_name, note_id, body.field_name, body.index, body.voice)
+    return await note_service.tts_synthesize(
+        handler_name, note_id, body.field_name, body.index, body.voice, body.style
+    )
+
+
+@router.post(
+    "/{handler_name}/notes/{note_id}/tts/style",
+    response_model=TTSStyleResponse,
+    summary="AI 語音：請 AI 推薦念法",
+    description=(
+        "請 LLM（用途鍵 tts.style）依卡片的情境推薦這個角色逐句怎麼念（voicepeak：情緒與語速、音高、停頓、音量）。"
+        "不合成、不寫入；把回應的 style（使用者可以再調）放進 POST …/tts 的 style 生成。約幾秒到半分鐘。"
+    ),
+    responses={
+        **_REFUSED,
+        **_NOT_FOUND,
+        **_TTS_ERRORS,
+        422: {
+            "model": ErrorResponse,
+            "description": "這個位置不能念、角色沒有念法（TTS_NOT_SUPPORTED、TTS_NO_TEXT），或 LLM 回傳的格式不符"
+            "（LLM_GENERATION_FAILED）",
+        },
+        500: {"model": ErrorResponse, "description": "提示詞模板有誤（重試也沒有用）"},
+    },
+)
+async def recommend_tts_style(
+    handler_name: str,
+    note_id: int,
+    body: TTSStyleRequest,
+    note_service: NoteService = Depends(get_note_service),
+) -> dict[str, object]:
+    """Ask the LLM for a reading style for one card position and voice, without synthesizing.
+
+    請 LLM 為某個卡片位置與角色推薦念法，不合成。
+
+    LLM failures keep their own error codes and status codes (``LLM_*``); the web then falls back to the default
+    reading (plan D6).
+
+    LLM 失敗保留自己的錯誤代碼與狀態碼（``LLM_*``）；網頁就退回預設的念法（計畫書 D6）。
+
+    Args:
+        handler_name: the handler the note belongs to
+            筆記所屬的 handler
+        note_id: the Anki note ID
+            Anki 筆記 ID
+        body: the field, the slot index and the voice
+            欄位、位置與角色
+        note_service: the note service
+            筆記服務
+
+    Returns:
+        the style (the engine's JSON with ``kind``) and the LLM's reason
+        念法（引擎的 JSON，帶 ``kind``）與 LLM 的理由
+
+    Raises:
+        TemplateEngineError: if a prompt template is broken (500; logged with the traceback)
+            若提示詞模板有誤（500；記下完整堆疊）
+    """
+    try:
+        return await note_service.tts_style(handler_name, note_id, body.field_name, body.index, body.voice)
+    except TemplateEngineError:
+        # 全域 handler 只記一行 warning；模板壞了重試也沒用，要留堆疊才查得到是哪個模板
+        logger.exception("AI 語音念法推薦：提示詞模板有誤（note %s，%s）", note_id, body.voice)
+        raise
 
 
 @router.post(

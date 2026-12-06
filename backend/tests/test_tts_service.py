@@ -374,10 +374,11 @@ def test_get_choice(client, registry, coach_ja):
     assert response.status_code == 200
     assert response.json() == {
         "text": "はじめまして",
+        "sentences": ["はじめまして"],
         "language": "JA",
         "voices": [
-            {"id": "fake:maki", "name": "弦巻マキ", "avatar": "", "starred": False},
-            {"id": "fake:kou", "name": "水奈瀬コウ", "avatar": "", "starred": True},
+            {"id": "fake:maki", "name": "弦巻マキ", "avatar": "", "starred": False, "style": None},
+            {"id": "fake:kou", "name": "水奈瀬コウ", "avatar": "", "starred": True, "style": None},
         ],
         "default_voice": "fake:kou",
     }

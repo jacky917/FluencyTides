@@ -499,6 +499,19 @@ class SearchQueryResponse(BaseModel):
 HandlerInfo.model_rebuild()
 
 
+class TTSStyleControlsOut(BaseModel):
+    """The reading-style controls of one voice (tts_emotion plan §4.7).
+
+    一個角色的念法控制項（tts_emotion 計畫書 §4.7）。
+    """
+
+    kind: str = Field(description="念法的格式，例如 voicepeak；生成時 style.kind 要填這個")
+    controls: dict[str, Any] = Field(
+        description="引擎自訂的控制項。voicepeak：emotions[{id,label}]、emotion_range{min,max,default,step}、"
+        "parameters[{id,label,min,max,default,step}]（speed、pitch、pause、volume）"
+    )
+
+
 class TTSVoiceOut(BaseModel):
     """One voice the "AI 語音" dialog can choose (tts_voicepeak plan §4.6).
 
@@ -509,6 +522,9 @@ class TTSVoiceOut(BaseModel):
     name: str = Field(description="角色名；存進卡片時當說話者")
     avatar: str = Field(description="以角色名命名的內建頭像檔名（GET /avatars/{filename}）；沒有時是空字串")
     starred: bool = Field(description="是否標星號（TTS_DEFAULT_VOICES 設定的常用角色）；標星號的排在後面")
+    style: TTSStyleControlsOut | None = Field(
+        default=None, description="這個角色可以調的念法；不支援念法（或暫時讀不到）時是 null"
+    )
 
 
 class TTSChoiceResponse(BaseModel):
@@ -518,6 +534,7 @@ class TTSChoiceResponse(BaseModel):
     """
 
     text: str = Field(description="要念的文字（純文字）")
+    sentences: list[str] = Field(description="切好的句子，依序；念法的 segments 與它一一對應")
     language: Literal["ZH", "JA", "EN"]
     voices: list[TTSVoiceOut] = Field(
         min_length=1, description="能念這個語言的角色，依顯示順序：沒標星號的在前、標星號的在後；不會是空的"
@@ -525,10 +542,10 @@ class TTSChoiceResponse(BaseModel):
     default_voice: str = Field(description="預設（預先選好的）角色的完整 ID：第一個標星號的角色")
 
 
-class TTSSynthesizeRequest(BaseModel):
-    """The body of ``POST …/notes/{note_id}/tts``.
+class TTSStyleRequest(BaseModel):
+    """The body of ``POST …/notes/{note_id}/tts/style``: which position and voice to recommend a reading style for.
 
-    ``POST …/notes/{note_id}/tts`` 的 body。
+    ``POST …/notes/{note_id}/tts/style`` 的 body：要為哪個位置、哪個角色推薦念法。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -541,6 +558,32 @@ class TTSSynthesizeRequest(BaseModel):
         max_length=80,
         pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,31}:\S.*$",
         description="完整的角色 ID：<引擎 ID>:<角色 ID>（GET …/tts 的 voices[].id）",
+    )
+
+
+class TTSStyleResponse(BaseModel):
+    """The response of ``POST …/notes/{note_id}/tts/style``.
+
+    ``POST …/notes/{note_id}/tts/style`` 的回應。
+    """
+
+    style: dict[str, Any] = Field(
+        description="推薦的念法，格式同生成時的 style。voicepeak：{kind, segments:[{emotions:{id:強度}, speed, pitch, "
+        "pause, volume}]}，segments 與 sentences 一一對應，emotions 只列不是 0 的"
+    )
+    reason: str = Field(description="LLM 的簡短說明（繁體中文）；可能是空字串")
+
+
+class TTSSynthesizeRequest(TTSStyleRequest):
+    """The body of ``POST …/notes/{note_id}/tts``.
+
+    ``POST …/notes/{note_id}/tts`` 的 body。
+    """
+
+    style: dict[str, Any] | None = Field(
+        default=None,
+        description="念法（選填）：POST …/tts/style 的 style，或使用者調過的版本；kind 要和角色的 style.kind 一樣。"
+        "voicepeak 的 segments 要和 sentences 一樣多，speed、pitch、pause、volume 可以省略（＝預設）。沒給時用預設的念法",
     )
 
 
