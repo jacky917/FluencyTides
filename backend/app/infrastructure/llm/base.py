@@ -148,6 +148,8 @@ class BaseLLMClient(abc.ABC):
         system_prompt: str,
         user_prompt: str,
         response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> LLMGenerateResult:
         """Call the LLM and obtain JSON data that strictly conforms to ``response_schema``.
 
@@ -160,6 +162,10 @@ class BaseLLMClient(abc.ABC):
                 使用者輸入
             response_schema: the JSON Schema definition dict
                 JSON Schema 定義字典
+            cache_system_prompt: ask the model provider to cache ``system_prompt`` for a few minutes; only worth it
+                when many calls share the same long system prompt, and providers without explicit caching ignore it
+                請模型商把 ``system_prompt`` 快取幾分鐘；只有許多呼叫共用同一段長系統提示時才划算，沒有明確快取的
+                模型商會不理會
 
         Returns:
             an ``LLMGenerateResult`` instance

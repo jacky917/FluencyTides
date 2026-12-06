@@ -624,6 +624,7 @@ async def structured(
             system_prompt=body.system_prompt,
             user_prompt=body.user_prompt,
             response_schema=body.response_schema,
+            cache_system_prompt=body.cache_system_prompt,
             request_id=request_id,
             metadata=body.metadata,
         )

@@ -9,6 +9,8 @@ API types (``LLM_ENDPOINTS__<ID>__TYPE=anthropic``), so there can be several, ea
 How a request is built:
 
 - the system prompt goes in ``system``, the user prompt is the only message
+- when the caller asks to cache the system prompt (``cache_system_prompt``), it is sent as one text block with
+  ``cache_control`` (5-minute cache): the system prompt is the part the requests share
 - the schema is sent as ``output_config.format`` (``type: json_schema``), the API's structured-output feature.
   It is first flattened with ``resolve_json_schema`` (the same schema every provider is given) and then passed
   through the SDK's ``transform_schema``, which adds ``additionalProperties: false`` to every object and moves
@@ -44,6 +46,8 @@ they generate. A fallback would answer with a different model than the one the r
 請求怎麼組：
 
 - 系統提示放在 ``system``，使用者提示是唯一的一則訊息
+- 呼叫端要求快取系統提示（``cache_system_prompt``）時，系統提示以一個帶 ``cache_control`` 的文字區塊送出（快取 5
+  分鐘）：系統提示是各請求共用的部分
 - schema 以 ``output_config.format``（``type: json_schema``）送出，這是 API 的結構化輸出功能。送出之前先用
   ``resolve_json_schema`` 展平（每個 provider 拿到的是同一份 schema），再經過 SDK 的 ``transform_schema``：它替
   每個物件補上 ``additionalProperties: false``，並把 API 不收的限制（``minimum``、``maxLength``…）移進說明文字
@@ -233,6 +237,8 @@ class AnthropicLLMClient(BaseLLMClient):
         system_prompt: str,
         user_prompt: str,
         response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> LLMGenerateResult:
         """Call the Messages API and obtain JSON data that conforms to ``response_schema``.
 
@@ -245,6 +251,9 @@ class AnthropicLLMClient(BaseLLMClient):
                 使用者輸入，是唯一的一則訊息
             response_schema: the JSON Schema definition dict
                 JSON Schema 定義字典
+            cache_system_prompt: mark the system prompt with ``cache_control`` (5-minute cache), so later requests
+                with the same system prompt, schema and effort read it from the cache
+                在系統提示加上 ``cache_control``（快取 5 分鐘），之後系統提示、schema 與 effort 相同的請求從快取讀
 
         Returns:
             an ``LLMGenerateResult`` instance
@@ -267,7 +276,9 @@ class AnthropicLLMClient(BaseLLMClient):
             self.model_label,
             len(user_prompt),
         )
-        request = self._request_arguments(system_prompt, user_prompt, response_schema)
+        request = self._request_arguments(
+            system_prompt, user_prompt, response_schema, cache_system_prompt=cache_system_prompt
+        )
 
         started = generation_started()
         for attempt in range(1, self.MAX_RETRIES + 1):
@@ -298,10 +309,15 @@ class AnthropicLLMClient(BaseLLMClient):
                         failure = f"非有效 JSON 格式: 頂層為 {type(decoded).__name__} 而非 object"
 
             if parsed_data is not None:
+                usage = message.usage
                 logger.info(
-                    "LLM 結構化輸出成功 -> 第 %d 次嘗試, 回傳 %d 個欄位",
+                    "LLM 結構化輸出成功 -> 第 %d 次嘗試, 回傳 %d 個欄位；token：輸入 %s、快取讀 %s、快取寫 %s、輸出 %s",
                     attempt,
                     len(parsed_data),
+                    getattr(usage, "input_tokens", None),
+                    getattr(usage, "cache_read_input_tokens", None),
+                    getattr(usage, "cache_creation_input_tokens", None),
+                    getattr(usage, "output_tokens", None),
                 )
                 logger.debug("LLM 回傳原始文字 (前 500 字元): %s", text[:500])
                 return LLMGenerateResult(
@@ -405,7 +421,12 @@ class AnthropicLLMClient(BaseLLMClient):
     # ------------------------------------------------------------------
 
     def _request_arguments(
-        self, system_prompt: str, user_prompt: str, response_schema: dict[str, object]
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> dict[str, Any]:
         """Build the arguments of the Messages API request.
 
@@ -418,6 +439,9 @@ class AnthropicLLMClient(BaseLLMClient):
                 使用者輸入
             response_schema: the JSON Schema the answer must conform to
                 回答必須符合的 JSON Schema
+            cache_system_prompt: send the system prompt as a text block marked with ``cache_control``; ignored
+                when the system prompt is empty
+                以帶 ``cache_control`` 的文字區塊送出系統提示；系統提示是空的時不理會
 
         Returns:
             the keyword arguments for ``messages.stream``
@@ -444,7 +468,14 @@ class AnthropicLLMClient(BaseLLMClient):
             "messages": [{"role": "user", "content": user_prompt}],
             "output_config": output_config,
         }
-        if system_prompt:
+        if system_prompt and cache_system_prompt:
+            # The breakpoint sits at the end of the system prompt, the part shared by the requests; the user
+            # prompt that follows differs every time and is never cached.
+            # 快取斷點放在系統提示結尾，也就是各請求共用的部分；後面的使用者提示每次都不同，不快取。
+            arguments["system"] = [
+                {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
+            ]
+        elif system_prompt:
             arguments["system"] = system_prompt
         return arguments
 

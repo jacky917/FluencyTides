@@ -398,6 +398,14 @@ class StructuredRequest(ModelChoice):
         ...,
         description="回答必須符合的 JSON Schema。可以直接給 Pydantic 的 model_json_schema()，$defs／$ref 由服務展平",
     )
+    cache_system_prompt: bool = Field(
+        default=False,
+        description=(
+            "true 表示請模型商快取系統提示：多次請求送同一段長系統提示時用（例如每次都帶同一份世界觀），"
+            "之後 5 分鐘內系統提示、schema 與 effort 都相同的請求，這一段改按快取讀取計價。"
+            "只用一次的系統提示不要開：寫入快取比一般輸入貴。目前只有 anthropic 類型的端點會用，其他端點不理會"
+        ),
+    )
     request_id: RequestId | None = Field(
         default=None,
         description="呼叫端產生的請求 ID（建議 UUID）；服務的 log、審計與回應都帶著它。沒給時服務自己產生。" + _REQUEST_ID_RULE,

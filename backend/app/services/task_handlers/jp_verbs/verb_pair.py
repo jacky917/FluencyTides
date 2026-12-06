@@ -28,6 +28,7 @@ from app.services.task_handlers.capabilities import (
 from app.services.task_handlers.creator import BaseCreator
 from app.services.task_handlers.registry import register_creator, register_handler
 from app.services.task_handlers.shared.cloze_positioning import position_cloze
+from app.services.task_handlers.shared.child_card_system import child_card_system_prompt
 from app.infrastructure.utils.id_generator import generate_unique_card_id
 from app.core.dependencies import get_template_engine
 from app.infrastructure.llm.routing import route
@@ -242,9 +243,12 @@ class JPVerbPairCreator(BaseCreator):
         try:
             schema = ChildCardGenerationResult.model_json_schema()
             raw_result = await llm_client.generate_structured_data(
-                system_prompt="你是一位專業的日語教師，專長是將遊戲/小說台詞拆解為克漏字填空與上下文閱讀卡。請嚴格根據指定的 JSON 格式輸出。",
+                system_prompt=child_card_system_prompt(source_game),
                 user_prompt=prompt_text,
-                response_schema=schema
+                response_schema=schema,
+                # 世界觀在系統提示裡，同一款遊戲的每張卡都一樣，請模型商快取
+                # The worldview sits in the system prompt, identical for every card of one game: let the provider cache it.
+                cache_system_prompt=bool(source_game),
             )
         except Exception as e:
             raise ValueError(f"LLM 產出失敗: {e}") from e

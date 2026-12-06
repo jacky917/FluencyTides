@@ -209,7 +209,14 @@ class RemoteLLMClient(BaseLLMClient):
     # 生成（Generation）
     # ------------------------------------------------------------------
 
-    def _payload(self, system_prompt: str, user_prompt: str, response_schema: dict[str, object]) -> dict[str, Any]:
+    def _payload(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
+    ) -> dict[str, Any]:
         """Build the body of ``POST /v1/structured`` for one generation.
 
         組出一次生成的 ``POST /v1/structured`` body。
@@ -228,6 +235,10 @@ class RemoteLLMClient(BaseLLMClient):
             payload["omit_effort"] = True
         elif self._requested_effort is not None:
             payload["effort"] = self._requested_effort
+        # 只在要快取時才帶這個欄位：還沒更新的 LLM 服務不認得它（extra="forbid"）
+        # Sent only when caching is wanted: an LLM service not yet updated rejects the field (extra="forbid").
+        if cache_system_prompt:
+            payload["cache_system_prompt"] = True
         if self._metadata:
             payload["metadata"] = dict(self._metadata)
         return payload
@@ -237,6 +248,8 @@ class RemoteLLMClient(BaseLLMClient):
         system_prompt: str,
         user_prompt: str,
         response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> LLMGenerateResult:
         """Ask the LLM service for JSON data that conforms to ``response_schema``.
 
@@ -255,6 +268,9 @@ class RemoteLLMClient(BaseLLMClient):
                 使用者輸入
             response_schema: the JSON Schema definition dict
                 JSON Schema 定義字典
+            cache_system_prompt: ask the service to cache ``system_prompt`` at the model provider (Anthropic
+                endpoints only; others ignore it)
+                請服務在模型商那邊快取 ``system_prompt``（只有 Anthropic 端點會用，其他端點不理會）
 
         Returns:
             the result; ``model_name`` is the label of the model the service really used
@@ -269,7 +285,7 @@ class RemoteLLMClient(BaseLLMClient):
         """
         entry = self.catalog_endpoint
         expected_label = self.model_label
-        payload = self._payload(system_prompt, user_prompt, response_schema)
+        payload = self._payload(system_prompt, user_prompt, response_schema, cache_system_prompt=cache_system_prompt)
         read_timeout = service_api.generation_timeout(entry.max_duration_seconds if entry is not None else None)
         logger.info(
             "LLM 結構化生成請求 → LLM 服務 model: %s，request_id: %s，user_prompt 長度: %d 字元",

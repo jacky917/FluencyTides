@@ -199,6 +199,8 @@ class OpenAINativeLLMClient(BaseLLMClient):
         system_prompt: str,
         user_prompt: str,
         response_schema: dict[str, object],
+        *,
+        cache_system_prompt: bool = False,
     ) -> LLMGenerateResult:
         """Call Chat Completions and obtain JSON data that conforms to ``response_schema``.
 
@@ -211,6 +213,8 @@ class OpenAINativeLLMClient(BaseLLMClient):
                 使用者輸入
             response_schema: the JSON Schema definition dict
                 JSON Schema 定義字典
+            cache_system_prompt: ignored; this provider has no explicit prompt caching
+                不理會；這個模型商沒有明確的提示快取
 
         Returns:
             an ``LLMGenerateResult`` instance. Fields the schema calls optional that the model answered as
