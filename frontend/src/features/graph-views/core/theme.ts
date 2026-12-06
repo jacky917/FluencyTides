@@ -38,7 +38,7 @@ export interface GraphThemeAssets {
   tabButton?: string
   tabAvatars?: Record<string, string>
   scrollThumb?: string
-  scrollButtons?: Partial<Record<'top' | 'up' | 'down' | 'bottom', string>>
+  scrollButtons?: Partial<Record<'top' | 'bottom', string>>
   arrow?: string
   titleBadge?: string
 }

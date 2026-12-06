@@ -20,6 +20,7 @@ import { NodeLayer } from './NodeLayer'
 import { DEFAULT_RENDERERS, type NodeRenderer } from './nodeRenderers'
 import { Overview } from './Overview'
 import { ScrollControls } from './ScrollControls'
+import { scrollTarget } from './scrollEdges'
 import { TabBar } from './TabBar'
 import '../storyFlowchart.css'
 
@@ -197,8 +198,8 @@ export function StoryFlowchart({
           )}
         </div>
         {layout && (
-          <ScrollControls bands={layout.bands} scrollTop={view.top} pageHeight={view.height} theme={theme}
-            onScrollTo={(top) => scrollTo(top)} />
+          <ScrollControls theme={theme}
+            onScrollTo={(edge) => scrollTo(scrollTarget(edge, viewportRef.current?.scrollHeight ?? 0))} />
         )}
         <aside className="sf-side">
           <TabBar tabs={graph.tabs} active={activeTab} theme={theme} lang={lang} badges={tabBadges} onChange={onTabChange} />
