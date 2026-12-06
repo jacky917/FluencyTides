@@ -583,7 +583,7 @@ interface StoryTheme {
     background?: string; backgroundOverlay?: string
     nodeTexture?: string; nodeMasks?: Partial<Record<NodeType, string>>
     chapterIcon?: string; tabButton?: string; tabAvatars?: Record<string, string>
-    scrollThumb?: string; scrollButtons?: Partial<Record<'top'|'up'|'down'|'bottom', string>>
+    scrollThumb?: string; scrollButtons?: Partial<Record<'top'|'bottom', string>>
     arrow?: string; titleBadge?: string
   }
   css?: string                     // 主題附加的 CSS 檔，可以針對 .sf-* 任意覆寫

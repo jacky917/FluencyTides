@@ -1,0 +1,50 @@
+{
+  "id": "dracu-night",
+  "label": "紅月之夜",
+  "extends": "default",
+  "colors": {
+    "canvas": "#12131d",
+    "canvas-text": "#ece6e8",
+    "node-bg": "#f4efe9",
+    "node-text": "#211b26",
+    "node-border": "#b8aeb4",
+    "node-border-strong": "#b3203a",
+    "node-hover": "#ffffff",
+    "node-selected": "#e0344f",
+    "node-dim-bg": "#3a3644",
+    "node-dim-text": "#8c8494",
+    "node-highlight": "#f0c96a",
+    "ending-bg": "#3a0f18",
+    "ending-border": "#e0344f",
+    "condition-bg": "#f4efe9",
+    "condition-line": "#9a8a90",
+    "edge": "#6f6878",
+    "edge-path": "#e0344f",
+    "edge-branch-path": "#f0c96a",
+    "edge-casing": "#0c0d15",
+    "edge-label": "#c9bfc6",
+    "band-text": "#e6d9dc",
+    "band-line": "#3b2f3b",
+    "band-accent": "#e0344f",
+    "tab-bg": "#221f2e",
+    "tab-text": "#ece6e8",
+    "tab-active-bg": "#b3203a",
+    "tab-active-text": "#ffffff",
+    "badge-bg": "#b3203a",
+    "badge-text": "#ffffff",
+    "minimap-bg": "rgba(12,13,21,0.7)",
+    "minimap-node": "#d8ccd0",
+    "minimap-edge": "#5e5868",
+    "minimap-view": "rgba(224,52,79,0.22)",
+    "scroll-button-bg": "#221f2e",
+    "scroll-button-text": "#e0344f"
+  },
+  "fonts": {
+    "band": "\"Yu Mincho\", \"YuMincho\", \"Noto Serif JP\", serif"
+  },
+  "assets": {
+    "background": "background.svg",
+    "chapterIcon": "bat.svg"
+  },
+  "css": "theme.css"
+}

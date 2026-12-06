@@ -197,8 +197,8 @@ export function StoryFlowchart({
           )}
         </div>
         {layout && (
-          <ScrollControls bands={layout.bands} scrollTop={view.top} pageHeight={view.height} theme={theme}
-            onScrollTo={(top) => scrollTo(top)} />
+          <ScrollControls theme={theme}
+            onScrollTo={(edge) => scrollTo(edge === 'top' ? 0 : viewportRef.current?.scrollHeight ?? 0)} />
         )}
         <aside className="sf-side">
           <TabBar tabs={graph.tabs} active={activeTab} theme={theme} lang={lang} badges={tabBadges} onChange={onTabChange} />

@@ -79,7 +79,7 @@ describe('內建主題（public/story-themes）', () => {
   )
 
   it('lists the two new themes next to the existing ones', () => {
-    expect(ids).toEqual(['default', 'classic-white', 'slate-gray', 'sabbat-night', 'senren-hoori'])
+    expect(ids).toEqual(['default', 'classic-white', 'slate-gray', 'sabbat-night', 'senren-hoori', 'dracu-night'])
   })
 
   it.each(ids)('%s has every colour key, including the learning-status colours', async (id) => {
@@ -97,7 +97,7 @@ describe('內建主題（public/story-themes）', () => {
   })
 
   it('existing themes get the learning-status colours from the default without editing their files', async () => {
-    for (const id of ['sabbat-night', 'senren-hoori']) {
+    for (const id of ['sabbat-night', 'senren-hoori', 'dracu-night']) {
       const theme = await loadTheme(id, '/story-themes', builtIn)
       expect(theme.colors['status-new']).toBe(DEFAULT_THEME.colors['status-new'])
     }
