@@ -476,6 +476,44 @@ html, body {
     box-shadow: 0 0 5px rgba(255, 31, 61, 0.55);
 }
 
+/* 例句右上角的複製鈕：沒有熟識度時自己靠右，有的話排在刻度條右邊 */
+.ref-copy-btn {
+    margin-left: auto;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid #444;
+    border-radius: 6px;
+    background-color: transparent;
+    color: #95a5a6;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.fam-bar + .ref-copy-btn {
+    margin-left: 10px;
+}
+
+.ref-copy-btn:hover {
+    color: #ecf0f1;
+    border-color: #666;
+    background-color: #333;
+}
+
+.ref-copy-btn.copied {
+    color: #2ecc71;
+    border-color: #2ecc71;
+}
+
+.ref-copy-btn.copy-failed {
+    color: #ff4444;
+    border-color: #ff4444;
+}
+
 /* 參考範本內的語音列 */
 .ref-item .avatar-row {
     margin-top: 12px;

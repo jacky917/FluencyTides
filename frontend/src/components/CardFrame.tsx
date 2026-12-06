@@ -142,8 +142,9 @@ export function CardFrame({
         // allow-popups 讓 target=_blank 的連結（TG 深連結）能開新分頁；escape-sandbox 讓開出去
         // 的外部頁面不受這個 sandbox 限制，正常運作。
         sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
-        // 跨來源 iframe 預設不能自己播放有聲音的媒體；點頭像播放語音需要這個權限
-        allow="autoplay"
+        // 跨來源 iframe 預設不能自己播放有聲音的媒體；點頭像播放語音需要這個權限。
+        // clipboard-write：三語卡例句右上角的複製鈕要寫入剪貼簿
+        allow="autoplay; clipboard-write"
         className="block w-full"
         style={{ height }}
       />
