@@ -10,12 +10,20 @@ its type) and a settings model derived from :class:`EngineSettings`. The engine 
 ``engines/`` 底下的引擎模組定義一個名為 ``ENGINE`` 的 ``TTSEngine`` 子類別（模組名就是它的類型），以及一個繼承
 ``EngineSettings`` 的設定模型。引擎只負責把自己的失敗分類成 ``TTSEngineError``；重試由共用的對外請求層
 （``run_with_retry``）依 ``TTSEngine.retry_policy`` 執行。
+
+An engine may also support a reading style (plan ``tts_emotion_FEAT_2026-12-06.md`` §4.1.1): how to read the text,
+in a format of its own (VOICEPEAK: emotions, speed, pitch, pause and volume per sentence). Outside the engine a style
+is opaque: :class:`TTSStyle` only offers ``to_json()`` and ``is_default``.
+
+引擎也可以支援念法（計畫書 ``tts_emotion_FEAT_2026-12-06.md`` §4.1.1）：怎麼念這段文字，格式由引擎自訂
+（VOICEPEAK：每句的情緒、語速、音高、停頓與音量）。引擎以外把念法當成不透明的資料：``TTSStyle`` 只提供
+``to_json()`` 與 ``is_default``。
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, get_args
+from typing import Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -163,6 +171,60 @@ class TTSAudio:
     format: Literal["wav"]
 
 
+@dataclass(frozen=True)
+class TTSProgress:
+    """How far a queued synthesis has got, as the engine's service reports it.
+
+    排隊中的合成進行到哪裡，由引擎的服務回報。
+
+    Attributes:
+        jobs_ahead: how many jobs will finish before this one (the running one included); 0 while this one runs
+            會比這一個先完成的工作數（含正在處理的）；輪到這一個時為 0
+        remaining_seconds: the service's estimate of the seconds left, or ``None`` when it gives none
+            服務估計還要幾秒；沒有估計時為 ``None``
+    """
+
+    jobs_ahead: int
+    remaining_seconds: int | None
+
+
+#: A callback told the progress of a queued synthesis; its own failures are logged and ignored by the engine.
+#: 回調：告知排隊中合成的進度；它自己的失敗由引擎記 log 後忽略。
+OnProgress = Callable[[TTSProgress], Awaitable[None]]
+
+
+class TTSStyle(ABC):
+    """How to read a text, in the format of one engine.
+
+    怎麼念一段文字，用某個引擎自己的格式。
+
+    Each engine that supports styles defines an immutable subclass. Code outside the engine passes a style along
+    without looking inside: it only needs :meth:`to_json` (for the API and the bot's state) and :attr:`is_default`.
+
+    支援念法的引擎各自定義一個不可變的子類別。引擎以外的程式只轉交念法、不看內容：只需要 ``to_json``（給 API 與 bot
+    的狀態）與 ``is_default``。
+    """
+
+    @abstractmethod
+    def to_json(self) -> dict[str, Any]:
+        """Return the style as JSON-ready data, with its ``kind``.
+
+        回傳可轉成 JSON 的念法資料，含 ``kind``。
+
+        Returns:
+            the data; :meth:`TTSEngine.check_style` accepts it back
+            念法資料；``TTSEngine.check_style`` 可以把它讀回來
+        """
+
+    @property
+    @abstractmethod
+    def is_default(self) -> bool:
+        """Whether this style changes nothing from the engine's default reading.
+
+        這個念法是否和引擎預設的念法完全相同。
+        """
+
+
 class EngineSettings(BaseModel):
     """The settings every engine accepts, read from ``TTS_ENGINES__<ID>__<FIELD>``.
 
@@ -236,6 +298,9 @@ class TTSEngine(ABC):
     #: The human-readable name used in messages, for example ``"VOICEPEAK"``.
     #: 訊息裡用的名稱，例如 ``"VOICEPEAK"``。
     DISPLAY_NAME: ClassVar[str] = ""
+    #: The name of this engine's style format (the web picks its editor by it); ``None`` means no style support.
+    #: 這個引擎的念法格式名稱（網頁依它挑編輯元件）；``None`` 代表不支援念法。
+    STYLE_KIND: ClassVar[str | None] = None
 
     def __init__(self, engine_id: str, settings: EngineSettings) -> None:
         """Create the engine; no request is sent yet.
@@ -320,7 +385,16 @@ class TTSEngine(ABC):
         """
 
     @abstractmethod
-    async def synthesize(self, text: str, voice_id: str, language: Language) -> TTSAudio:
+    async def synthesize(
+        self,
+        text: str,
+        voice_id: str,
+        language: Language,
+        *,
+        style: TTSStyle | None = None,
+        sentences: Sequence[str] = (),
+        on_progress: OnProgress | None = None,
+    ) -> TTSAudio:
         """Synthesize ``text`` with one voice, once (no retry).
 
         用一個角色合成 ``text``，只送一次（不重試）。
@@ -332,6 +406,15 @@ class TTSEngine(ABC):
                 引擎自己的角色 ID
             language: the language of ``text``; engines that do not need it ignore it
                 ``text`` 的語言；不需要的引擎可以忽略
+            style: how to read it, made by this engine's :meth:`parse_style` or :meth:`check_style`; ``None`` means
+                the default reading. Only given to engines whose :attr:`STYLE_KIND` is set.
+                怎麼念，由這個引擎的 ``parse_style`` 或 ``check_style`` 產生；``None`` 代表預設的念法。只會傳給有設定
+                ``STYLE_KIND`` 的引擎。
+            sentences: ``text`` split into the sentences ``style`` was made for; given together with ``style``
+                ``text`` 切成的句子，``style`` 就是依它們產生的；和 ``style`` 一起給
+            on_progress: awaited while the synthesis waits in the service's queue (engines without a queue never call
+                it)
+                合成在服務的佇列中等待時呼叫（沒有佇列的引擎不會呼叫）
 
         Returns:
             the audio
@@ -341,6 +424,130 @@ class TTSEngine(ABC):
             TTSEngineError: if the synthesis fails
                 若合成失敗
         """
+
+    async def style_controls(self, voice_id: str) -> dict[str, Any]:
+        """Return what the web shows to edit a style of one voice, for example its emotions and their ranges.
+
+        回傳網頁編輯某個角色的念法時要顯示的控制項，例如它的情緒與範圍。
+
+        Args:
+            voice_id: the engine's own voice ID
+                引擎自己的角色 ID
+
+        Returns:
+            JSON-ready data in this engine's own format
+            這個引擎自訂格式、可轉成 JSON 的資料
+
+        Raises:
+            NotImplementedError: if this engine has no :attr:`STYLE_KIND`
+                若這個引擎沒有 ``STYLE_KIND``
+            TTSEngineError: if the engine cannot tell (its service is off, or the voice is gone)
+                若引擎無法得知（服務沒開，或角色已經不在）
+        """
+        raise NotImplementedError(f"{type(self).__name__} 不支援念法")
+
+    async def style_schema(self, voice_id: str, sentences: Sequence[str]) -> dict[str, Any]:
+        """Return the JSON Schema an LLM must follow to recommend a style for these sentences.
+
+        回傳 LLM 推薦這些句子的念法時要遵守的 JSON Schema。
+
+        Args:
+            voice_id: the engine's own voice ID
+                引擎自己的角色 ID
+            sentences: the sentences of the text, in order; not empty
+                文字的句子，依序排列，不是空的
+
+        Returns:
+            the schema of the style part of the answer
+            回覆裡念法那一部分的 schema
+
+        Raises:
+            NotImplementedError: if this engine has no :attr:`STYLE_KIND`
+                若這個引擎沒有 ``STYLE_KIND``
+            TTSEngineError: if the engine cannot tell (its service is off, or the voice is gone)
+                若引擎無法得知（服務沒開，或角色已經不在）
+        """
+        raise NotImplementedError(f"{type(self).__name__} 不支援念法")
+
+    async def parse_style(self, voice_id: str, sentences: Sequence[str], data: Mapping[str, Any]) -> TTSStyle:
+        """Turn an LLM's answer (following :meth:`style_schema`) into a style, tidying values into range.
+
+        把 LLM 依 ``style_schema`` 給的回覆轉成念法，把數值整理到範圍內。
+
+        Only the format is tidied (clamped, rounded, missing parts filled with defaults); whether the reading suits the
+        text is the prompt's job.
+
+        只整理格式（夾到範圍內、四捨五入、缺的補預設）；念法適不適合這段文字由提示詞負責。
+
+        Args:
+            voice_id: the engine's own voice ID
+                引擎自己的角色 ID
+            sentences: the sentences the answer is about
+                回覆針對的句子
+            data: the style part of the answer
+                回覆裡念法那一部分
+
+        Returns:
+            the style
+            念法
+
+        Raises:
+            NotImplementedError: if this engine has no :attr:`STYLE_KIND`
+                若這個引擎沒有 ``STYLE_KIND``
+            TTSEngineError: if the engine cannot tell (its service is off, or the voice is gone)
+                若引擎無法得知（服務沒開，或角色已經不在）
+        """
+        raise NotImplementedError(f"{type(self).__name__} 不支援念法")
+
+    async def check_style(self, voice_id: str, sentences: Sequence[str], data: Mapping[str, Any]) -> TTSStyle:
+        """Validate a style sent by a client (``to_json()`` data, possibly edited by the user).
+
+        驗證用戶端送來的念法（``to_json()`` 的資料，可能被使用者改過）。
+
+        Unlike :meth:`parse_style`, nothing out of range is corrected: the client is told, because its screen is
+        probably out of date.
+
+        和 ``parse_style`` 不同，超出範圍的值不會被修正，而是告訴用戶端，因為它的畫面多半過時了。
+
+        Args:
+            voice_id: the engine's own voice ID
+                引擎自己的角色 ID
+            sentences: the sentences of the text the style is for
+                念法對應的文字的句子
+            data: the style data
+                念法資料
+
+        Returns:
+            the style
+            念法
+
+        Raises:
+            NotImplementedError: if this engine has no :attr:`STYLE_KIND`
+                若這個引擎沒有 ``STYLE_KIND``
+            TTSEngineError: with kind ``REJECTED`` if the data does not fit this engine, voice or text; another kind if
+                the engine cannot tell
+                若資料不符合這個引擎、角色或文字，類型為 ``REJECTED``；引擎無法得知時為其他類型
+        """
+        raise NotImplementedError(f"{type(self).__name__} 不支援念法")
+
+    def style_summary(self, style: TTSStyle) -> list[str]:
+        """Describe a style of this engine in short lines for people, one per sentence.
+
+        用簡短的文字描述這個引擎的念法，每句一行，給人看。
+
+        Args:
+            style: a style made by this engine
+                這個引擎產生的念法
+
+        Returns:
+            one line per sentence; blank for a sentence read the default way
+            每句一行；用預設念法的句子是空字串
+
+        Raises:
+            NotImplementedError: if this engine has no :attr:`STYLE_KIND`
+                若這個引擎沒有 ``STYLE_KIND``
+        """
+        raise NotImplementedError(f"{type(self).__name__} 不支援念法")
 
     async def aclose(self) -> None:
         """Release connections; the default does nothing.

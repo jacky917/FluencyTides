@@ -32,6 +32,7 @@ class FakeEngine(TTSEngine):
         super().__init__(engine_id, settings)
         self.failures: list[BaseException] = []
         self.calls: list[tuple[str, str, str]] = []
+        self.options: list[dict] = []
         self.gate: asyncio.Event | None = None
 
     def retry_policy(self):
@@ -40,8 +41,9 @@ class FakeEngine(TTSEngine):
     async def list_voices(self):
         return tuple(self.voice(voice_id, name) for voice_id, name in self.VOICES)
 
-    async def synthesize(self, text, voice_id, language):
+    async def synthesize(self, text, voice_id, language, **options):
         self.calls.append((text, voice_id, language))
+        self.options.append(options)
         if self.gate is not None:
             await self.gate.wait()
         if self.failures:
