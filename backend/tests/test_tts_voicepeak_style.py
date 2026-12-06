@@ -1,7 +1,8 @@
-"""VOICEPEAK 引擎的念法：參數說明、給 LLM 的 schema、整理與檢查念法、細調 job 的送出、輪詢與錯誤分類。
+"""VOICEPEAK 引擎的念法：參數說明、給 LLM 的 schema、整理與檢查念法、組合區塊、細調 job 的送出、輪詢、下載與錯誤分類。
 
 The VOICEPEAK engine's reading styles (plan tts_emotion_FEAT_2026-12-06.md §4.1): the catalog, the schema for the
-LLM, tidying and checking styles, and submitting, polling and classifying fine-tuned jobs. VoicePeakService is faked
+LLM, tidying and checking styles, building blocks, and submitting, polling, downloading and classifying fine-tuned
+jobs. VoicePeakService is faked
 with httpx.MockTransport; polling never really sleeps.
 """
 
@@ -22,6 +23,7 @@ from app.infrastructure.tts.engines.voicepeak import (
 )
 from app.infrastructure.tts.errors import TTSEngineError
 from app.infrastructure.tts.retry import run_with_retry
+from app.infrastructure.tts.sentences import split_sentences
 from tests.tts_fakes import wav_bytes
 
 CATALOG = {
@@ -238,9 +240,21 @@ def test_parse_keeps_the_first_answer_for_a_sentence_and_ignores_unknown_ones():
     assert dict(second.emotions) == {}
 
 
-def test_parse_survives_an_answer_of_the_wrong_shape():
-    parsed = run(engine_for(JobService()).parse_style("kou", TWO, {"segments": "?"}))
-    assert parsed.is_default
+@pytest.mark.parametrize(
+    "answer",
+    [{"segments": "?"}, {}, {"segments": []}, {"segments": [{"index": 5, "emotions": {"sad": 1}}, "x", {"index": True}]}],
+)
+def test_parse_refuses_an_answer_with_nothing_usable(answer):
+    """任何一句都沒有可用內容的回覆不能被當成「照預設念」。"""
+    with pytest.raises(ValueError):
+        run(engine_for(JobService()).parse_style("kou", TWO, answer))
+
+
+def test_parse_logs_the_sentences_it_fills_with_defaults(caplog):
+    with caplog.at_level("WARNING"):
+        parsed = run(engine_for(JobService()).parse_style("kou", TWO, {"segments": [{"index": 1, "emotions": {"sad": 0.4}}]}))
+    assert parsed.segments[0] == segment() and dict(parsed.segments[1].emotions) == {"sad": 0.4}
+    assert "[0]" in caplog.text
 
 
 # ---------------------------------------------------------------- 檢查用戶端送來的念法
@@ -262,9 +276,9 @@ def test_check_reads_back_its_own_json_and_fills_left_out_parameters():
         ({"kind": "voicepeak", "segments": [{}]}, "句數"),
         ({"kind": "voicepeak", "segments": [{}, "x"]}, "第 2 句"),
         ({"kind": "voicepeak", "segments": [{"emotions": {"genki": 0.5}}, {}]}, "沒有「元気」"),
-        ({"kind": "voicepeak", "segments": [{"emotions": {"happy": 1.5}}, {}]}, "「喜び」要在 0～1 之間"),
+        ({"kind": "voicepeak", "segments": [{"emotions": {"happy": 1.5}}, {}]}, "第 1 句的「喜び」要在 0～1 之間"),
         ({"kind": "voicepeak", "segments": [{"emotions": {"happy": True}}, {}]}, "「喜び」"),
-        ({"kind": "voicepeak", "segments": [{}, {"pitch": 400}]}, "「ピッチ」要在 -300～300 之間"),
+        ({"kind": "voicepeak", "segments": [{}, {"pitch": 400}]}, "第 2 句的「ピッチ」要在 -300～300 之間"),
     ],
 )
 def test_check_refuses_what_does_not_fit_instead_of_correcting_it(data, words):
@@ -351,6 +365,33 @@ def test_adjacent_sentences_read_the_same_way_share_a_block_and_defaults_are_lef
         {"text": "あ。い。", "speed": 1.0, "pitch": -20.0, "volume": 1.5},
         {"text": "う。", "speed": 1.0},
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A: おはよう\nB: 元気\nすごい！", "A: おはよう\nB: 元気"),
+        ("Hello. How are you? Bye.", "Hello. How are you?"),
+    ],
+)
+def test_sentences_sharing_a_block_keep_their_breaks(text, expected):
+    """同念法的句子併成一塊時，換行與英文的空格要留著，否則兩句會被念成一句。"""
+    service = JobService()
+    sentences = split_sentences(text)
+    loud = segment(volume=1.5)
+    run(engine_for(service).synthesize(text, "kou", "JA", style=style(loud, loud, segment()), sentences=sentences))
+    (body,) = service.bodies("/v1/voicepeak/jobs")
+    assert body["blocks"][0]["text"] == expected
+    assert split_sentences(body["blocks"][0]["text"]) == sentences[:2]
+
+
+def test_a_block_without_a_comma_or_space_is_cut_hard_at_the_limit():
+    service = JobService()
+    long = "あ" * 1200 + "。"
+    run(engine_for(service).synthesize(long, "kou", "JA", style=style(segment({"genki": 1.0})), sentences=[long]))
+    (body,) = service.bodies("/v1/voicepeak/jobs")
+    texts = [block["text"] for block in body["blocks"]]
+    assert all(len(text) <= 500 for text in texts) and "".join(texts) == long
 
 
 def test_a_block_longer_than_the_limit_is_cut_after_a_comma():
@@ -449,6 +490,45 @@ def test_a_download_that_fails_is_an_upstream_failure():
     assert error.kind is FailureKind.UPSTREAM
 
 
+def test_a_download_that_fails_once_is_asked_again():
+    service = JobService()
+    answers = [httpx.Response(500, text="oops"), httpx.Response(200, content=wav_bytes())]
+    service.audio = lambda request: answers.pop(0)
+    assert run(emotional(engine_for(service))).format == "wav"
+    assert service.count(f"/v1/voicepeak/jobs/{JOB}/audio") == 2
+
+
+@pytest.mark.parametrize("status", [404, 409])
+def test_a_download_that_cannot_change_is_not_asked_again(status):
+    service = JobService()
+    service.audio = lambda request: httpx.Response(status, json={"detail": "no"})
+    error = failure(emotional(engine_for(service)))
+    assert error.kind is FailureKind.UPSTREAM
+    assert f"HTTP {status}" in error.message
+    assert service.count(f"/v1/voicepeak/jobs/{JOB}/audio") == 1
+
+
+def test_a_job_status_nobody_knows_is_an_upstream_failure():
+    service = JobService(states=[{"status": "cancelled", "progress": None}])
+    error = failure(emotional(engine_for(service)))
+    assert error.kind is FailureKind.UPSTREAM
+    assert "cancelled" in error.message
+
+
+def test_a_save_step_that_timed_out_offers_synthesis_without_a_style():
+    service = JobService(states=[{"status": "failed", "error": "[save] TimeoutError: 存檔逾時", "progress": None}])
+    error = failure(emotional(engine_for(service)))
+    assert error.kind is FailureKind.REJECTED
+    assert "可以改成不帶念法生成" in error.message
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(202, json={}), httpx.Response(202, text="queued")])
+def test_a_submission_without_a_job_id_is_an_unknown_outcome(answer):
+    service = JobService()
+    service.submit = lambda request: answer
+    assert failure(emotional(engine_for(service))).kind is FailureKind.OUTCOME_UNKNOWN
+
+
 def test_a_failing_progress_callback_does_not_stop_the_job(caplog):
     service = JobService(states=[{"status": "queued", "progress": {"jobs_ahead": 1}}, {"status": "done"}])
 
@@ -482,6 +562,7 @@ def test_a_refused_job_is_a_settings_problem_unless_the_text_is_at_fault(loc, ki
 def test_the_deadline_covers_a_whole_job():
     engine = engine_for(JobService(), TIMEOUT="100", JOB_TIMEOUT="600")
     assert engine.retry_policy().deadline > 20 + 600 + 10 + 30
+    assert engine_for(JobService()).retry_policy().deadline <= 700, "前端 synthesizeTts 只等 700 秒"
 
 
 @pytest.mark.parametrize("interval", ["1", "11"])

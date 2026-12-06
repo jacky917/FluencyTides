@@ -34,7 +34,7 @@ from app.services.media_service import MediaService
 from app.services.task_handlers.base import BaseHandler
 from app.services.task_handlers.shared.field_language import language_of_locale
 from app.services.task_handlers.shared.tts_source import TTSSource
-from app.services.tts_sentences import split_sentences
+from app.infrastructure.tts.sentences import split_sentences
 from app.services.tts_style import StyleRecommendation
 
 logger = logging.getLogger(__name__)
@@ -348,10 +348,10 @@ async def synthesize(
 
     Without ``style`` the engine is called exactly as before reading styles existed. A ``style`` sent by a client
     (a mapping) is first checked by the engine's :meth:`TTSEngine.check_style` against the sentences of
-    ``source.text``; a :class:`TTSStyle` (from :func:`recommend_style`) is used as is.
+    ``source.text``; a :class:`TTSStyle` (the ``style`` of :func:`recommend_style`'s result) is used as is.
 
-    沒有 ``style`` 時，對引擎的呼叫和有念法之前完全一樣。用戶端送來的 ``style``（對照）先交給引擎的
-    ``check_style`` 對照 ``source.text`` 的句子檢查；``TTSStyle``（來自 ``recommend_style``）直接用。
+    沒有 ``style`` 時，對引擎的呼叫和有念法之前完全一樣。用戶端送來的 ``style``（字典／mapping）先交給引擎的
+    ``check_style`` 對照 ``source.text`` 的句子檢查；``TTSStyle``（``recommend_style`` 結果裡的 ``style``）直接用。
 
     Args:
         source: the text and its language
@@ -394,7 +394,7 @@ async def synthesize(
     options: dict[str, Any] = {}
     if style is not None:
         if not tts_style.supports_style(engine):
-            raise TTSNotSupportedError(f"{voice.name}沒有念法可以選，請重新整理後再試。")
+            raise TTSNotSupportedError(f"{voice.name}沒有念法可以選，請重新整理後再試，或改成不帶念法生成。")
         sentences = split_sentences(source.text)
         if not isinstance(style, TTSStyle):
             style = await engine.check_style(voice.voice_id, sentences, style)

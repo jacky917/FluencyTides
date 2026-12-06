@@ -5,8 +5,8 @@
 Steps (plan ``tts_voicepeak_FEAT_2026-12-02.md`` §4.7):
 
 1. ``/start ttsaudio-…`` (:func:`start_tts`): find the card, show the text and one button per voice (default first).
-2. A voice button: "⏳ 生成語音中…", synthesize into the upload staging area, send the mp3 to listen to, with
-   "存進卡片" / "換角色" / "取消".
+2. A voice button: "⏳ 生成語音中…", synthesize (with the reading style, when one was chosen) into the upload
+   staging area, send the mp3 to listen to, with "存進卡片" / "換角色" / "取消".
 3. "存進卡片": the staged file is stored in Anki and wrapped around the shared ``add_audio`` action
    (``committed_media``: the stored file is taken back out if the action fails); the speaker is the voice's name and
    the avatar the voice's built-in avatar if there is one.
@@ -17,16 +17,16 @@ shown per sentence with its reason and "▶️ 用這個生成" / "➖ 不帶念
 queues on the voice service, and its position is shown while it waits.
 
 The phase (:class:`TTSPhase`, kept in ``UserState.action``) moves through ``tts_pick_voice`` (→ ``tts_recommending``
-→ ``tts_confirm_style``) → ``tts_generating`` → ``tts_preview`` → ``tts_saving``; everything else of the flow is :class:`_TTSFlow`, kept in ``UserState.extra``. Every
-button carries the flow's ID, so a button of an older flow (an earlier card) never acts on the current one. A button
-pressed in the wrong phase is answered with a short alert and does nothing, so double taps never synthesize or write
-twice; any exception, expected or not, puts the flow back in a phase the user can act on (or ends it), so it never
-stays stuck in "generating" or "saving".
+→ ``tts_confirm_style``) → ``tts_generating`` → ``tts_preview`` → ``tts_saving``; everything else of the flow is
+:class:`_TTSFlow`, kept in ``UserState.extra``. Every button carries the flow's ID, so a button of an older flow (an
+earlier card) never acts on the current one. A button pressed in the wrong phase is answered with a short alert and
+does nothing, so double taps never recommend, synthesize or write twice; any exception, expected or not, puts the flow
+back in a phase the user can act on (or ends it), so it never stays stuck in "recommending", "generating" or "saving".
 
 步驟（計畫書 ``tts_voicepeak_FEAT_2026-12-02.md`` §4.7）：
 
 1. ``/start ttsaudio-…``（``start_tts``）：找到卡片，顯示要念的文字與每個角色一個按鈕（預設角色排第一）。
-2. 按角色：「⏳ 生成語音中…」，合成到上傳暫存區，傳 mp3 試聽，附「存進卡片」「換角色」「取消」。
+2. 按角色：「⏳ 生成語音中…」，合成（選了念法時帶念法）到上傳暫存區，傳 mp3 試聽，附「存進卡片」「換角色」「取消」。
 3. 「存進卡片」：暫存檔存進 Anki，包住共用的 ``add_audio`` 動作（``committed_media``：動作失敗就把存進去的檔案撤回）；
    說話者是角色名，有內建頭像就帶上。
 
@@ -35,9 +35,10 @@ stays stuck in "generating" or "saving".
 「✖️ 取消」；帶念法的合成會在語音服務排隊，等待時顯示排在第幾個。
 
 階段（``TTSPhase``，存在 ``UserState.action``）依序是 ``tts_pick_voice``（→ ``tts_recommending`` →
-``tts_confirm_style``）→ ``tts_generating`` → ``tts_preview`` → ``tts_saving``；流程的其他內容是 ``_TTSFlow``，存在 ``UserState.extra``。每個按鈕都帶流程 ID，舊流程（前一張卡）的
-按鈕不會作用在目前的流程上。在不對的階段按按鈕只會跳出簡短提示、什麼都不做，所以連點不會多合成一次或多寫一次；
-任何例外（預期內外都算）都會讓流程回到使用者能操作的階段（或結束），不會卡在「生成中」「存檔中」。
+``tts_confirm_style``）→ ``tts_generating`` → ``tts_preview`` → ``tts_saving``；流程的其他內容是 ``_TTSFlow``，
+存在 ``UserState.extra``。每個按鈕都帶流程 ID，舊流程（前一張卡）的按鈕不會作用在目前的流程上。在不對的階段按按鈕
+只會跳出簡短提示、什麼都不做，所以連點不會多推薦、多合成或多寫一次；任何例外（預期內外都算）都會讓流程回到使用者能
+操作的階段（或結束），不會卡在「推薦中」「生成中」「存檔中」。
 """
 
 import json
@@ -68,6 +69,8 @@ from app.bot.utils.texts import (
     sync_suffix,
 )
 from app.core.exceptions import FailureKind, FluencyTidesError, MediaUploadExpiredError
+from app.core.exceptions.outbound import OutboundError
+from app.core.template_engine import TemplateEngineError
 from app.infrastructure.anki.client import AnkiClient, AnkiConnectError
 from app.infrastructure.anki.search import field_term
 from app.infrastructure.tts.base import OnProgress, TTSProgress
@@ -79,7 +82,7 @@ from app.services.media_staging import media_staging
 from app.services.note_service import NoteService
 from app.services.task_handlers.registry import handler_registry
 from app.services.task_handlers.shared.tts_source import TTSSource
-from app.services.tts_sentences import split_sentences
+from app.infrastructure.tts.sentences import split_sentences
 from app.services.tts_service import SynthesizedAudio
 from app.services.tts_style import StyleRecommendation
 
@@ -113,6 +116,7 @@ _NO_IMMEDIATE_RETRY = frozenset({FailureKind.TIMEOUT, FailureKind.OUTCOME_UNKNOW
 TTS_EXPIRED_ALERT = "⌛ 已過期，請回 Anki 重新點「AI 語音」。"
 TTS_BUSY_ALERT = "⏳ 正在處理，請稍候。"
 TTS_RETRY = "請回 Anki 重新點「AI 語音」。"
+_STALE = f"這次的 AI 語音已經過期或被新的取代。{TTS_RETRY}"
 
 
 @dataclass(frozen=True)
@@ -145,7 +149,7 @@ class _TTSFlow:
             「🎭 帶念法」是否開著：開著時，有念法的角色先推薦念法
         style: the recommended style as the engine's JSON, waiting for "▶️ 用這個生成"; ``None`` when there is none
             推薦的念法（引擎的 JSON），等著「▶️ 用這個生成」；沒有時為 ``None``
-        style_voice: the index in ``voices`` that ``style`` was recommended for; ``None`` with ``style``
+        style_voice: the index in ``voices`` that ``style`` was recommended for; ``None`` when ``style`` is ``None``
             ``style`` 是推薦給 ``voices`` 裡哪一個；沒有 ``style`` 時為 ``None``
     """
 
@@ -168,6 +172,9 @@ class _TTSFlow:
         從 ``to_extra`` 寫入的使用者狀態讀出流程。
         """
         extra = state.extra
+        # A flow saved before reading styles existed has two-element voices and no style keys: it reads as
+        # "no styles", so a flow left open across a deploy keeps working.
+        # 念法上線前存下的流程，角色只有兩個欄位、也沒有念法的鍵：讀成「沒有念法」，部署時開著的流程照樣能用。
         clip = json.loads(extra["clip"]) if extra.get("clip") else None
         source = TTSSource(
             text=extra["text"],
@@ -346,10 +353,12 @@ def _on_withdrawn(
 
     回傳流程的試聽被撤回之後要做的事：結束流程，並在通知裡說明。
 
-    Nothing is done while the flow is saving or generating again (that step ends or resumes the flow itself). The
-    clip is dropped: without the preview its "存進卡片" button is gone too.
+    While the flow is in any phase but :attr:`TTSPhase.PREVIEW` (saving, generating again, back at the voice list),
+    nothing is done: that step owns the flow and ends or resumes it itself. Otherwise the clip is dropped (without
+    the preview its "存進卡片" button is gone too), the flow ends and the notice says why.
 
-    流程正在存檔或重新生成時什麼都不做（由那個步驟自己結束或接續流程）。音檔丟掉：試聽沒了，「存進卡片」按鈕也跟著沒了。
+    流程不在 ``TTSPhase.PREVIEW`` 階段時（存檔中、重新生成中、回到角色清單）什麼都不做：流程歸那個步驟管，由它自己結束
+    或接續。否則丟掉音檔（試聽沒了，「存進卡片」按鈕也跟著沒了）、結束流程，並在通知裡說明原因。
 
     Args:
         manager: the user state manager
@@ -415,15 +424,17 @@ def _failure_keyboard(flow: _TTSFlow, voice_index: int, retry_now: bool, styled:
 
     合成失敗後的按鈕：重試（重送安全時才有）、換角色或取消。
 
-    A styled synthesis retries with the same style and also offers reading without it.
+    A styled synthesis retries with the same style, and also offers a new recommendation (the voice service may
+    have changed what it takes) and reading without a style.
 
-    帶念法的合成用同一個念法重試，也可以改成不帶念法。
+    帶念法的合成用同一個念法重試，也可以重新推薦（語音服務接受的念法可能變了），或改成不帶念法。
     """
     plain = flow.button("plain", str(voice_index))
     rows = []
     if retry_now:
         rows.append([InlineKeyboardButton(text="🔁 重試", callback_data=flow.button("go") if styled else plain)])
     if styled:
+        rows.append([InlineKeyboardButton(text="🔄 重新推薦", callback_data=flow.button("v", str(voice_index)))])
         rows.append([InlineKeyboardButton(text="➖ 不帶念法生成", callback_data=plain)])
     rows.append(_other_choices(flow))
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -441,16 +452,20 @@ def _confirm_keyboard(flow: _TTSFlow, voice_index: int) -> InlineKeyboardMarkup:
     ])
 
 
-def _recommend_failed_keyboard(flow: _TTSFlow, voice_index: int) -> InlineKeyboardMarkup:
+def _recommend_failed_keyboard(flow: _TTSFlow, voice_index: int, ask_again: bool) -> InlineKeyboardMarkup:
     """Build the buttons after a failed recommendation: read without a style, ask again, another voice, or cancel.
 
     推薦失敗後的按鈕：不帶念法生成、再推薦一次、換角色或取消。
+
+    "🔁 再推薦一次" is left out when asking again cannot help (a broken prompt template).
+
+    再問一次也沒用時（提示詞模板壞了）不給「🔁 再推薦一次」。
     """
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➖ 不帶念法生成", callback_data=flow.button("plain", str(voice_index)))],
-        [InlineKeyboardButton(text="🔁 再推薦一次", callback_data=flow.button("v", str(voice_index)))],
-        _other_choices(flow),
-    ])
+    rows = [[InlineKeyboardButton(text="➖ 不帶念法生成", callback_data=flow.button("plain", str(voice_index)))]]
+    if ask_again:
+        rows.append([InlineKeyboardButton(text="🔁 再推薦一次", callback_data=flow.button("v", str(voice_index)))])
+    rows.append(_other_choices(flow))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _pick_text(flow: _TTSFlow) -> str:
@@ -489,6 +504,10 @@ def _style_text(name: str, sentences: list[str], recommendation: StyleRecommenda
             文字切好的句子，和念法的編號一致
         recommendation: the recommendation
             推薦結果
+
+    Returns:
+        the message, HTML-escaped for Telegram, with the summary and the reason
+        訊息，已為 Telegram 做 HTML 轉義，含設定摘要與理由
     """
     summary = recommendation.summary
     lines = [f"🎭 <b>念法建議（{name}）</b>"]
@@ -638,8 +657,20 @@ def _log_failure(error: FluencyTidesError, card_id: str, field_name: str, voice_
     text that cannot be read, a card without an AI voice) is WARNING.
 
     設定與服務本身的錯是 ERROR（有人得去修）；其他（服務沒開或太忙、文字念不了、卡片沒有 AI 語音）是 WARNING。
+
+    The kind of any outbound failure counts (the voice service's and the LLM service's alike). A broken prompt
+    template is a deployment error: it is logged with its traceback, so the broken part can be found.
+
+    任何對外請求失敗的類型都算（語音服務與 LLM 服務都一樣）。提示詞模板壞掉是部署錯誤：連同堆疊一起記，才找得到
+    是哪一份壞了。
     """
-    kind = error.kind if isinstance(error, TTSEngineError) else None
+    if isinstance(error, TemplateEngineError):
+        logger.error(
+            "AI 語音：念法提示詞模板有誤（card %s，欄位 %s，角色 %s）", card_id, field_name, voice_id or "-",
+            exc_info=error,
+        )
+        return
+    kind = error.kind if isinstance(error, OutboundError) else None
     level = logging.ERROR if kind in (FailureKind.CONFIG, FailureKind.UPSTREAM) else logging.WARNING
     logger.log(
         level, "AI 語音失敗（card %s，欄位 %s，角色 %s）[%s] %s",
@@ -681,8 +712,8 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
     選角色：「🎭 帶念法」開著而且角色有念法時先推薦念法，否則直接合成。
 
     Args:
-        callback: the voice button (also "🔁 再推薦一次")
-            角色按鈕（也是「🔁 再推薦一次」）
+        callback: the voice button (also "🔁 再推薦一次" and "🔄 重新推薦")
+            角色按鈕（也是「🔁 再推薦一次」與「🔄 重新推薦」）
         user_state_manager: the user state manager
             使用者狀態管理器
     """
@@ -691,13 +722,16 @@ async def handle_voice(callback: CallbackQuery, user_state_manager: UserStateMan
         await answer_callback(callback, TTS_EXPIRED_ALERT, show_alert=True)
         return
     state, flow, (_, arg) = current
-    if state.action != TTSPhase.PICK:
+    if state.action not in (TTSPhase.PICK, TTSPhase.CONFIRM_STYLE):
         await answer_callback(callback, TTS_BUSY_ALERT)
         return
     voice_index = _voice_index(flow, arg)
     if voice_index is None:
         await answer_callback(callback, TTS_EXPIRED_ALERT, show_alert=True)
         return
+    # From the style screen this asks again ("🔄 重新推薦"); the old recommendation is dropped either way.
+    # 從念法畫面按是重新推薦（「🔄 重新推薦」）；不論哪種，舊的推薦都丟掉。
+    flow = flow.without_style()
     if flow.style_on and flow.voices[voice_index][3]:
         await _recommend(callback, user_state_manager, state, flow, voice_index)
     else:
@@ -818,15 +852,20 @@ async def _recommend(
         except FluencyTidesError as error:
             _log_failure(error, state.card_id, flow.field_name, voice_id)
             if not _is_current(manager, chat_id, state):
+                await callback.message.edit_text(f"❌ 念法推薦失敗，而且{_STALE}")
                 return
             _store(manager, chat_id, state, TTSPhase.PICK, flow)
+            # A broken template does not fix itself, so asking again is not offered and its details stay in the log.
+            # 模板壞了不會自己好，所以不給「再推薦一次」，細節留在 log。
+            broken = isinstance(error, TemplateEngineError)
+            reason = "念法的提示詞有誤，已經記錄下來" if broken else escape_tg(error.message)
             await callback.message.edit_text(
-                f"❌ 念法推薦失敗：{escape_tg(error.message)}",
-                reply_markup=_recommend_failed_keyboard(flow, voice_index),
+                f"❌ 念法推薦失敗：{reason}",
+                reply_markup=_recommend_failed_keyboard(flow, voice_index, ask_again=not broken),
             )
             return
         if not _is_current(manager, chat_id, state):
-            await callback.message.edit_text(f"⌛ 這次的 AI 語音已經過期或被新的取代。{TTS_RETRY}")
+            await callback.message.edit_text(f"⌛ {_STALE}")
             return
         flow = replace(flow, style=recommendation.style.to_json(), style_voice=voice_index)
         _store(manager, chat_id, state, TTSPhase.CONFIRM_STYLE, flow)
@@ -848,10 +887,12 @@ async def _generate(
 
     用一個角色（有 ``style`` 時帶念法）合成，傳音檔試聽。
 
-    A failure goes back to where the synthesis was started from: the recommended style when there is one (so
-    "🔁 重試" uses it again), otherwise the voice list.
+    A failure goes back to where the synthesis was started from: with a style, to ``tts_confirm_style`` (so
+    "🔁 重試" uses it again, and "🔄 重新推薦" / "➖ 不帶念法生成" are offered), otherwise to ``tts_pick_voice``. A
+    success drops the style from the flow, so "換角色" starts over from the voice list.
 
-    失敗時回到發起合成的地方：有推薦念法時回到念法（「🔁 重試」沿用它），否則回到角色清單。
+    失敗時回到發起合成的地方：帶念法時回到 ``tts_confirm_style``（「🔁 重試」沿用它，並提供「🔄 重新推薦」「➖ 不帶念法
+    生成」），否則回到 ``tts_pick_voice``。成功後流程丟掉念法，所以「換角色」會從角色清單重來。
 
     Args:
         callback: the pressed button
@@ -894,9 +935,13 @@ async def _generate(
         except FluencyTidesError as error:
             _log_failure(error, state.card_id, flow.field_name, voice_id)
             if not _is_current(manager, chat_id, state):
+                await callback.message.edit_text(f"❌ 生成失敗，而且{_STALE}")
                 return
             _store(manager, chat_id, state, back, flow)
-            retry_now = not (isinstance(error, TTSEngineError) and error.kind in _NO_IMMEDIATE_RETRY)
+            # A style the service no longer takes (CONFIG: the voice changed) fails the same way when resent as is.
+            # 服務已經不接受的念法（CONFIG：角色變了）原樣重送還是一樣失敗。
+            no_retry = _NO_IMMEDIATE_RETRY | ({FailureKind.CONFIG} if styled else set())
+            retry_now = not (isinstance(error, TTSEngineError) and error.kind in no_retry)
             await callback.message.edit_text(
                 f"❌ {escape_tg(error.message)}",
                 reply_markup=_failure_keyboard(flow, voice_index, retry_now, styled),
@@ -1048,9 +1093,13 @@ async def handle_save(
 
 @router.callback_query(F.data.regexp(r"^tts:[0-9a-f]+:pick$"))
 async def handle_pick_again(callback: CallbackQuery, user_state_manager: UserStateManager) -> None:
-    """Drop the clip and show the voice buttons again.
+    """Drop the clip and any recommended style, and show the voice buttons again.
 
-    丟掉音檔，重新顯示角色按鈕。
+    丟掉音檔與推薦的念法，重新顯示角色按鈕。
+
+    Works from the voice list, the style screen and the preview; in any other phase it only shows a busy alert.
+
+    在角色清單、念法畫面與試聽時都可以按；其他階段只會跳出「忙碌中」的提示。
 
     Args:
         callback: the "換角色" button

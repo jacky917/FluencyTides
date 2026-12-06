@@ -1,9 +1,11 @@
-"""TG 的「AI 語音」流程（tts_voicepeak 計畫書 P3）：選角色 → 生成 → 試聽 → 存進卡片、換角色、取消、連點與例外。
+"""TG 的「AI 語音」流程（tts_voicepeak 計畫書 P3；念法見 tts_emotion 計畫書 P5）：選角色（→ 推薦念法 → 確認念法）→ 生成
+→ 試聽 → 存進卡片、換角色、取消、連點、過期與例外。
 
-The Telegram flow of the "AI 語音" button. Engines are fakes, ffmpeg is replaced, the staging area is a temporary
-folder, Anki and the note service are mocks. Besides the happy path the tests check that a double tap never
-synthesizes or writes twice, that a button of an older flow does nothing, and that no exception leaves the flow stuck
-in "generating" or "saving".
+The Telegram flow of the "AI 語音" button, reading styles included. Engines are fakes, ffmpeg is replaced, the
+staging area is a temporary folder, Anki and the note service are mocks. Besides the happy path the tests check that a
+double tap never
+recommends, synthesizes or writes twice, that a button of an older flow does nothing, and that no exception leaves the
+flow stuck in "recommending", "generating" or "saving".
 """
 
 import asyncio
@@ -701,6 +703,7 @@ def test_the_router_is_registered():
 
 # ---------------------------------------------------------------- 念法（tts_emotion 計畫書 §4.9）
 
+from app.core.exceptions import LLMServiceError  # noqa: E402
 from app.infrastructure.tts.base import TTSProgress  # noqa: E402
 from app.services import tts_style  # noqa: E402
 from tests.test_tts_style import llm_route, voicepeak_registry  # noqa: E402
@@ -826,8 +829,6 @@ def test_the_flow_keeps_the_note_type_and_context_for_the_prompt(vp, monkeypatch
 
 
 def test_a_failed_recommendation_offers_reading_without_a_style(vp, monkeypatch, caplog):
-    from app.core.exceptions import LLMServiceError
-
     answer_with(monkeypatch, error=LLMServiceError("模型逾時"))
     flow, maki = styled_flow()
     with caplog.at_level(logging.WARNING):
@@ -908,11 +909,87 @@ def test_a_failed_styled_synthesis_keeps_the_style_for_a_retry(vp, monkeypatch):
     assert flow.state.action == TTSPhase.CONFIRM_STYLE and "style" in flow.state.extra
     fid = flow.flow_id
     assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [
-        f"tts:{fid}:go", f"tts:{fid}:plain:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
+        f"tts:{fid}:go", f"tts:{fid}:v:{maki}", f"tts:{fid}:plain:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
     ]
     vp.states = [{"status": "done", "error": None, "progress": None}]
     flow.press("go")
     assert flow.state.action == TTSPhase.PREVIEW
+
+
+def test_a_styled_synthesis_that_timed_out_offers_no_immediate_retry(vp, monkeypatch):
+    """job 不是冪等的：逾時後服務可能還在念，馬上用同一個念法重送只會多排一個 job。"""
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    vp.states = [{"status": "queued", "error": None, "progress": None}]
+    last = flow.press("go").message.edit_text.await_args
+    fid = flow.flow_id
+    assert [data for _, data in buttons(last.kwargs["reply_markup"])] == [
+        f"tts:{fid}:v:{maki}", f"tts:{fid}:plain:{maki}", f"tts:{fid}:pick", f"tts:{fid}:cancel"
+    ]
+    assert vp.count("/v1/voicepeak/jobs") == 1
+
+
+def test_asking_again_from_the_style_screen_recommends_anew(vp, monkeypatch):
+    client = answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    cb = flow.press(f"v:{maki}")
+    assert client.generate_structured_data.await_count == 2
+    assert flow.state.action == TTSPhase.CONFIRM_STYLE
+    assert sent(cb.message.edit_text)[0] == "⏳ 推薦念法中…（弦巻マキ）"
+
+
+def test_a_second_tap_while_recommending_does_nothing(vp, monkeypatch):
+    flow, maki = styled_flow()
+    second = flow.callback(f"v:{maki}")
+    calls = []
+
+    async def recommend(source, field_name, voice_id):
+        calls.append(voice_id)
+        await tts_bot.handle_voice(second, flow.manager)
+        raise LLMServiceError("模型逾時")
+
+    monkeypatch.setattr(tts_service, "recommend_style", recommend)
+    flow.press(f"v:{maki}")
+    assert calls == ["voicepeak:maki"]
+    second.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_flow_replaced_while_recommending_is_left_alone(vp, monkeypatch, fails):
+    """推薦期間開了別張卡（或流程過期）：舊流程不能蓋掉新的狀態，訊息要說清楚。"""
+    flow, maki = styled_flow()
+    real_recommend = tts_service.recommend_style
+
+    async def recommend(source, field_name, voice_id):
+        flow.manager.set_state(CHAT, newer)
+        if fails:
+            raise LLMServiceError("模型逾時")
+        return await real_recommend(source, field_name, voice_id)
+
+    answer_with(monkeypatch, ONE_ANSWER)
+    newer = tts_bot.UserState(action=TTSPhase.PICK, card_id="SC_2", extra={"flow": "beef01"})
+    monkeypatch.setattr(tts_service, "recommend_style", recommend)
+    cb = flow.press(f"v:{maki}")
+    assert flow.manager.get_state(CHAT) is newer and newer.action == TTSPhase.PICK
+    assert "過期或被新的取代" in cb.message.edit_text.await_args.args[0]
+
+
+def test_a_broken_prompt_template_is_logged_with_its_traceback_and_not_offered_again(vp, monkeypatch, caplog):
+    from app.core.template_engine import TemplateEngineError
+
+    async def recommend(source, field_name, voice_id):
+        raise TemplateEngineError("模板 prompts/tts/voicepeak/style.j2 渲染失敗：'x' is undefined")
+
+    monkeypatch.setattr(tts_service, "recommend_style", recommend)
+    flow, maki = styled_flow()
+    with caplog.at_level(logging.ERROR):
+        last = flow.press(f"v:{maki}").message.edit_text.await_args
+    assert last.args[0] == "❌ 念法推薦失敗：念法的提示詞有誤，已經記錄下來"
+    assert "再推薦" not in str(buttons(last.kwargs["reply_markup"]))
+    [record] = [r for r in caplog.records if "模板有誤" in r.getMessage()]
+    assert record.levelno == logging.ERROR and record.exc_info is not None
 
 
 def test_a_queued_styled_synthesis_shows_its_position(vp, monkeypatch):
@@ -950,3 +1027,20 @@ def test_a_state_written_before_styles_still_reads():
     flow = tts_bot._TTSFlow.from_state(state)
     assert flow.voices == (("fake:maki", "弦巻マキ", False, False),)
     assert flow.source.note_type == "" and dict(flow.source.context) == {} and not flow.style_on
+
+
+def test_a_second_tap_while_generating_with_a_style_does_nothing(vp, monkeypatch):
+    answer_with(monkeypatch, ONE_ANSWER)
+    flow, maki = styled_flow()
+    flow.press(f"v:{maki}")
+    second = flow.callback(f"plain:{maki}")
+    real_synthesize = tts_service.synthesize
+
+    async def synthesize(source, voice_id, **kwargs):
+        await tts_bot.handle_plain(second, flow.manager)
+        return await real_synthesize(source, voice_id, **kwargs)
+
+    monkeypatch.setattr(tts_service, "synthesize", synthesize)
+    flow.press("go")
+    second.answer.assert_awaited_once_with(tts_bot.TTS_BUSY_ALERT)
+    assert vp.count("/v1/voicepeak/jobs") + vp.count("/v1/audio/speech") == 1

@@ -412,9 +412,9 @@ class TTSEngine(ABC):
                 ``STYLE_KIND`` 的引擎。
             sentences: ``text`` split into the sentences ``style`` was made for; given together with ``style``
                 ``text`` 切成的句子，``style`` 就是依它們產生的；和 ``style`` 一起給
-            on_progress: awaited while the synthesis waits in the service's queue (engines without a queue never call
-                it)
-                合成在服務的佇列中等待時呼叫（沒有佇列的引擎不會呼叫）
+            on_progress: awaited while the synthesis is queued or running on the service (engines without a queue
+                never call it)
+                合成在服務上排隊或執行中時呼叫（沒有佇列的引擎不會呼叫）
 
         Returns:
             the audio
@@ -475,9 +475,11 @@ class TTSEngine(ABC):
         把 LLM 依 ``style_schema`` 給的回覆轉成念法，把數值整理到範圍內。
 
         Only the format is tidied (clamped, rounded, missing parts filled with defaults); whether the reading suits the
-        text is the prompt's job.
+        text is the prompt's job. An answer with nothing usable for any sentence is not tidied into "all defaults":
+        that would pass a broken answer off as "read it plainly".
 
-        只整理格式（夾到範圍內、四捨五入、缺的補預設）；念法適不適合這段文字由提示詞負責。
+        只整理格式（夾到範圍內、四捨五入、缺的補預設）；念法適不適合這段文字由提示詞負責。任何一句都沒有可用內容的
+        回覆不會被整理成「全部預設」：那會把壞掉的回覆當成「照預設念」。
 
         Args:
             voice_id: the engine's own voice ID
@@ -496,6 +498,8 @@ class TTSEngine(ABC):
                 若這個引擎沒有 ``STYLE_KIND``
             TTSEngineError: if the engine cannot tell (its service is off, or the voice is gone)
                 若引擎無法得知（服務沒開，或角色已經不在）
+            ValueError: if the answer has nothing usable for any sentence
+                若回覆裡任何一句都沒有可用的內容
         """
         raise NotImplementedError(f"{type(self).__name__} 不支援念法")
 

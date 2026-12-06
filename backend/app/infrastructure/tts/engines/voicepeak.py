@@ -61,6 +61,7 @@ from app.infrastructure.tts.base import (
     TTSVoice,
 )
 from app.infrastructure.tts.errors import TTSEngineError
+from app.infrastructure.tts.sentences import join_sentences
 
 logger = logging.getLogger(__name__)
 
@@ -68,14 +69,33 @@ logger = logging.getLogger(__name__)
 #: 角色清單最多等幾秒；它會立刻回應（不排隊），太慢就是服務卡住了。
 _VOICES_TIMEOUT = 10.0
 
-#: Seconds to wait for each request around a job; none of them queues (submitting answers 202 at once).
-#: job 相關的每個請求最多等幾秒；它們都不排隊（送出 job 會立刻回 202）。
+# The read timeouts of the requests around a job; none of them queues (submitting answers 202 at once). Together
+# with JOB_TIMEOUT they make the deadline of a job (retry_policy), which has to stay under the web's 700 seconds.
+# job 相關請求的讀取逾時；它們都不排隊（送出 job 會立刻回 202）。它們和 JOB_TIMEOUT 一起決定 job 的總時限
+# （retry_policy），總時限要在網頁的 700 秒之內。
+#: Seconds to wait for the answer to submitting a job.
+#: 送出 job 最多等幾秒。
 _JOB_SUBMIT_TIMEOUT = 20.0
+#: Seconds to wait for one status poll.
+#: 查一次狀態最多等幾秒。
 _POLL_TIMEOUT = 10.0
-_DOWNLOAD_TIMEOUT = 30.0
+#: Seconds to wait for a finished job's audio (a wav of about a megabyte).
+#: 取完成的 job 的音檔最多等幾秒（約 1 MB 的 wav）。
+_DOWNLOAD_TIMEOUT = 15.0
+#: How many times a finished job's audio is fetched before giving up (a GET may be repeated while the audio is kept).
+#: 完成的 job 的音檔最多取幾次（音檔保留期間 GET 可以重複）。
+_DOWNLOAD_ATTEMPTS = 2
+#: Seconds between two download attempts.
+#: 兩次下載之間等幾秒。
+_DOWNLOAD_PAUSE = 1.0
+#: The statuses of a job that is still waiting or running (contract §3.7); anything else unknown is an error.
+#: 還在排隊或處理中的 job 狀態（契約 §3.7）；其他不認得的狀態都算錯誤。
+_PENDING_STATUSES = frozenset({"queued", "processing"})
 
-#: Polls in a row that may fail (connection, 5xx, unreadable body) before giving up on a job.
-#: 連續幾次輪詢失敗（連線、5xx、看不懂的內容）才放棄這個 job。
+#: Polls in a row that may fail (connection, a status other than 200 or 404, an unreadable body) before giving up
+#: on a job; a 404 gives up at once, because the service no longer knows the job.
+#: 連續幾次輪詢失敗（連線、200 與 404 以外的狀態碼、看不懂的內容）才放棄這個 job；404 代表服務已經不認得這個 job，
+#: 會立刻放棄。
 _POLL_FAILURES = 5
 
 #: Margin added to the deadline so the one attempt that does arrive is never cut short by it.
@@ -96,8 +116,11 @@ _JOB_ID = re.compile(r"job_id=([0-9a-fA-F-]{8,})")
 #: 失敗的 job 停在哪一步：``[read_spec] …``。
 _FAILED_STEP = re.compile(r"^\s*\[(\w+)\]")
 
-#: Steps whose failure means the request itself is wrong; resending it gives the same result (contract §3.7).
-#: 這些步驟失敗代表請求本身有問題，重送結果相同（契約 §3.7）。
+#: Steps the contract (§3.7) counts as the request's fault: they are reported as REJECTED and never retried
+#: automatically. ``save`` can also fail on a passing GUI hiccup of the service (contract §5.3), so the message
+#: leaves the choice to the user instead of blaming the style.
+#: 契約（§3.7）算成請求本身有問題的步驟：回報為 REJECTED，不會自動重試。``save`` 也可能因為服務的 GUI 一時卡住而
+#: 失敗（契約 §5.3），所以訊息讓使用者自己選，不歸咎於念法。
 _REQUEST_STEPS = frozenset({"read_spec", "patch", "save", "verify"})
 
 #: The block parameters a style sets, in display order.
@@ -433,7 +456,16 @@ class VoicePeakEngine(TTSEngine):
         policy = RetryPolicy(attempts=_ATTEMPTS, base_delay=_BASE_DELAY, retry_on=frozenset({FailureKind.UNREACHABLE}))
         retries = range(_ATTEMPTS - 1)
         backoff = sum(min(_BASE_DELAY * 2**i, policy.max_delay) for i in retries)
-        job = _JOB_SUBMIT_TIMEOUT + self.settings.JOB_TIMEOUT + _POLL_TIMEOUT + _DOWNLOAD_TIMEOUT
+        # A job attempt: the submission, the wait (one poll interval may start just before JOB_TIMEOUT runs out), the
+        # last poll and every download attempt, each with its own connection time.
+        # 一次 job：送出、等待（最後一次輪詢間隔可能在 JOB_TIMEOUT 快到時才開始）、最後一次查詢與每一次下載，各自加上連線時間。
+        download = _DOWNLOAD_ATTEMPTS * (_DOWNLOAD_TIMEOUT + CONNECT_TIMEOUT) + (_DOWNLOAD_ATTEMPTS - 1) * _DOWNLOAD_PAUSE
+        job = (
+            _JOB_SUBMIT_TIMEOUT + CONNECT_TIMEOUT
+            + self.settings.JOB_TIMEOUT + self.settings.JOB_POLL_INTERVAL
+            + _POLL_TIMEOUT + CONNECT_TIMEOUT
+            + download
+        )
         attempt = max(self.settings.TIMEOUT, job)
         deadline = attempt + len(retries) * CONNECT_TIMEOUT + backoff + _DEADLINE_MARGIN
         return dataclasses.replace(policy, deadline=deadline)
@@ -632,6 +664,13 @@ class VoicePeakEngine(TTSEngine):
             # 同一句以第一個回覆為準；超出句數的編號忽略。
             if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(sentences):
                 answered.setdefault(index, item)
+        if not answered:
+            raise ValueError(f"念法的回覆沒有任何一句可用的內容（segments：{type(items).__name__}）")
+        missing = [position for position in range(len(sentences)) if position not in answered]
+        if missing:
+            logger.warning(
+                "TTS 引擎 %s 的念法回覆缺第 %s 句（從 0 起算），那幾句照預設念", self.engine_id, missing
+            )
 
         def tidy(value: object, span: _Range, step: float, default: float) -> float:
             return _round(span.clamp(float(value)), step) if _is_number(value) else default  # type: ignore[arg-type]
@@ -659,7 +698,7 @@ class VoicePeakEngine(TTSEngine):
     async def check_style(self, voice_id: str, sentences: Sequence[str], data: Mapping[str, Any]) -> VoicePeakStyle:
         emotions, catalog = await self._voice_emotions(voice_id)
         defaults = self._defaults(catalog)
-        stale = "請重新整理後再試"
+        stale = "請重新整理或重新推薦後再試"
         if not isinstance(data, Mapping) or data.get("kind") != VoicePeakStyle.KIND:
             raise self._error(FailureKind.REJECTED, f"念法的格式不對（不是 {self.label} 的念法），{stale}")
         items = data.get("segments")
@@ -678,7 +717,7 @@ class VoicePeakEngine(TTSEngine):
                 if value not in catalog.emotion:
                     raise self._error(
                         FailureKind.REJECTED,
-                        f"「{label_of(str(name))}」要在 {catalog.emotion.min:g}～{catalog.emotion.max:g} 之間",
+                        f"第 {position} 句的「{label_of(str(name))}」要在 {catalog.emotion.min:g}～{catalog.emotion.max:g} 之間",
                     )
             values = {}
             for name in _PARAMETERS:
@@ -688,7 +727,7 @@ class VoicePeakEngine(TTSEngine):
                 elif value not in catalog.ranges[name]:
                     span = catalog.ranges[name]
                     raise self._error(
-                        FailureKind.REJECTED, f"「{label_of(name)}」要在 {span.min:g}～{span.max:g} 之間"
+                        FailureKind.REJECTED, f"第 {position} 句的「{label_of(name)}」要在 {span.min:g}～{span.max:g} 之間"
                     )
                 values[name] = float(value)
             segments.append(VoicePeakSegment(emotions={str(k): float(v) for k, v in strengths.items()}, **values))
@@ -792,6 +831,12 @@ class VoicePeakEngine(TTSEngine):
             status = state.get("status")
             if status == "done":
                 return await self._download(job_id)
+            if status != "failed" and status not in _PENDING_STATUSES:
+                logger.error("TTS 引擎 %s 的 job %s 回了不認得的狀態 %r：%r", self.engine_id, job_id, status, dict(state))
+                raise self._error(
+                    FailureKind.UPSTREAM,
+                    f"語音服務（{self.label}）回了不認得的工作狀態（{status}，job_id={job_id}），請稍後再試",
+                )
             if status == "failed":
                 raise self._job_failed(job_id, state.get("error"))
             if on_progress is not None and isinstance(state.get("progress"), Mapping):
@@ -824,16 +869,33 @@ class VoicePeakEngine(TTSEngine):
         return body
 
     async def _download(self, job_id: str) -> TTSAudio:
-        """Download a finished job's audio.
+        """Download a finished job's audio, asking again once after a transient failure.
 
-        下載完成的 job 的音訊。
+        下載完成的 job 的音訊；暫時性的失敗會再取一次。
+
+        The job took a minute or more of the service's time, so one dropped connection should not throw it away.
+
+        這個 job 已經花了服務一分鐘以上，一次連線中斷不該讓它白做。
         """
-        response = await self._after_submit("GET", f"{_JOBS_PATH}/{job_id}/audio", _DOWNLOAD_TIMEOUT)
-        if response is None or not response.is_success:
-            status = "連線失敗" if response is None else f"HTTP {response.status_code}"
-            logger.warning("TTS 引擎 %s 下載 job %s 的音檔失敗（%s）", self.engine_id, job_id, status)
-            raise self._error(FailureKind.UPSTREAM, f"從語音服務（{self.label}）取回音檔失敗（job_id={job_id}），請重新生成")
-        return self._wav(response.content, job_id)
+        problem = ""
+        for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
+            response = await self._after_submit("GET", f"{_JOBS_PATH}/{job_id}/audio", _DOWNLOAD_TIMEOUT)
+            if response is not None and response.is_success:
+                return self._wav(response.content, job_id)
+            problem = "連線失敗" if response is None else f"HTTP {response.status_code} {_detail(response)}"
+            logger.warning(
+                "TTS 引擎 %s 下載 job %s 的音檔失敗（第 %d/%d 次）：%s",
+                self.engine_id, job_id, attempt, _DOWNLOAD_ATTEMPTS, problem,
+            )
+            # 404 (the job is gone) and 409 (no audio) will not change by asking again.
+            # 404（job 不見了）與 409（沒有音訊）再問也不會變。
+            if response is not None and response.status_code in (404, 409):
+                break
+            if attempt < _DOWNLOAD_ATTEMPTS:
+                await self._sleep(_DOWNLOAD_PAUSE)
+        raise self._error(
+            FailureKind.UPSTREAM, f"從語音服務（{self.label}）取回音檔失敗（job_id={job_id}，{problem}），請重新生成"
+        )
 
     async def _after_submit(self, method: str, path: str, read_timeout: float) -> httpx.Response | None:
         """Send a request about a submitted job; a transport failure gives ``None`` instead of an error.
@@ -880,9 +942,10 @@ class VoicePeakEngine(TTSEngine):
         if step in _REQUEST_STEPS:
             short = text if len(text) <= 200 else text[:200] + "…"
             # The contract counts these steps as the request's fault, but a GUI hiccup on the service's machine can
-            # fail them too (seen in P6: "[save] … TimeoutError"), so the message does not blame the style.
-            # 契約把這些步驟算成請求的問題，但服務那台機器的 GUI 狀況也會讓它們失敗（P6 實測看過「[save] … TimeoutError」），
-            # 所以訊息不歸咎於念法。
+            # fail them too (seen on 2026-12-06, plan §12.4: "[save] … TimeoutError"), so the message does not blame
+            # the style.
+            # 契約把這些步驟算成請求的問題，但服務那台機器的 GUI 狀況也會讓它們失敗（2026-12-06 實測看過
+            # 「[save] … TimeoutError」，計畫書 §12.4），所以訊息不歸咎於念法。
             return self._error(
                 FailureKind.REJECTED, f"語音服務（{self.label}）帶念法合成失敗：{short}；可以改成不帶念法生成"
             )
@@ -970,7 +1033,7 @@ class VoicePeakEngine(TTSEngine):
             # 不是文字的問題：多半是服務升級後情緒或範圍變了。
             self.forget_voices()
             kind = FailureKind.CONFIG
-            message = f"語音服務（{self.label}）不接受這個念法（可能升級過），請重新整理後再選一次：{detail}"
+            message = f"語音服務（{self.label}）不接受這個念法（可能升級過），請重新整理或重新推薦後再試：{detail}"
         elif status == 400 or (status == 422 and field in (None, "input", "blocks")):
             kind, message = FailureKind.REJECTED, f"這段文字念不了：{detail}" if detail else "這段文字念不了"
         elif status == 422 and field == "voice":
@@ -1004,6 +1067,11 @@ def _blocks(sentences: Sequence[str], style: VoicePeakStyle, limit: int) -> list
 
     組出 job 的區塊：相鄰而且念法相同的句子併成一個，太長的在 ``limit`` 字內切開。
 
+    Sentences that share a block are joined with :func:`join_sentences`, so the line break or space between them is
+    kept and they are not read as one sentence.
+
+    同一個區塊的句子用 ``join_sentences`` 接起來，保留句子之間的換行或空格，不會被念成一句。
+
     A parameter at its default is left out, which the service reads as VOICEPEAK's own default; the speed is always
     sent, because its default here is ``SPEED``.
 
@@ -1023,13 +1091,13 @@ def _blocks(sentences: Sequence[str], style: VoicePeakStyle, limit: int) -> list
         for name in _PARAMETERS[1:]:
             if segment.parameter(name) != style.defaults[name]:
                 settings[name] = segment.parameter(name)
-        blocks.extend({"text": chunk, **settings} for chunk in _chunks("".join(members).strip(), limit))
+        blocks.extend({"text": chunk, **settings} for chunk in _chunks(join_sentences(members), limit))
     return blocks
 
 
-#: Where a too long block may be cut: after a comma or a space.
-#: 太長的區塊可以在哪裡切：逗號或空白之後。
-_SOFT_BREAKS = "、，,；; 　"
+#: Where a too long block may be cut: after a comma, a semicolon, a space or a line break between sentences.
+#: 太長的區塊可以在哪裡切：逗號、分號、空白或句子之間的換行之後。
+_SOFT_BREAKS = "、，,；; 　\n"
 
 
 def _chunks(text: str, limit: int) -> list[str]:

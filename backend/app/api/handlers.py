@@ -593,7 +593,9 @@ async def get_tts_choice(
         "用一個角色合成這個位置的文字，轉成 mp3 放進上傳暫存區（24 小時），不寫進 Anki。"
         "試聽用 GET /media/{filename}；存進卡片用 POST …/actions/add_audio，audio 填 filename，"
         "speaker、avatar 填回應裡的值。一句通常幾秒到十幾秒，語音服務排隊時會更久（最多約 10 分鐘）。"
-        "帶 style 時依念法合成（voicepeak 走細調合成，至少二十幾秒）；style 不合角色或句數時回 422 TTS_REJECTED。"
+        "帶 style 時依念法合成：voicepeak 有情緒、音高、停頓或音量時走細調合成，約需一分鐘；只調語速時仍走一般合成。"
+        "角色沒有念法時回 422 TTS_NOT_SUPPORTED；style 不合角色或句數時回 422 TTS_REJECTED；"
+        "語音服務拒收念法的參數時回 TTS_CONFIG。"
     ),
     responses={**_REFUSED, **_NOT_FOUND, **_TTS_ERRORS},
 )
@@ -612,8 +614,8 @@ async def synthesize_tts(
             筆記所屬的 handler
         note_id: the Anki note ID
             Anki 筆記 ID
-        body: the field, the slot index and the voice
-            欄位、位置與角色
+        body: the field, the slot index, the voice and, optionally, the reading style
+            欄位、位置、角色，以及可選的念法
         note_service: the note service
             筆記服務
 
@@ -633,6 +635,7 @@ async def synthesize_tts(
     description=(
         "請 LLM（用途鍵 tts.style）依卡片的情境推薦這個角色逐句怎麼念（voicepeak：情緒與語速、音高、停頓、音量）。"
         "不合成、不寫入；把回應的 style（使用者可以再調）放進 POST …/tts 的 style 生成。約幾秒到半分鐘。"
+        "LLM 服務本身的失敗保留它自己的錯誤代碼（LLM_*）與狀態碼；網頁收到時就退回預設的念法。"
     ),
     responses={
         **_REFUSED,
@@ -682,6 +685,8 @@ async def recommend_tts_style(
     try:
         return await note_service.tts_style(handler_name, note_id, body.field_name, body.index, body.voice)
     except TemplateEngineError:
+        # The global handler logs one warning line; a broken template fails every retry, so keep the traceback to
+        # find which one.
         # 全域 handler 只記一行 warning；模板壞了重試也沒用，要留堆疊才查得到是哪個模板
         logger.exception("AI 語音念法推薦：提示詞模板有誤（note %s，%s）", note_id, body.voice)
         raise

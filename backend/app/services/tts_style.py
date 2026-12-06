@@ -213,8 +213,9 @@ async def recommend(
         推薦的念法、LLM 的理由與逐句摘要
 
     Raises:
-        LLMGenerationError: if the LLM's answer is not an object holding a ``style`` object
-            若 LLM 的回答不是帶 ``style`` 物件的物件
+        LLMGenerationError: if the LLM's answer is not an object holding a ``style`` object, or the style has nothing
+            usable for any sentence
+            若 LLM 的回答不是帶 ``style`` 物件的物件，或念法裡任何一句都沒有可用的內容
         LLMServiceError: if the LLM call fails (or a related error)
             若 LLM 呼叫失敗（或同類錯誤）
         TemplateEngineError: if a template is broken
@@ -248,7 +249,11 @@ async def recommend(
         logger.warning("念法推薦：%s 回傳的格式不對；原始輸出：%.500s", result.model_name, result.raw_content)
         raise LLMGenerationError(f"模型 {result.model_name} 回傳的格式不對，請再試一次。")
     reason = data.get("reason")
-    style = await engine.parse_style(voice.voice_id, sentences, style_data)
+    try:
+        style = await engine.parse_style(voice.voice_id, sentences, style_data)
+    except ValueError as error:
+        logger.warning("念法推薦：%s 的回覆不能用（%s）；原始輸出：%.500s", result.model_name, error, result.raw_content)
+        raise LLMGenerationError(f"模型 {result.model_name} 回傳的念法缺少逐句內容，請再試一次。") from error
     summary = tuple(engine.style_summary(style))
     logger.info(
         "念法推薦：%s 念 %s（%d 句），模型 %s：%s",

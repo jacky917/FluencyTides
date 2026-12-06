@@ -1,6 +1,6 @@
-"""AI 語音的念法推薦：切句、卡片情境、提示詞模板、推薦服務與帶念法的合成（tts_emotion 計畫書 P2）。
+"""AI 語音的念法推薦：切句與接回、卡片情境、提示詞模板、推薦服務與帶念法的合成（tts_emotion 計畫書 P2）。
 
-Reading-style recommendation: sentence splitting, card context, prompt templates, the recommendation service and
+Reading-style recommendation: splitting sentences and joining them back, card context, prompt templates, the recommendation service and
 styled synthesis. The engine is the real VOICEPEAK engine on a fake service; the LLM is a mock client.
 """
 
@@ -20,7 +20,7 @@ from app.infrastructure.tts.errors import TTSEngineError, TTSNotSupportedError
 from app.services import tts_service, tts_style
 from app.services.task_handlers.registry import handler_registry
 from app.services.task_handlers.shared.tts_source import TTSSource
-from app.services.tts_sentences import split_sentences
+from app.infrastructure.tts.sentences import join_sentences, split_sentences
 from tests.test_note_service import _model_note
 from tests.test_tts_voicepeak_style import CATALOG, FakeClock, JobService
 from tests.tts_fakes import fake_registry
@@ -99,8 +99,35 @@ def test_split_sentences(text, expected):
 
 @pytest.mark.parametrize("text", ["そうなの？！ ほんとに。\n  次の行　だよ", "A. B? C!", "終わり。」」続き", "🎉\nえっ！😳 本当？"])
 def test_split_sentences_keeps_the_text(text):
-    """接回去等於原文去掉句子之間的空白。"""
+    """句子依序保留原文所有不是空白的字元。"""
     assert "".join(split_sentences(text)).replace(" ", "").replace("　", "") == "".join(text.split()).replace("　", "")
+
+
+@pytest.mark.parametrize(
+    ("sentences", "expected"),
+    [
+        (["もう、何やってるの！", "仕方ないなあ。"], "もう、何やってるの！仕方ないなあ。"),
+        (["A: おはよう", "B: 元気？"], "A: おはよう\nB: 元気？"),
+        (["嘘でしょ…", "本当に？"], "嘘でしょ…\n本当に？"),
+        (["Hello.", "How are you?", "Fine!"], "Hello. How are you? Fine!"),
+        (["Wait...", "really?"], "Wait... really?"),
+        (["（笑）いいね！）", "次。"], "（笑）いいね！）次。"),
+        (["お疲れ様でした！😵‍💫", "吹雪の中。"], "お疲れ様でした！😵‍💫\n吹雪の中。"),
+        ([], ""),
+    ],
+)
+def test_join_sentences_puts_the_breaks_back(sentences, expected):
+    assert join_sentences(sentences) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["A: おはよう\nB: 元気\nすごい！", "Hello. How are you? It costs 3.5 dollars.", "嘘でしょ…\n本当？！「行こう」\n次", "一行目。\n二行目。"],
+)
+def test_joined_sentences_split_into_the_same_sentences(text):
+    """接回去的文字再切一次，得到同樣的句子：合成時不會把兩句念成一句。"""
+    sentences = split_sentences(text)
+    assert split_sentences(join_sentences(sentences)) == sentences
 
 
 # ---------------------------------------------------------------- 卡片情境
@@ -287,7 +314,10 @@ def test_recommend_tidies_a_partial_answer():
     assert dict(result.style.segments[1].emotions) == {"amayakashi": 1.0}
 
 
-@pytest.mark.parametrize("parsed", [{"reason": "x"}, {"reason": "x", "style": "loud"}])
+@pytest.mark.parametrize(
+    "parsed",
+    [{"reason": "x"}, {"reason": "x", "style": "loud"}, {"reason": "用ツッコミ念", "style": {"segments": []}}],
+)
 def test_recommend_rejects_a_malformed_answer(parsed):
     route, _ = llm_route(parsed)
     with mock.patch.object(tts_style, "STYLE_ROUTE", route), pytest.raises(LLMGenerationError) as caught:

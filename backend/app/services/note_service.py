@@ -57,7 +57,7 @@ from app.services import tts_service
 from app.services.media_service import MediaService
 from app.services.media_staging import media_staging
 from app.services.task_handlers.shared.tts_source import TTSSource
-from app.services.tts_sentences import split_sentences
+from app.infrastructure.tts.sentences import split_sentences
 from app.services.task_handlers.base import (
     DRAFT_SYSTEM_KEYS,
     DUPLICATE_CHECK_SKIPPED_KEY,
