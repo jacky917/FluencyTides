@@ -101,6 +101,12 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 - 存檔下載 `data_quick_01.jpg`：JPEG，`scenePlayer` 是 `★本編－その３（初事件）.ks*Main_part_3`、point 26，`user` 是路徑上的分歧旗標，`lastText` 是那句台詞。
 - 瀏覽器：總覽 6 個分頁、紅月之夜主題；美羽分頁的章節帶、選項分歧、▲▼ 捲動鈕；抽屜有縮圖、說話者、BGM 曲名、日／繁台詞、注音、語音與存檔按鈕。
 
+### 4.5 測試
+
+- `tests/test_corpus_import_dracu_riot.py`：收合（直接連接、證據、選項經過中繼、分支展開、死路、迴圈、跳轉優先）、檔案代號、標題、欄位對應、BGM 以段落對曲目、`write()` 用 DR 的 profile 且只刪這款遊戲、內容和 profile 不同款時連線前就停、profile 依欄位名取值（缺欄、多欄拒絕）、空內容拒絕、紀錄表引用時拒絕；收合時的替代條件合併、旗標衝突、一條鏈兩個選項、起點格式錯、沒被走到的中繼，以及 `check()` 對這些情況、缺台詞文字、曲目代號重複的阻擋。
+- `tests/test_story_extractor_dracu_riot.py`：分頁、after story、章節、官方標題的三層後備、覆蓋警告、設定、節點檔、樣板檢查、分頁不認得時中止、沒有節點的檔案歸到哪個分頁、適配器（存檔帶路徑上的分歧旗標）。擷取時 after story 的補充連接對不到場景會中止（`SystemExit`）。
+- 後端全部通過；`ruff check app scripts tests` 通過。
+
 ### 4.6 BGM 代號更正（2026-12-06，PR #90 合併後）
 
 - 原因：舊的 `DR_bgm_titles.json` 用「`bgm_BGMxx` 旗標第一次出現時在播哪首」投票定代號。BGM02、BGM51、BGM53 投不出來，而且段 109（Dazzling Sun）被誤標成 BGM18（BGM18 旗標第一次出現時還在播 BGM02）。
@@ -118,12 +124,6 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 
 - 本機素材的 `calib/DR_bgm_titles.json` 換成新版（`MANIFEST.json` 的大小一併更新），之後重匯結果相同。
 - 驗證：正式機五個音檔大小和本機相同；正式 API `/api/v1/story/games/DracuRiot/bgm/{BGM02,18,51,52,53}` 都回 200 `audio/ogg`；標題曲的台詞（line 117586，`dr:com14m`）的 `bgm` 是 `BGM51`。
-
-### 4.5 測試
-
-- `tests/test_corpus_import_dracu_riot.py`：收合（直接連接、證據、選項經過中繼、分支展開、死路、迴圈、跳轉優先）、檔案代號、標題、欄位對應、BGM 以段落對曲目、`write()` 用 DR 的 profile 且只刪這款遊戲、內容和 profile 不同款時連線前就停、profile 依欄位名取值（缺欄、多欄拒絕）、空內容拒絕、紀錄表引用時拒絕；收合時的替代條件合併、旗標衝突、一條鏈兩個選項、起點格式錯、沒被走到的中繼，以及 `check()` 對這些情況、缺台詞文字、曲目代號重複的阻擋。
-- `tests/test_story_extractor_dracu_riot.py`：分頁、after story、章節、官方標題的三層後備、覆蓋警告、設定、節點檔、樣板檢查、分頁不認得時中止、沒有節點的檔案歸到哪個分頁、適配器（存檔帶路徑上的分歧旗標）。擷取時 after story 的補充連接對不到場景會中止（`SystemExit`）。
-- 後端全部通過；`ruff check app scripts tests` 通過。
 
 ## 5. 驗收
 
