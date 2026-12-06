@@ -9,15 +9,20 @@ services:
     # 合回 main 之後由 Portainer 的 Git stack 管理。stack 的名稱要和上面的 name 相同
     # （fluencytides-llm-service），Portainer 接手的才是同一個容器。
     #
-    # 【不開埠到主機】這個服務握有所有模型商的金鑰與訂閱 token，只在 Docker 網路內使用：
-    # 後端以 http://llm-service:8100 連進來（見下面 networks 的 aliases）。不要加 ports，
-    # 也不要經 Cloudflare Tunnel 對外。其他主機上的應用要用時，才把埠開到區網。
+    # 【只開給區網】這個服務握有所有模型商的金鑰與訂閱 token。後端經 Docker 網路以
+    # http://llm-service:8100 連進來（見下面 networks 的 aliases）。2026-12-06 依使用者要求開給區網
+    # （192.168.50.*，例如 171 上的 rec-system）：埠只綁 .172 的區網位址，不綁 0.0.0.0；每個應用
+    # 用自己的 API key（.env 的 LLMSVC_API_KEYS__<應用>__*）。Docker 發布的埠會繞過 ufw，限制靠綁定的位址。
+    # 不要經 Cloudflare Tunnel 對外。
+    ports:
+      - "192.168.50.172:8100:8100"
 
     # 機密：金鑰、token 與各應用的 API key 都在主機的這個檔（chmod 600）。
-    # Portainer 在自己的容器內執行 compose，所以 /DATA/AppData/LLMService 必須以相同路徑掛進 Portainer。
+    # Portainer 在自己的容器內執行 compose，只掛了 /DATA/AppData/FluencyTides（同路徑），所以資料放在它底下；
+    # 放在別處 Portainer 會讀不到 env_file，stack 起不來。
     # env_file 只在「容器建立」時讀：改了 .env 之後要重新部署（或重跑 deploy_remote.sh），單純 restart 不會重讀。
     env_file:
-      - /DATA/AppData/LLMService/.env
+      - /DATA/AppData/FluencyTides/llm-service/.env
 
     environment:
       - TZ=Asia/Tokyo
@@ -32,9 +37,9 @@ services:
 
     volumes:
       # log 與命令列呼叫的審計紀錄（完整的提示詞與回答）。容器以 uid 1000 執行，主機的目錄要讓它可以寫
-      - /DATA/AppData/LLMService/logs:/app/logs
+      - /DATA/AppData/FluencyTides/llm-service/logs:/app/logs
       # 預設模型的狀態檔，以及 agy 的登入憑證（之後 Codex 的也會在這裡），所以目錄權限要收緊
-      - /DATA/AppData/LLMService/state:/app/state
+      - /DATA/AppData/FluencyTides/llm-service/state:/app/state
 
     # 每次命令列呼叫是一個數百 MB 的行程。主機記憶體吃緊的話可以加上限，數值要配合
     # LLMSVC_CLI_CONCURRENCY（預設 2）；設太低會讓命令列工具在生成途中被系統結束。

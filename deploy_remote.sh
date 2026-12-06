@@ -28,7 +28,7 @@
 #   REMOTE_DIR    正式機上放原始碼與鎖檔的目錄（預設登入使用者的 ~/fluencytides-deploy；
 #                 /DATA/AppData 屬於 root，一般使用者不能寫）
 #   REMOTE_DATA   正式機上的資料目錄，讀後端 .env 用（預設 /DATA/AppData/FluencyTides）
-#   LLM_SERVICE_DATA  正式機上 LLM 服務的資料目錄，只用來確認 .env 已經放好（預設 /DATA/AppData/LLMService）
+#   LLM_SERVICE_DATA  正式機上 LLM 服務的資料目錄，只用來確認 .env 已經放好（預設 /DATA/AppData/FluencyTides/llm-service）
 #
 # 流程 / Flow:
 #   1. 決定要部署的 commit（HEAD、--ref，或 --allow-dirty 的工作區快照）
@@ -59,7 +59,7 @@ set -euo pipefail
 DEPLOY_HOST="${DEPLOY_HOST:-}"
 REMOTE_DIR="${REMOTE_DIR:-}"
 REMOTE_DATA="${REMOTE_DATA:-/DATA/AppData/FluencyTides}"
-LLM_SERVICE_DATA="${LLM_SERVICE_DATA:-/DATA/AppData/LLMService}"
+LLM_SERVICE_DATA="${LLM_SERVICE_DATA:-/DATA/AppData/FluencyTides/llm-service}"
 IMAGE_PREFIX="ghcr.io/jacky917/fluencytides"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30)
 
