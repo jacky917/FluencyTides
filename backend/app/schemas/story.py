@@ -423,9 +423,15 @@ class SaveSlot(BaseModel):
 
 
 class SavesConfig(BaseModel):
-    """The save config; ``template`` is a relative MinIO object key.
+    """The save config; ``template`` is a path relative to the game's asset root (``asset_root()`` of its adapter).
 
-    存檔設定；``template`` 是相對的 MinIO 物件鍵。
+    存檔設定；``template`` 是相對於遊戲素材根目錄（適配器的 ``asset_root()``）的路徑。
+
+    For example ``templates/quick.jpg``; the service reads ``story/yuzusoft/<game>/templates/quick.jpg``. Only the
+    relative part is stored, so moving the game's root never needs a database migration.
+
+    例 ``templates/quick.jpg``，服務讀的是 ``story/yuzusoft/<遊戲>/templates/quick.jpg``。只存相對的部分，
+    遊戲根目錄再搬也不用遷移資料庫。
     """
 
     template: str
@@ -436,7 +442,7 @@ class SavesConfig(BaseModel):
     def _template_is_relative_key(self) -> "SavesConfig":
         key = self.template
         if not _OBJECT_KEY.match(key) or any(part in (".", "..") for part in key.split("/")):
-            raise ValueError(f"存檔樣板必須是相對的物件鍵（例 story/<遊戲>/templates/quick.jpg），收到 {key!r}")
+            raise ValueError(f"存檔樣板必須是相對於遊戲素材根目錄的路徑（例 templates/quick.jpg），收到 {key!r}")
         return self
 
 
@@ -454,11 +460,11 @@ class StoryConfig(BaseModel):
     annotations: AnnotationsConfig = Field(default_factory=AnnotationsConfig)
     saves: SavesConfig | None = None
     route_presets: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    #: Whether this game provides BGM audio files (``story/<game>/bgm/<code>.ogg`` / ``.mp3``). Off by
+    #: Whether this game provides BGM audio files (``<game root>/bgm/<code>.ogg`` / ``.mp3``). Off by
     #: default: track titles and per-line BGM are unaffected; only ``capabilities.bgm`` is false and the
     #: frontend shows no BGM play button. Turn it on in the extractor (``--enable-bgm-audio``) only after the
     #: audio files are uploaded; see the story flowchart plan §12 "BGM reservation".
-    #: 這款遊戲有沒有提供 BGM 音檔（``story/<遊戲>/bgm/<代號>.ogg``／``.mp3``）。預設關閉：曲名與
+    #: 這款遊戲有沒有提供 BGM 音檔（``<遊戲根目錄>/bgm/<代號>.ogg``／``.mp3``）。預設關閉：曲名與
     #: 每句的 BGM 不受影響，只是 ``capabilities.bgm`` 為 false、前端不顯示 BGM 播放鍵。音檔上傳好以後
     #: 才在擷取器打開（``--enable-bgm-audio``），見劇情流程圖計畫書 §12「BGM 預留」。
     bgm_audio: bool = False
@@ -469,20 +475,18 @@ class BuildManifest(BaseModel):
 
     建置包的 ``manifest.json``。
 
-    ``assets.templates`` maps object keys to paths inside the package.
-    ``assets.thumbs_dir`` is the thumbnail source folder (not counted in
-    ``source_hash``; the filenames are hashes, so the content never changes).
-    ``assets.voices_dir`` is the voice source folder
-    (``<game_lines.voice_file>.mp3``, also not counted in ``source_hash``), with
-    the object key prefix ``voices_prefix``. ``assets.bgm_dir`` is the BGM source
-    folder (``<game_bgm_tracks.code>.ogg`` or ``.mp3``, not counted in
-    ``source_hash``), with the object key prefix ``bgm_prefix``.
+    ``assets.templates`` maps paths relative to the game's asset root (for example ``templates/quick.jpg``) to
+    paths inside the package. ``assets.thumbs_dir`` is the thumbnail source folder (not counted in
+    ``source_hash``; the filenames are hashes, so the content never changes). ``assets.voices_dir`` is the voice
+    source folder (``<game_lines.voice_file>.mp3``, also not counted in ``source_hash``). ``assets.bgm_dir`` is the
+    BGM source folder (``<game_bgm_tracks.code>.ogg`` or ``.mp3``, not counted in ``source_hash``). They are
+    uploaded under the game's ``thumbs/``, ``voices/`` and ``bgm/``.
 
-    ``assets.templates``：物件鍵 → 建置包內的相對路徑；``assets.thumbs_dir``：縮圖來源資料夾
-    （不算進 ``source_hash``，檔名就是雜湊，內容不會變）；``assets.voices_dir``：語音來源資料夾
-    （``<game_lines.voice_file>.mp3``，同樣不算進 ``source_hash``），物件鍵前綴是 ``voices_prefix``；
-    ``assets.bgm_dir``：BGM 來源資料夾（``<game_bgm_tracks.code>.ogg`` 或 ``.mp3``，不算進
-    ``source_hash``），物件鍵前綴是 ``bgm_prefix``。
+    ``assets.templates``：相對於遊戲素材根目錄的路徑（例 ``templates/quick.jpg``）→ 建置包內的相對路徑；
+    ``assets.thumbs_dir``：縮圖來源資料夾（不算進 ``source_hash``，檔名就是雜湊，內容不會變）；
+    ``assets.voices_dir``：語音來源資料夾（``<game_lines.voice_file>.mp3``，同樣不算進 ``source_hash``）；
+    ``assets.bgm_dir``：BGM 來源資料夾（``<game_bgm_tracks.code>.ogg`` 或 ``.mp3``，不算進 ``source_hash``）。
+    分別上傳到遊戲根目錄的 ``thumbs/``、``voices/``、``bgm/``。
     """
 
     schema_version: int = SCHEMA_VERSION

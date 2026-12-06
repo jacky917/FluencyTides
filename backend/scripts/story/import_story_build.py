@@ -6,7 +6,9 @@ Generic story-build importer: validate, diff summary, write
 
 可以重跑：同一份內容（``source_hash`` 相同）已經匯入過就直接略過；語料庫重建（drop 再建表）後
 重跑也會重新匯入。素材（存檔樣板、縮圖、語音、BGM）上傳到 MinIO，或用 ``--assets local:<資料夾>`` 寫到
-本機資料夾（後端以 ``STORY_ASSETS_DIR`` 指向同一個資料夾即可讀到）。
+本機資料夾（後端以 ``STORY_ASSETS_DIR`` 指向同一個資料夾即可讀到）。物件鍵一律是遊戲適配器的
+``asset_root()``（例 ``story/yuzusoft/SabbatOfTheWitch``）接上 ``templates/…``、``thumbs/``、``voices/``、``bgm/``、
+``builds/<版本>/package.zip``；建置包只帶相對的樣板鍵，帶舊的 ``*_prefix`` 欄位的建置包驗證會失敗。
 
 縮圖、語音與 BGM 的來源資料夾不算進 ``source_hash``，所以「內容沒變、只是補上語音資料夾」的建置包重跑時
 會被略過、不會上傳素材。這時改用 ``--assets-only``：不建新版本，只替目前上線的版本上傳（補齊）
@@ -55,6 +57,7 @@ from scripts.story.common import corpus_db  # noqa: E402
 from scripts.story.common.package import BuildPackage, read_package, validate_package  # noqa: E402
 
 from app.schemas.story import StoryGraph  # noqa: E402
+from app.services.story.registry import find_story_game, require_story_game  # noqa: E402
 
 #: 每款遊戲保留幾個 retired 版本（加上 1 個 active）。Retired builds kept per game.
 KEEP_RETIRED = 3
@@ -298,6 +301,17 @@ def make_sink(spec: str) -> AssetSink | None:
     raise SystemExit(f"不認得的 --assets：{spec}")
 
 
+def _adapter_errors(game_id: str, sink: AssetSink | None) -> list[str]:
+    """要上傳素材但遊戲沒有適配器時回傳錯誤（物件鍵的廠商資料夾由適配器決定）。
+
+    Report a missing game adapter when assets are to be uploaded: the adapter decides the vendor folder of the
+    object keys, and the default one would quietly upload to ``story/<game_id>``.
+    """
+    if sink is None or find_story_game(game_id) is not None:
+        return []
+    return [f"遊戲 {game_id} 沒有遊戲適配器，不知道素材要放在哪個廠商資料夾；"
+            "請在 backend/app/services/story/games/ 加一個設定 vendor 的適配器，或用 --assets none 只匯入資料"]
+
 def upload_assets(pkg: BuildPackage, sink: AssetSink, thumbs: set[str], voices: set[str] = frozenset(),
                   bgm: set[str] = frozenset(), log=print) -> dict[str, int]:
     """上傳樣板（一律覆寫）、縮圖、語音與 BGM（已存在就跳過）。Upload templates, then missing thumbs, voices and BGM.
@@ -317,19 +331,19 @@ def upload_assets(pkg: BuildPackage, sink: AssetSink, thumbs: set[str], voices: 
     Names absent from the source folder are counted and reported; malformed
     voice names / BGM codes are counted as ``*_invalid`` and never used in a key.
     """
+    game = require_story_game(pkg.manifest.game_id)
+    log(f"素材根目錄：{game.asset_root()}")
     stats = {"templates": 0}
-    for key, path in pkg.template_files().items():
-        sink.put(key, path)
+    for rel, path in pkg.template_files().items():
+        sink.put(game.asset_key(rel), path)
         stats["templates"] += 1
-    game_id = pkg.manifest.game_id
-    assets = pkg.manifest.assets
-    _upload_folder(sink, "thumbs", "縮圖", pkg.thumbs_dir(), assets.get("thumbs_prefix") or f"story/{game_id}/thumbs/",
+    _upload_folder(sink, "thumbs", "縮圖", pkg.thumbs_dir(), game.asset_key("thumbs/"),
                    (".jpg",), thumbs, stats, log, unit="張", consequence="抽屜與存檔會沒有縮圖")
     valid = _valid_names(voices, VOICE_NAME, "voices", "語音名稱", pkg.voices_dir(), stats, log)
-    _upload_folder(sink, "voices", "語音", pkg.voices_dir(), assets.get("voices_prefix") or f"story/{game_id}/voices/",
+    _upload_folder(sink, "voices", "語音", pkg.voices_dir(), game.asset_key("voices/"),
                    (".mp3",), valid, stats, log, unit="個", consequence="這些台詞的播放按鈕會播放失敗")
     valid = _valid_names(bgm, BGM_CODE, "bgm", "BGM 代號", pkg.bgm_dir(), stats, log)
-    _upload_folder(sink, "bgm", "BGM", pkg.bgm_dir(), assets.get("bgm_prefix") or f"story/{game_id}/bgm/",
+    _upload_folder(sink, "bgm", "BGM", pkg.bgm_dir(), game.asset_key("bgm/"),
                    BGM_SUFFIXES, valid, stats, log, unit="首",
                    consequence="打開 bgm_audio 後這些曲子的播放按鈕會播放失敗")
     return stats
@@ -495,6 +509,7 @@ def import_package(
     errors = validate_package(pkg)
     if not store.game_exists(game_id):
         errors.append(f"game_profiles 沒有 {game_id}")
+    errors += _adapter_errors(game_id, sink)
     if errors:
         return ImportResult("invalid", errors=errors)
 
@@ -553,7 +568,8 @@ def import_package(
 
     if sink is not None:
         try:
-            sink.put_bytes(f"story/{game_id}/builds/{build_id}/package.zip", package_archive(pkg), "application/zip")
+            sink.put_bytes(require_story_game(game_id).asset_key(f"builds/{build_id}/package.zip"),
+                           package_archive(pkg), "application/zip")
         except Exception as exc:  # noqa: BLE001 - 保存原檔失敗不影響上線
             log(f"⚠ 保存建置包原檔失敗：{exc}\n{traceback.format_exc()}")
     if activate:
@@ -576,6 +592,7 @@ def refresh_assets(pkg: BuildPackage, store: BuildStore, sink: AssetSink, log=pr
     errors = validate_package(pkg)
     if not store.game_exists(game_id):
         errors.append(f"game_profiles 沒有 {game_id}")
+    errors += _adapter_errors(game_id, sink)
     if errors:
         return ImportResult("invalid", errors=errors)
     active = store.active_build(game_id)

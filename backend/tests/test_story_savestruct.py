@@ -18,7 +18,7 @@ from app.infrastructure.krkr import savestruct
 from app.infrastructure.krkr.packinone import SaveMeta
 from app.services.story.saves import save_writer_for
 
-MATERIAL = os.environ.get("SENREN_MATERIAL")  # 例 Y:/material/yuzusoft/SenrenBanka；沒設就跳過真實樣板測試
+MATERIAL = os.environ.get("SENREN_MATERIAL")  # 例 build/story-assets/story/yuzusoft/SenrenBanka；沒設就跳過真實樣板測試
 
 # 遊戲寫出的樣子：(const) 前綴、一層縮排一個空白、CRLF、十六進位小數附註解、空容器也換行
 GAME_TEXT = "\r\n".join([

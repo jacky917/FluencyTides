@@ -2,14 +2,14 @@
 
 劇情流程圖的素材（縮圖、存檔樣板）讀取：本機資料夾或 MinIO。
 
-An object key is the MinIO object name, for example ``story/SabbatOfTheWitch/thumbs/<hash>.jpg``. When
+An object key is the MinIO object name, for example ``story/yuzusoft/SabbatOfTheWitch/thumbs/<hash>.jpg``. When
 ``STORY_ASSETS_DIR`` is set, ``<folder>/<object key>`` is read first (for local development; this is the layout the
 import script writes with ``--assets local:<folder>``), and MinIO (``MINIO_DEFAULT_BUCKET``) is asked only if it is
 not found. Objects read are kept in an in-memory LRU cache (the last 512, regardless of file size; in practice they
 are thumbnails and save templates of a few dozen KB each). Voices (about 20,000 per game, about 2 GB in total) are
 read with ``cache=False`` and stay out of the cache, so they neither evict thumbnails nor grow memory with playback.
 
-物件鍵即 MinIO 的物件名稱，例 ``story/SabbatOfTheWitch/thumbs/<雜湊>.jpg``。設定 ``STORY_ASSETS_DIR``
+物件鍵即 MinIO 的物件名稱，例 ``story/yuzusoft/SabbatOfTheWitch/thumbs/<雜湊>.jpg``。設定 ``STORY_ASSETS_DIR``
 時先讀 ``<資料夾>/<物件鍵>``（本機開發用，匯入腳本 ``--assets local:<資料夾>`` 寫的就是這個結構），
 找不到再問 MinIO（``MINIO_DEFAULT_BUCKET``）。讀到的物件放在記憶體 LRU 快取（最近 512 個，
 不看檔案大小；實際上是縮圖與存檔樣板，都只有幾十 KB）。語音（一款遊戲約兩萬個、合計約 2 GB）

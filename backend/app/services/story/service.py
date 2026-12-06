@@ -72,9 +72,9 @@ _THUMB_HASH = re.compile(r"^[0-9a-f]{16}$")
 #: with no path characters or extension.
 #: 語音檔名主幹（``game_lines.voice_file``，例 ``nen002_039``）：只收英數與底線，不能帶路徑字元或副檔名。
 _VOICE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
-#: The ``game_id`` whitelist: the id goes into object keys (``story/{game_id}/...``), so it must not carry path
-#: characters.
-#: ``game_id`` 白名單：它會進物件鍵（``story/{game_id}/...``），不能帶路徑字元。
+#: The ``game_id`` whitelist: the id goes into object keys (``story/<vendor>/{game_id}/...``), so it must not carry
+#: path characters.
+#: ``game_id`` 白名單：它會進物件鍵（``story/<廠商>/{game_id}/...``），不能帶路徑字元。
 _GAME_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 #: Game art names (for example ``cover-640x360``, ``original``): lowercase letters, digits, and hyphens, starting with
 #: a letter; the name goes into the object key, so no path characters or extension.
@@ -521,9 +521,10 @@ class StoryService:
         position = game.save_position(line)
         if position is None:
             raise StorySaveUnavailableError(f"台詞 {line_id} 沒有存檔位置（point）")
-        template = await self.assets.get(config.saves.template)
+        template_key = game.asset_key(config.saves.template)
+        template = await self.assets.get(template_key)
         if template is None:
-            raise StoryAssetNotFoundError(f"讀不到存檔樣板 {config.saves.template}")
+            raise StoryAssetNotFoundError(f"讀不到存檔樣板 {template_key}")
         index = await self._index(build.build_id)
         variables = game.save_variables(index, node_key, config, route_preset)
         thumb = None
@@ -539,9 +540,9 @@ class StoryService:
         try:
             data = writer.write(template, position, variables, meta)
         except SaveFormatError as exc:
-            logger.exception("產生存檔失敗：game=%s line=%s template=%s", game_id, line_id, config.saves.template)
+            logger.exception("產生存檔失敗：game=%s line=%s template=%s", game_id, line_id, template_key)
             raise StorySaveTemplateError(
-                f"存檔樣板 {config.saves.template} 格式不對，無法產生存檔（{exc}）；請用正確的樣板重新擷取並匯入"
+                f"存檔樣板 {template_key} 格式不對，無法產生存檔（{exc}）；請用正確的樣板重新擷取並匯入"
             ) from exc
         media = "image/jpeg" if data[:2] == b"\xff\xd8" else "application/octet-stream"
         return SaveFile(data, slot.filename, media)
@@ -559,10 +560,12 @@ class StoryService:
                 縮圖雜湊
 
         Returns:
-            ``story/<game_id>/thumbs/<thumb>.jpg``
-            ``story/<game_id>/thumbs/<thumb>.jpg``
+            the game's asset root (``asset_root()`` of its adapter) joined with ``thumbs/<thumb>.jpg``, for example
+            ``story/yuzusoft/<game_id>/thumbs/<thumb>.jpg``
+            遊戲素材根目錄（適配器的 ``asset_root()``）接上 ``thumbs/<thumb>.jpg``，例
+            ``story/yuzusoft/<game_id>/thumbs/<thumb>.jpg``
         """
-        return f"story/{game_id}/thumbs/{thumb}.jpg"
+        return get_story_game(game_id).asset_key(f"thumbs/{thumb}.jpg")
 
     async def thumb(self, game_id: str, thumb: str) -> bytes:
         """Return a thumbnail JPEG.
@@ -608,10 +611,12 @@ class StoryService:
                 不帶副檔名的圖名，例 ``cover-640x360``
 
         Returns:
-            ``story/<game_id>/art/<name>.webp``
-            ``story/<game_id>/art/<name>.webp``
+            the game's asset root (``asset_root()`` of its adapter) joined with ``art/<name>.webp``, for example
+            ``story/yuzusoft/<game_id>/art/<name>.webp``
+            遊戲素材根目錄（適配器的 ``asset_root()``）接上 ``art/<name>.webp``，例
+            ``story/yuzusoft/<game_id>/art/<name>.webp``
         """
-        return f"story/{game_id}/art/{name}.webp"
+        return get_story_game(game_id).asset_key(f"art/{name}.webp")
 
     async def art(self, game_id: str, name: str) -> bytes:
         """Return a piece of game art (WebP) for the game list.
@@ -664,10 +669,12 @@ class StoryService:
                 語音檔名主幹
 
         Returns:
-            ``story/<game_id>/voices/<voice>.mp3``
-            ``story/<game_id>/voices/<voice>.mp3``
+            the game's asset root (``asset_root()`` of its adapter) joined with ``voices/<voice>.mp3``, for example
+            ``story/yuzusoft/<game_id>/voices/<voice>.mp3``
+            遊戲素材根目錄（適配器的 ``asset_root()``）接上 ``voices/<voice>.mp3``，例
+            ``story/yuzusoft/<game_id>/voices/<voice>.mp3``
         """
-        return f"story/{game_id}/voices/{voice}.mp3"
+        return get_story_game(game_id).asset_key(f"voices/{voice}.mp3")
 
     async def voice(self, game_id: str, voice: str) -> bytes:
         """Return a line's voice MP3 (not kept in the memory cache).
@@ -715,10 +722,12 @@ class StoryService:
                 副檔名（含點），例 ``.ogg``
 
         Returns:
-            ``story/<game_id>/bgm/<code><ext>``
-            ``story/<game_id>/bgm/<code><ext>``
+            the game's asset root (``asset_root()`` of its adapter) joined with ``bgm/<code><ext>``, for example
+            ``story/yuzusoft/<game_id>/bgm/<code><ext>``
+            遊戲素材根目錄（適配器的 ``asset_root()``）接上 ``bgm/<code><ext>``，例
+            ``story/yuzusoft/<game_id>/bgm/<code><ext>``
         """
-        return f"story/{game_id}/bgm/{code}{ext}"
+        return get_story_game(game_id).asset_key(f"bgm/{code}{ext}")
 
     async def bgm(self, game_id: str, code: str) -> tuple[bytes, str]:
         """Return a BGM file and its Content-Type (not kept in the memory cache).
