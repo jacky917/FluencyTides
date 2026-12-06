@@ -508,7 +508,9 @@ class TTSStyleControlsOut(BaseModel):
     kind: str = Field(description="念法的格式，例如 voicepeak；生成時 style.kind 要填這個")
     controls: dict[str, Any] = Field(
         description="引擎自訂的控制項。voicepeak：emotions[{id,label}]、emotion_range{min,max,default,step}、"
-        "parameters[{id,label,min,max,default,step}]（speed、pitch、pause、volume）"
+        "parameters[{id,label,min,max,default,step,display{min,max,default,step}}]（speed、pitch、pause、volume）。"
+        "parameters 的 min、max、default、step 是引擎原本的數值；念法裡的參數值用 display 的刻度"
+        "（-100～+100、0 是預設），滑桿要用 display"
     )
 
 
@@ -569,7 +571,8 @@ class TTSStyleResponse(BaseModel):
 
     style: dict[str, Any] = Field(
         description="推薦的念法，格式同生成時的 style。voicepeak：{kind, segments:[{emotions:{id:強度}, speed, pitch, "
-        "pause, volume}]}，segments 與 sentences 一一對應，emotions 只列不是 0 的"
+        "pause, volume}]}，segments 與 sentences 一一對應，emotions 只列不是 0 的；speed、pitch、pause、volume "
+        "是 -100～+100 的顯示刻度（0 是預設；後端換算，可能帶小數）"
     )
     reason: str = Field(description="LLM 的簡短說明（繁體中文）；可能是空字串")
 
@@ -583,7 +586,8 @@ class TTSSynthesizeRequest(TTSStyleRequest):
     style: dict[str, Any] | None = Field(
         default=None,
         description="念法（選填）：POST …/tts/style 的 style，或使用者調過的版本；kind 要和角色的 style.kind 一樣。"
-        "voicepeak 的 segments 要和 sentences 一樣多，speed、pitch、pause、volume 可以省略（＝預設）。沒給時用預設的念法",
+        "voicepeak 的 segments 要和 sentences 一樣多，speed、pitch、pause、volume 用 -100～+100 的顯示刻度"
+        "（0 是預設，後端換回引擎值），可以省略（＝預設）。沒給時用預設的念法",
     )
 
 

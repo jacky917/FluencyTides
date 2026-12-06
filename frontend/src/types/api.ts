@@ -272,11 +272,15 @@ export interface StyleRange {
 export interface VoicePeakControls {
   emotions: { id: string; label: string }[];
   emotion_range: StyleRange;
-  /** speed、pitch、pause、volume，依序。The four parameters, in order. */
-  parameters: (StyleRange & { id: string; label: string })[];
+  /**
+   * speed、pitch、pause、volume，依序。min、max、default、step 是引擎原本的數值（給 LLM 的提示詞）；
+   * 念法裡的參數值與滑桿用 `display` 的刻度（-100～+100、0 是預設，由後端換算）。
+   * The four parameters, in order; style values and sliders use the `display` scale.
+   */
+  parameters: (StyleRange & { id: string; label: string; display: StyleRange })[];
 }
 
-/** VOICEPEAK 一句的念法：情緒強度與四個參數（省略＝預設）。One sentence's VOICEPEAK reading. */
+/** VOICEPEAK 一句的念法：情緒強度與四個參數（-100～+100 的顯示刻度，省略＝預設）。One sentence's VOICEPEAK reading. */
 export interface VoicePeakSegment {
   emotions: Record<string, number>;
   speed?: number;

@@ -97,8 +97,8 @@ function SegmentEditor({
             <Slider
               key={parameter.id}
               label={parameter.label}
-              range={parameter}
-              signed={parameter.min < 0}
+              range={parameter.display}
+              signed
               value={draft.parameters[parameter.id]}
               disabled={disabled}
               onChange={(value) => onChange({ ...draft, parameters: { ...draft.parameters, [parameter.id]: value } })}

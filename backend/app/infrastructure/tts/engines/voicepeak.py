@@ -209,6 +209,67 @@ _CONTRACT_EMOTION = _Range(0.0, 1.0, 0.0)
 _CONTRACT_BLOCK_CHARS = 500
 _CONTRACT_BLOCKS_PER_JOB = 50
 
+#: The four parameters as people see them (web sliders, the Telegram summary): every one runs from -100 to +100
+#: with 0 at its default, each side scaled to its own end of the engine's range, so the default sits in the middle
+#: whatever the range. The LLM and the service keep the engine's own values; only data for clients is converted.
+#: 給人看的四個參數（網頁滑桿、Telegram 摘要）：一律 -100～+100、0 是預設值，兩側各自對應到引擎範圍的兩端，
+#: 所以不論範圍怎麼不對稱，預設值都在正中間。LLM 與語音服務仍用引擎原本的數值，只有給用戶端的資料會換算。
+DISPLAY_LIMIT = 100.0
+_DISPLAY_STEP = 1.0
+#: Decimal places kept by a conversion (fine enough that a round trip gives the same engine value back).
+#: 換算保留的小數位數（夠細，來回換算後引擎值不變）。
+_DISPLAY_DIGITS = 8
+_ENGINE_DIGITS = 4
+
+
+def to_display(value: float, span: _Range, default: float) -> float:
+    """Convert an engine value of a parameter to the -100～+100 scale people see.
+
+    把參數的引擎值換算成給人看的 -100～+100 刻度。
+
+    Args:
+        value: the engine value, inside ``span``
+            引擎值，在 ``span`` 之內
+        span: the engine's range of the parameter
+            這個參數在引擎的範圍
+        default: the engine value meaning "not adjusted"; shown as 0
+            代表「不調整」的引擎值；顯示為 0
+
+    Returns:
+        the shown value: 0 at ``default``, -100 at ``span.min`` and +100 at ``span.max``, linear on each side
+        (a side with no room, when ``default`` is an end of ``span``, gives 0)
+        顯示值：``default`` 為 0、``span.min`` 為 -100、``span.max`` 為 +100，兩側各自線性
+        （``default`` 剛好在範圍端點、那一側沒有空間時為 0）
+    """
+    end = span.max if value >= default else span.min
+    room = abs(end - default)
+    if room == 0:
+        return 0.0
+    shown = (value - default) / room * DISPLAY_LIMIT
+    return round(min(max(shown, -DISPLAY_LIMIT), DISPLAY_LIMIT), _DISPLAY_DIGITS)
+
+
+def from_display(shown: float, span: _Range, default: float) -> float:
+    """Convert a value on the -100～+100 scale people see back to the engine value; the inverse of :func:`to_display`.
+
+    把給人看的 -100～+100 刻度換回引擎值；:func:`to_display` 的反向。
+
+    Args:
+        shown: the shown value, from -100 to +100
+            顯示值，-100～+100
+        span: the engine's range of the parameter
+            這個參數在引擎的範圍
+        default: the engine value shown as 0
+            顯示為 0 的引擎值
+
+    Returns:
+        the engine value, inside ``span``
+        引擎值，在 ``span`` 之內
+    """
+    end = span.max if shown >= 0 else span.min
+    value = default + abs(shown) / DISPLAY_LIMIT * (end - default)
+    return round(span.clamp(value), _ENGINE_DIGITS)
+
 
 @dataclass(frozen=True)
 class _Catalog:
@@ -291,23 +352,59 @@ class VoicePeakStyle(TTSStyle):
             每句一個，依序排列
         defaults: the parameter values that mean "not adjusted" (speed is the engine's ``SPEED``); read-only
             代表「不調整」的參數值（語速是引擎的 ``SPEED``）；唯讀
+        ranges: the engine's range of each parameter, for converting to the scale people see (:func:`to_display`);
+            the contract's ranges when not given; read-only
+            各參數在引擎的範圍，換算成給人看的刻度時用（:func:`to_display`）；沒給時用契約的範圍；唯讀
     """
 
     KIND: ClassVar[str] = "voicepeak"
 
     segments: tuple[VoicePeakSegment, ...]
     defaults: Mapping[str, float]
+    ranges: Mapping[str, _Range] = dataclasses.field(default_factory=lambda: dict(_CONTRACT_RANGES))
 
     def __post_init__(self) -> None:
-        """Make the defaults read-only.
+        """Make the defaults and the ranges read-only.
 
-        把預設值改成唯讀。
+        把預設值與範圍改成唯讀。
         """
         object.__setattr__(self, "defaults", MappingProxyType(dict(self.defaults)))
+        object.__setattr__(self, "ranges", MappingProxyType(dict(self.ranges)))
+
+    def shown(self, segment: VoicePeakSegment, name: str) -> float:
+        """Return one parameter of ``segment`` on the -100～+100 scale people see.
+
+        回傳 ``segment`` 的一個參數換算成給人看的 -100～+100 刻度後的值。
+
+        Args:
+            segment: a segment of this style
+                這個念法的一個段落
+            name: ``"speed"``, ``"pitch"``, ``"pause"`` or ``"volume"``
+                ``"speed"``、``"pitch"``、``"pause"`` 或 ``"volume"``
+
+        Returns:
+            the shown value, 0 when the parameter is at its default
+            顯示值；參數是預設值時為 0
+        """
+        return to_display(segment.parameter(name), self.ranges[name], self.defaults[name])
 
     @override
     def to_json(self) -> dict[str, Any]:
-        return {"kind": self.KIND, "segments": [segment.to_json() for segment in self.segments]}
+        """Return the style for clients: emotions as they are, the four parameters on the -100～+100 scale.
+
+        回傳給用戶端的念法：情緒照原值，四個參數換算成 -100～+100 的刻度。
+
+        :meth:`VoicePeakEngine.check_style` converts the parameters back to engine values.
+
+        :meth:`VoicePeakEngine.check_style` 會把參數換回引擎值。
+        """
+        return {
+            "kind": self.KIND,
+            "segments": [
+                {"emotions": dict(segment.emotions), **{name: self.shown(segment, name) for name in _PARAMETERS}}
+                for segment in self.segments
+            ],
+        }
 
     @property
     @override
@@ -617,6 +714,11 @@ class VoicePeakEngine(TTSEngine):
                     "max": catalog.ranges[name].max,
                     "default": defaults[name],
                     "step": _STEPS[name],
+                    # The scale of the style's values in to_json and check_style (the sliders use it); min, max,
+                    # default and step above are the engine's own values, for the prompt.
+                    # to_json 與 check_style 的念法數值所用的刻度（滑桿用它）；上面的 min、max、default、step
+                    # 是引擎原本的數值，給提示詞用。
+                    "display": {"min": -DISPLAY_LIMIT, "max": DISPLAY_LIMIT, "default": 0.0, "step": _DISPLAY_STEP},
                 }
                 for name in _PARAMETERS
             ],
@@ -693,7 +795,7 @@ class VoicePeakEngine(TTSEngine):
                     },
                 )
             )
-        return VoicePeakStyle(tuple(segments), defaults)
+        return VoicePeakStyle(tuple(segments), defaults, catalog.ranges)
 
     @override
     async def check_style(self, voice_id: str, sentences: Sequence[str], data: Mapping[str, Any]) -> VoicePeakStyle:
@@ -722,17 +824,20 @@ class VoicePeakEngine(TTSEngine):
                     )
             values = {}
             for name in _PARAMETERS:
+                # Clients send the parameters on the scale people see (to_json); convert them back here.
+                # 用戶端送來的參數是給人看的刻度（to_json），在這裡換回引擎值。
                 value = item.get(name)
                 if value is None:
-                    value = defaults[name]
-                elif value not in catalog.ranges[name]:
-                    span = catalog.ranges[name]
+                    values[name] = defaults[name]
+                elif _is_number(value) and -DISPLAY_LIMIT <= value <= DISPLAY_LIMIT:
+                    values[name] = from_display(float(value), catalog.ranges[name], defaults[name])
+                else:
                     raise self._error(
-                        FailureKind.REJECTED, f"第 {position} 句的「{label_of(name)}」要在 {span.min:g}～{span.max:g} 之間"
+                        FailureKind.REJECTED,
+                        f"第 {position} 句的「{label_of(name)}」要在 {-DISPLAY_LIMIT:g}～{DISPLAY_LIMIT:+g} 之間",
                     )
-                values[name] = float(value)
             segments.append(VoicePeakSegment(emotions={str(k): float(v) for k, v in strengths.items()}, **values))
-        return VoicePeakStyle(tuple(segments), defaults)
+        return VoicePeakStyle(tuple(segments), defaults, catalog.ranges)
 
     @override
     def style_summary(self, style: TTSStyle) -> list[str]:
@@ -743,7 +848,7 @@ class VoicePeakEngine(TTSEngine):
             feelings = sorted(segment.emotions.items(), key=lambda pair: (-pair[1], pair[0]))
             parts = ["、".join(f"{label_of(name)} {value:g}" for name, value in feelings)]
             changed = [name for name in _PARAMETERS if segment.parameter(name) != style.defaults[name]]
-            parts.append("、".join(f"{label_of(name)} {_signed(name, segment.parameter(name))}" for name in changed))
+            parts.append("、".join(f"{label_of(name)} {_signed(style.shown(segment, name))}" for name in changed))
             lines.append("／".join(part for part in parts if part))
         return lines
 
@@ -1129,12 +1234,13 @@ def _round(value: float, step: float) -> float:
     return round(math.floor(value / step + 0.5) * step, 6)
 
 
-def _signed(name: str, value: float) -> str:
-    """Format a parameter for people; the pitch is an offset and shows its sign.
+def _signed(shown: float) -> str:
+    """Format a parameter on the scale people see: a whole number with its sign (``+10``, ``-5``, ``±0``).
 
-    把參數格式化給人看；音高是偏移量，要顯示正負號。
+    把給人看的刻度上的參數格式化：帶正負號的整數（``+10``、``-5``、``±0``）。
     """
-    return f"{value:+g}" if name == "pitch" else f"{value:g}"
+    whole = round(shown)
+    return "±0" if whole == 0 else f"{whole:+d}"
 
 
 def _is_number(value: object) -> bool:

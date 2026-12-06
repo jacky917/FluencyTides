@@ -55,7 +55,7 @@ export interface SegmentDraft {
 export function defaultDraft(controls: VoicePeakControls): SegmentDraft {
   return {
     emotions: Object.fromEntries(controls.emotions.map((emotion) => [emotion.id, controls.emotion_range.default])),
-    parameters: Object.fromEntries(controls.parameters.map((parameter) => [parameter.id, parameter.default])),
+    parameters: Object.fromEntries(controls.parameters.map((parameter) => [parameter.id, parameter.display.default])),
   }
 }
 
@@ -93,7 +93,7 @@ export function draftsFromStyle(controls: VoicePeakControls, count: number, styl
  * @returns 有沒有改過參數。Whether a parameter was changed.
  */
 export function hasChangedParameters(controls: VoicePeakControls, draft: SegmentDraft): boolean {
-  return controls.parameters.some((parameter) => draft.parameters[parameter.id] !== parameter.default)
+  return controls.parameters.some((parameter) => draft.parameters[parameter.id] !== parameter.display.default)
 }
 
 /**
@@ -111,17 +111,20 @@ export function isDefaultDraft(controls: VoicePeakControls, draft: SegmentDraft)
 }
 
 /**
- * 依刻度顯示數值（刻度 0.05 顯示兩位小數、10 顯示整數）；有正負意義的參數（音高）帶正號。
- * Formats a value to the precision of its step.
+ * 依刻度顯示數值（刻度 0.05 顯示兩位小數、1 顯示整數）；以 0 為預設的參數（-100～+100 的顯示刻度）帶正負號，
+ * 0 顯示「±0」。
+ * Formats a value to the precision of its step; signed values show their sign, and zero as "±0".
  * @param value - 數值。The value.
  * @param step - 刻度。The step.
- * @param signed - 正數是否加「+」。Whether to show a plus sign.
+ * @param signed - 是否帶正負號。Whether to show the sign.
  * @returns 顯示用的文字。The text.
  */
 export function formatStyleValue(value: number, step: number, signed = false): string {
   const decimals = Math.max(0, (String(step).split('.')[1] ?? '').length)
   const text = value.toFixed(decimals)
-  return signed && value > 0 ? `+${text}` : text
+  if (!signed) return text
+  if (Number(text) === 0) return '±0'
+  return value > 0 ? `+${text}` : text
 }
 
 /**
@@ -137,9 +140,9 @@ export function draftSummary(controls: VoicePeakControls, draft: SegmentDraft): 
     .filter((emotion) => draft.emotions[emotion.id] !== range.default)
     .map((emotion) => `${emotion.label} ${formatStyleValue(draft.emotions[emotion.id], range.step)}`)
   const changed = controls.parameters
-    .filter((parameter) => draft.parameters[parameter.id] !== parameter.default)
+    .filter((parameter) => draft.parameters[parameter.id] !== parameter.display.default)
     .map((parameter) =>
-      `${parameter.label} ${formatStyleValue(draft.parameters[parameter.id], parameter.step, parameter.min < 0)}`)
+      `${parameter.label} ${formatStyleValue(draft.parameters[parameter.id], parameter.display.step, true)}`)
   return [...feelings, ...changed].join('、')
 }
 
@@ -162,7 +165,7 @@ export function voicePeakStyleBody(controls: VoicePeakControls, drafts: SegmentD
       }
       for (const parameter of controls.parameters) {
         const value = draft.parameters[parameter.id]
-        if (value !== parameter.default) segment[parameter.id] = value
+        if (value !== parameter.display.default) segment[parameter.id] = value
       }
       return segment as unknown as VoicePeakSegment
     }),
