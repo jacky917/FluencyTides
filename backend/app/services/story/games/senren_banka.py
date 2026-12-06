@@ -49,4 +49,8 @@ class SenrenBanka(StoryGame):
     """
 
     vendor = "yuzusoft"
+    #: The title screen plays ``bgm61`` (``SystemConfig.TitleBGM`` in the game's ``default.tjs``); it is not in
+    #: the music gallery, so the corpus has no row for it.
+    #: 標題畫面播 ``bgm61``（遊戲 ``default.tjs`` 的 ``SystemConfig.TitleBGM``）；它不在音樂鑑賞裡，語料庫沒有這首。
+    title_bgm = "BGM61"
     config_model = SenrenBankaConfig

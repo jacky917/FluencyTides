@@ -35,8 +35,8 @@ from app.services.story.assets import StoryAssetStore, safe_key_parts  # noqa: E
 from app.services.story.errors import StoryAssetUnavailableError  # noqa: E402
 from app.services.story.graph_index import GraphIndex  # noqa: E402
 from app.services.story.registry import get_story_game  # noqa: E402
-from app.services.story.repository import BuildRecord, CardLink, LineBgm, LineRecord  # noqa: E402
-from app.services.story.service import StoryService  # noqa: E402
+from app.services.story.repository import BgmTrackRecord, BuildRecord, CardLink, LineBgm, LineRecord  # noqa: E402
+from app.services.story.service import StoryService, parse_sli  # noqa: E402
 from scripts.story.common.scene_graph import build_story_graph  # noqa: E402
 
 GAME = "SabbatOfTheWitch"
@@ -108,6 +108,7 @@ class FakeRepo:
         self.note_children = {900: [901]}
         self.active = True
         self.config = CONFIG
+        self.bgm_map_queries = 0
 
     def _record(self):
         return BuildRecord(build_id=7, game_id=GAME, status="active", config=self.config, stats={"nodes": 1},
@@ -124,6 +125,18 @@ class FakeRepo:
 
     async def graph(self, build_id):
         return self.graph_json
+
+    async def node_opening_bgm(self, build_id):
+        self.bgm_map_queries += 1
+        first: dict[str, LineRecord] = {}
+        for key, rec in self.records.values():
+            if key not in first or rec.seq < first[key].seq:
+                first[key] = rec
+        return [(key, next((b.code for b in rec.bgm if b.ord == 0), None)) for key, rec in first.items()]
+
+    async def bgm_tracks(self, game_id):
+        return [BgmTrackRecord("BGM02", "気の合う仲間たち", "意氣相投的朋友們", gallery_no=4),
+                BgmTrackRecord("BGM05", "朝の陽気", None, gallery_no=2)]
 
     async def node_lines(self, build_id, node_key, offset, limit):
         recs = sorted((r for k, r in self.records.values() if k == node_key), key=lambda r: r.seq)
@@ -325,6 +338,58 @@ def test_bgm_needs_an_asset_store_and_maps_store_errors_to_503():
     broken = StoryAssetStore(minio_client=_FakeMinio(ConnectionError("refused")), bucket="b", local_dir="")
     r = _app(StoryService(repo, broken)).get(f"{BASE}/bgm/BGM02")
     assert r.status_code == 503 and r.json()["error_code"] == "STORY_ASSET_UNAVAILABLE"
+
+
+SLI = (b"#2.00\n# Sound Loop Information (utf-8)\n"
+       b"Link { From=4879760;          To=1393088;          Smooth=False; Condition=eq; RefValue=0; CondVar=0; }\n"
+       b"Label { Position=1393088;          Name='start'; }\n")
+
+
+def test_bgm_map_is_off_without_bgm_audio(setup):
+    client, _, _ = setup
+    r = client.get(f"{BASE}/bgm-map")
+    assert r.status_code == 404 and r.json()["error_code"] == "STORY_ASSET_NOT_FOUND"
+
+
+def test_bgm_map(setup):
+    """節點取第一句 ord 0 的曲子（沒有 BGM 為 null）、進場曲是適配器的標題畫面 BGM、循環段取自 .sli。"""
+    client, repo, service = setup
+    repo.config = {**CONFIG, "bgm_audio": True}
+    _bgm_files(service, ("BGM02.sli", SLI), ("BGM05.sli", b"Label { Position=1; }\n"),
+               ("BGM51.sli", "Link { From=200; To=100; }".encode("utf-16")))
+    r = client.get(f"{BASE}/bgm-map")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["build_id"] == 7 and body["entry"] == "BGM51"  # 魔女的夜宴的標題畫面
+    assert body["nodes"]["sw:009_02B"] == "BGM02"  # 2700 是這個節點的第一句，ord 0 是 BGM02
+    assert set(body["nodes"]) == {key for key, _ in repo.records.values()}
+    assert all(code is None for key, code in body["nodes"].items() if key != "sw:009_02B")
+    assert body["tracks"]["BGM02"] == {"code": "BGM02", "titles": {"ja-JP": "気の合う仲間たち", "zh-Hant": "意氣相投的朋友們"},
+                                       "gallery_no": 4, "loop": {"start": 1393088, "end": 4879760}}
+    assert body["tracks"]["BGM05"]["titles"] == {"ja-JP": "朝の陽気"}
+    assert body["tracks"]["BGM05"]["loop"] is None  # 沒有 Link
+    # 標題畫面的 BGM51 不在語料庫：沒有曲名，但循環段照樣讀（UTF-16 的 .sli）
+    assert body["tracks"]["BGM51"] == {"code": "BGM51", "titles": {}, "gallery_no": None,
+                                       "loop": {"start": 100, "end": 200}}
+    client.get(f"{BASE}/bgm-map")
+    assert repo.bgm_map_queries == 1  # 同一個版本只查一次
+
+
+def test_bgm_map_without_sli_or_with_a_broken_store():
+    """沒有 .sli、或素材來源出錯時 loop 為 null，整張表照樣回傳。"""
+    repo = FakeRepo()
+    repo.config = {**CONFIG, "bgm_audio": True}
+    broken = StoryAssetStore(minio_client=_FakeMinio(ConnectionError("refused")), bucket="b", local_dir="")
+    body = _app(StoryService(repo, broken)).get(f"{BASE}/bgm-map").json()
+    assert body["entry"] == "BGM51" and all(t["loop"] is None for t in body["tracks"].values())
+
+
+def test_parse_sli():
+    assert parse_sli(SLI).model_dump() == {"start": 1393088, "end": 4879760}
+    assert parse_sli("Link { From=10; To=5; }".encode("utf-16")).model_dump() == {"start": 5, "end": 10}
+    assert parse_sli(b"Link { From=5; To=10; }") is None  # 不是往回跳
+    assert parse_sli(b"Label { Position=1; }") is None
+    assert parse_sli(b"") is None
 
 
 def test_locate_line_and_note(setup):

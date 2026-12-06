@@ -42,4 +42,7 @@ class SabbatOfTheWitch(StoryGame):
     """
 
     vendor = "yuzusoft"
+    #: The title screen plays ``BGM51`` (measured during calibration: archive file 85, not in the music gallery).
+    #: 標題畫面播 ``BGM51``（校準實測：封包檔案 85，不在音樂鑑賞裡）。
+    title_bgm = "BGM51"
     config_model = SabbatConfig

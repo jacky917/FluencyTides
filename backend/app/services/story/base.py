@@ -36,6 +36,11 @@ class StoryGame:
     #: The flowchart theme used when the build config names none (``StoryConfig.default_theme`` wins).
     #: 上線版本的設定沒有指定時使用的流程圖主題（以 ``StoryConfig.default_theme`` 為優先）。
     default_theme: str | None = None
+    #: The code of the BGM played on the game's title screen (``StoryBgmMap.entry``), taken from the game's
+    #: ``SystemConfig.TitleBGM`` or measured during calibration; ``None`` plays nothing on entering the game page.
+    #: 遊戲標題畫面播的 BGM 代號（``StoryBgmMap.entry``），取自遊戲的 ``SystemConfig.TitleBGM`` 或校準實測；
+    #: ``None`` 表示進遊戲頁時不播。
+    title_bgm: str | None = None
 
     def asset_root(self) -> str:
         """Return the root object key of this game's assets.

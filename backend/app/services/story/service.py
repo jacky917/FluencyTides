@@ -31,6 +31,9 @@ from pydantic import ValidationError
 from app.schemas.story import (
     SaveSlot,
     StoryAnnotations,
+    StoryBgmLoop,
+    StoryBgmMap,
+    StoryBgmTrack,
     StoryCapabilities,
     StoryConfig,
     StoryGameSummary,
@@ -93,6 +96,9 @@ _BGM_CODE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 #: BGM 音檔依序嘗試的副檔名與 Content-Type：同一個代號兩種都有時 ``.ogg`` 優先。遊戲原檔多半是
 #: Ogg Vorbis；要支援不能播 Ogg 的瀏覽器時改上傳 ``.mp3``（上傳腳本找檔案用同一個順序）。
 BGM_FORMATS: tuple[tuple[str, str], ...] = ((".ogg", "audio/ogg"), (".mp3", "audio/mpeg"))
+#: The first loop link of a ``.sli`` file: ``Link { From=<end>; To=<start>; ...``.
+#: ``.sli`` 的第一個循環連結：``Link { From=<終點>; To=<起點>; ...``。
+_SLI_LINK = re.compile(r"Link\s*\{\s*From\s*=\s*(\d+)\s*;\s*To\s*=\s*(\d+)\s*;")
 #: Database column languages as BCP 47 tags.
 #: 資料庫欄位語言 → BCP 47。
 LANG_JA, LANG_ZH = "ja-JP", "zh-Hant"
@@ -141,6 +147,7 @@ class StoryService:
         self.assets = assets or StoryAssetStore()
         self._indexes: dict[int, GraphIndex] = {}
         self._annotations: dict[tuple[int, tuple[str, ...]], tuple[float, StoryAnnotations]] = {}
+        self._bgm_maps: dict[int, StoryBgmMap] = {}
 
     # ---------- 版本與設定 ----------
 
@@ -777,3 +784,97 @@ class StoryService:
             if data is not None:
                 return data, media_type
         raise StoryAssetNotFoundError(f"BGM {code} 不存在")
+
+    async def bgm_map(self, game_id: str) -> StoryBgmMap:
+        """Return which BGM to play where in the active build's flowchart.
+
+        回傳上線版本流程圖每個地方該播哪首 BGM。
+
+        The node table comes from one corpus query and the loop sections from each track's ``.sli`` file; the
+        result is kept per build (it changes only with a new build). A ``.sli`` that is missing, unreadable or
+        malformed just leaves ``loop`` as ``None`` (the whole file loops); it never fails the map.
+
+        節點表來自一次語料庫查詢，循環段來自每首的 ``.sli``；結果依版本快取（只有換版本才會變）。
+        ``.sli`` 不存在、讀不了或格式不對時 ``loop`` 為 None（整首循環），不讓整張表失敗。
+
+        Args:
+            game_id: the game id
+                遊戲代號
+
+        Returns:
+            the entry track, the node table and the tracks with their titles and loop sections
+            進場曲、節點表，以及各曲的曲名與循環段
+
+        Raises:
+            StoryAssetNotFoundError: if the game offers no BGM (``capabilities.bgm`` is false)
+                若這款遊戲沒有提供 BGM（``capabilities.bgm`` 為 false）
+            StoryConfigInvalidError: if the active build's config is invalid
+                若上線版本的設定不合格
+            StoryGameNotFoundError: if ``game_id`` is not whitelisted or the game has no active build
+                若 ``game_id`` 不合白名單或沒有上線版本
+        """
+        build = await self._active(game_id)
+        if not (self._config(build).bgm_audio and self.assets.available):
+            raise StoryAssetNotFoundError(f"{game_id} 沒有提供 BGM 音檔")
+        cached = self._bgm_maps.get(build.build_id)
+        if cached is not None:
+            return cached
+        nodes = dict(await self.repo.node_opening_bgm(build.build_id))
+        records = {t.code: t for t in await self.repo.bgm_tracks(game_id)}
+        entry = get_story_game(game_id).title_bgm
+        tracks: dict[str, StoryBgmTrack] = {}
+        for code in sorted(set(records) | ({entry} if entry else set())):
+            rec = records.get(code)
+            titles = {k: v for k, v in ((LANG_JA, rec.title_ja), (LANG_ZH, rec.title_zh)) if v} if rec else {}
+            tracks[code] = StoryBgmTrack(code=code, titles=titles, gallery_no=rec.gallery_no if rec else None,
+                                         loop=await self._bgm_loop(game_id, code))
+        result = StoryBgmMap(build_id=build.build_id, entry=entry, nodes=nodes, tracks=tracks)
+        self._bgm_maps[build.build_id] = result
+        while len(self._bgm_maps) > 8:
+            self._bgm_maps.pop(next(iter(self._bgm_maps)))
+        return result
+
+    async def _bgm_loop(self, game_id: str, code: str) -> StoryBgmLoop | None:
+        """Read a track's loop section from ``bgm/<code>.sli``.
+
+        從 ``bgm/<代號>.sli`` 讀一首的循環段。
+
+        Returns:
+            the loop section, or ``None`` if the file is missing, unreadable, or has no usable ``Link``
+            循環段；檔案不存在、讀不了或沒有可用的 ``Link`` 時為 None
+        """
+        if not _BGM_CODE.match(code):
+            return None
+        try:
+            data = await self.assets.get(get_story_game(game_id).asset_key(f"bgm/{code}.sli"), cache=False)
+        except StoryAssetUnavailableError:
+            logger.warning("讀不到 %s 的 BGM %s 循環點，改成整首循環", game_id, code, exc_info=True)
+            return None
+        return parse_sli(data) if data is not None else None
+
+
+def parse_sli(data: bytes) -> StoryBgmLoop | None:
+    """Parse the loop section of a KiriKiri ``.sli`` (WaveLoopManager) file.
+
+    解析吉里吉里 ``.sli``（WaveLoopManager）檔的循環段。
+
+    The first ``Link { From=<end>; To=<start>; ... }`` is used: playback jumps from ``From`` back to ``To``.
+    ``Label`` lines and later links are ignored.
+
+    取第一個 ``Link { From=<終點>; To=<起點>; ... }``：播到 ``From`` 時跳回 ``To``。``Label`` 與其後的
+    Link 不看。
+
+    Args:
+        data: the file content (UTF-8 or UTF-16 with a BOM)
+            檔案內容（UTF-8，或帶 BOM 的 UTF-16）
+
+    Returns:
+        the loop section, or ``None`` if there is no link or it does not jump backwards
+        循環段；沒有 Link 或不是往回跳時為 None
+    """
+    text = data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8", "replace")
+    m = _SLI_LINK.search(text)
+    if not m:
+        return None
+    end, start = int(m.group(1)), int(m.group(2))
+    return StoryBgmLoop(start=start, end=end) if end > start else None
