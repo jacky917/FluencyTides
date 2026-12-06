@@ -15,7 +15,8 @@ require ``verify_api_key``; business errors become ``{"error_code", "message"}``
 - ``GET  /story/games/{game}/thumbs/{hash}``: thumbnails (read by the backend, see below)
 - ``GET  /story/games/{game}/voices/{voice}``: line voice MP3 (same as above; ``voice`` is
   ``game_lines.voice_file``)
-- ``GET  /story/games/{game}/bgm/{code}``: BGM audio (reserved; ``code`` is ``game_bgm_tracks.code``)
+- ``GET  /story/games/{game}/bgm-map``: the BGM of the title screen and of every node, with loop sections
+- ``GET  /story/games/{game}/bgm/{code}``: BGM audio (``code`` is ``game_bgm_tracks.code`` or the title-screen BGM)
 - ``GET  /story/games/{game}/art/{name}``: game art WebP for the game list (``cover-640x360`` and so on)
 
 ``{game}`` must match ``[A-Za-z0-9_-]{1,64}``; anything else is a 404 (it goes into asset object
@@ -30,9 +31,8 @@ hash), but a voice with the same name never changes content, so it also gets a o
 ``immutable`` cache; names must match ``[A-Za-z0-9_]{1,64}`` (optionally with ``.mp3``), anything
 else is a 404.
 
-The BGM endpoint is reserved: there are no audio files yet (they are in the game's encrypted
-archives, which are not unpacked), so files are served only when the active build's settings enable
-``bgm_audio`` (the same switch as ``capabilities.bgm``); otherwise it is always a 404. Codes must
+BGM files are served only when the active build's settings enable ``bgm_audio`` (the same switch as
+``capabilities.bgm``, turned on once the game's audio files are uploaded); otherwise it is always a 404. Codes must
 match ``[A-Za-z0-9_]{1,32}`` without an extension; the backend tries ``<game root>/bgm/{code}.ogg``
 then ``.mp3``, and ``Content-Type`` follows the file found. Likewise, files are not kept in the
 memory cache and get a one-year ``immutable`` cache.
@@ -55,7 +55,8 @@ without art.
 - ``POST /story/games/{game}/saves``                     產生欄位存檔
 - ``GET  /story/games/{game}/thumbs/{hash}``             縮圖（後端代讀，見下）
 - ``GET  /story/games/{game}/voices/{voice}``            台詞語音 MP3（同上，``voice`` 是 ``game_lines.voice_file``）
-- ``GET  /story/games/{game}/bgm/{code}``                BGM 音檔（預留；``code`` 是 ``game_bgm_tracks.code``）
+- ``GET  /story/games/{game}/bgm-map``                   標題畫面與每個節點的 BGM，含循環段
+- ``GET  /story/games/{game}/bgm/{code}``                BGM 音檔（``code`` 是 ``game_bgm_tracks.code`` 或標題畫面的 BGM）
 - ``GET  /story/games/{game}/art/{name}``                遊戲清單用的宣傳圖 WebP（``cover-640x360`` 等）
 
 ``{game}`` 只接受 ``[A-Za-z0-9_-]{1,64}``，其他一律 404（它會進素材的物件鍵）。
@@ -66,8 +67,8 @@ without art.
 語音也一樣由後端代讀。檔名是 ``game_lines.voice_file``（不是內容雜湊），但同一個名稱的語音不會換內容，
 所以同樣帶一年的 ``immutable`` 快取；名稱只接受 ``[A-Za-z0-9_]{1,64}``（可帶 ``.mp3``），其他一律 404。
 
-BGM 是預留的端點：音檔還沒有（在遊戲的加密封包裡，不解包），所以只有上線版本的設定打開
-``bgm_audio`` 時才提供（``capabilities.bgm`` 同一個開關），否則一律 404。代號只接受
+BGM 音檔只有上線版本的設定打開 ``bgm_audio`` 時才提供（``capabilities.bgm`` 同一個開關，
+音檔上傳好以後才打開），否則一律 404。代號只接受
 ``[A-Za-z0-9_]{1,32}``、不帶副檔名；後端依序找 ``<遊戲根目錄>/bgm/{code}.ogg``、``.mp3``，
 ``Content-Type`` 跟著找到的檔案。同樣不進記憶體快取、帶一年的 ``immutable`` 快取。
 
@@ -85,7 +86,15 @@ from fastapi.responses import JSONResponse, Response
 
 from app.core.auth import verify_api_key
 from app.schemas.card import ErrorResponse
-from app.schemas.story import SaveRequest, StoryAnnotations, StoryGameSummary, StoryLinesPage, StoryLocation, StoryManifest
+from app.schemas.story import (
+    SaveRequest,
+    StoryAnnotations,
+    StoryBgmMap,
+    StoryGameSummary,
+    StoryLinesPage,
+    StoryLocation,
+    StoryManifest,
+)
 from app.services.story.assets import StoryAssetStore
 from app.services.story.repository import MySQLStoryRepository
 from app.services.story.service import MAX_LINES_PAGE, StoryService
@@ -389,7 +398,31 @@ async def read_voice(game_id: str, voice: str, service: StoryService = Depends(g
     return Response(content=data, media_type="audio/mpeg", headers=_IMMUTABLE)
 
 
-@router.get("/games/{game_id}/bgm/{code}", summary="BGM 音檔（預留）", response_class=Response,
+@router.get("/games/{game_id}/bgm-map", response_model=StoryBgmMap, summary="節點對應的 BGM",
+            responses={**_NOT_FOUND, **_UNAVAILABLE})
+async def read_bgm_map(game_id: str, service: StoryService = Depends(get_story_service)) -> StoryBgmMap:
+    """Return the title-screen BGM, the BGM of every node with lines, and each track's title and loop section.
+
+    回傳標題畫面的 BGM、每個有台詞的節點的 BGM，以及各曲的曲名與循環段。
+
+    Always a 404 when ``capabilities.bgm`` is false, like the audio endpoint.
+
+    和音檔端點一樣，``capabilities.bgm`` 為 false 時一律 404。
+
+    Args:
+        game_id: the game ID
+            遊戲 ID
+        service: the shared story service
+            共用的劇情服務
+
+    Returns:
+        the BGM map of the active build
+        上線版本的 BGM 對照表
+    """
+    return await service.bgm_map(game_id)
+
+
+@router.get("/games/{game_id}/bgm/{code}", summary="BGM 音檔", response_class=Response,
             responses={200: {"content": {"audio/ogg": {}, "audio/mpeg": {}}}, **_NOT_FOUND, **_UNAVAILABLE})
 async def read_bgm(game_id: str, code: str, service: StoryService = Depends(get_story_service)) -> Response:
     """Return a BGM file; always a 404 when ``capabilities.bgm`` is false.

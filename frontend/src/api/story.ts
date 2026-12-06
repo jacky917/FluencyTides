@@ -8,6 +8,7 @@ import axios from 'axios'
 import { readErrorBody } from '../lib/apiError'
 import type {
   StoryAnnotations,
+  StoryBgmMap,
   StoryGameSummary,
   StoryGraphResponse,
   StoryLinesPage,
@@ -82,9 +83,15 @@ export const StoryAPI = {
     storyClient.get(`${game(gameId)}/voices/${encodeURIComponent(voice)}`, { responseType: 'blob' }).then(() => undefined),
 
   /**
-   * BGM 網址（預留；`code` 是 `StoryLine.bgm[].code`，不帶副檔名，後端決定 Ogg 或 MP3）。
+   * 每個節點該播的 BGM 與曲目資訊；`capabilities.bgm` 為 false 時後端回 404。
+   * Which BGM to play per node; 404 unless `capabilities.bgm` is true.
+   */
+  getBgmMap: (gameId: string): Promise<StoryBgmMap> => storyClient.get(`${game(gameId)}/bgm-map`).then((r) => r.data),
+
+  /**
+   * BGM 網址（`code` 是曲目代號，不帶副檔名，後端決定 Ogg 或 MP3）。
    * 只有 `capabilities.bgm` 為 true 時才會用到，否則後端一律 404。
-   * BGM URL (reserved); only used when `capabilities.bgm` is true.
+   * BGM URL; only used when `capabilities.bgm` is true.
    */
   bgmUrl: (gameId: string, code: string): string => `/api/v1/story${game(gameId)}/bgm/${encodeURIComponent(code)}`,
 

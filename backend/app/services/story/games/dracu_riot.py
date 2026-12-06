@@ -28,4 +28,7 @@ class DracuRiot(StoryGame):
     """
 
     vendor = "yuzusoft"
+    #: The title screen plays ``bgm51`` (``SystemConfig.TitleBGM`` in the game's ``default.tjs``).
+    #: 標題畫面播 ``bgm51``（遊戲 ``default.tjs`` 的 ``SystemConfig.TitleBGM``）。
+    title_bgm = "BGM51"
     default_theme = "dracu-night"

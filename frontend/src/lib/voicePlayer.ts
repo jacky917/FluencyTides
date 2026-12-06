@@ -26,6 +26,11 @@ export interface VoicePlayerOptions<K> {
   onChange: (key: K | null) => void
   /** 播放失敗時呼叫一次（之後狀態已重設成停止）。Called once when playback fails (state already reset). */
   onError: (key: K, url: string, cause: unknown) => void
+  /**
+   * 一句自然播完時呼叫（狀態已重設成停止；手動停止、換句、失敗都不呼叫）。自動播放用。
+   * Called when a clip plays to its end (not on stop, switch or failure).
+   */
+  onEnded?: (key: K) => void
 }
 
 /**
@@ -77,7 +82,9 @@ export class VoicePlayer<K> {
     this.audio = audio
     this.key = key
     audio.onended = () => {
-      if (this.audio === audio) this.stop()
+      if (this.audio !== audio) return
+      this.stop()
+      this.opts.onEnded?.(key)
     }
     audio.onerror = () => this.fail(audio, key, url, new Error('audio element error'))
     this.opts.onChange(key)

@@ -82,6 +82,19 @@ class LineBgm:
     archive_index: int | None = None
 
 
+@dataclass(frozen=True)
+class BgmTrackRecord:
+    """One BGM track of a game (a ``game_bgm_tracks`` row).
+
+    一款遊戲的一首 BGM（``game_bgm_tracks`` 一列）。
+    """
+
+    code: str
+    title_ja: str | None = None
+    title_zh: str | None = None
+    gallery_no: int | None = None
+
+
 @dataclass
 class LineRecord:
     """One line, for the drawer and saves.
@@ -240,6 +253,38 @@ class StoryRepository(Protocol):
             one link per note and taught term; ``verb`` is ``None`` when the term is missing or cannot be parsed;
             empty if ``line_ids`` is empty
             每個筆記與所教的詞各一筆；沒有詞或無法解析時 ``verb`` 為 ``None``；``line_ids`` 為空時為空串列
+        """
+        ...
+
+    async def node_opening_bgm(self, build_id: int) -> list[tuple[str, str | None]]:
+        """Return, for every node with lines, the BGM playing at its first line.
+
+        回傳每個有台詞的節點、第一句正在播的 BGM。
+
+        Args:
+            build_id: the build id
+                版本 ID
+
+        Returns:
+            ``(node_key, code)`` per node: ``code`` is the ``ord = 0`` track of the line with the smallest
+            ``seq``, or ``None`` when that line has no BGM; nodes without lines are absent
+            每個節點一筆 ``(node_key, code)``：``code`` 是 ``seq`` 最小那句 ``ord = 0`` 的曲子，那句沒有 BGM
+            時為 ``None``；沒有台詞的節點不在其中
+        """
+        ...
+
+    async def bgm_tracks(self, game_id: str) -> list[BgmTrackRecord]:
+        """Return all BGM tracks of a game.
+
+        回傳一款遊戲的所有 BGM。
+
+        Args:
+            game_id: the game id
+                遊戲代號
+
+        Returns:
+            the tracks, ordered by code
+            曲子，依代號排序
         """
         ...
 
@@ -539,6 +584,42 @@ class MySQLStoryRepository:
             rows = (await session.execute(sql, {**_REL_PARAMS, "rel": EXAMPLE_FROM, "teaches": TEACHES,
                                                 "ids": [str(i) for i in line_ids]})).all()
         return [CardLink(int(r.dst_id), int(r.src_id), r.card_type, _verb(r.term)) for r in rows]
+
+    async def node_opening_bgm(self, build_id: int) -> list[tuple[str, str | None]]:
+        """Return, for every node with lines, the BGM playing at its first line.
+
+        回傳每個有台詞的節點、第一句正在播的 BGM。
+
+        See ``StoryRepository.node_opening_bgm`` for the contract.
+
+        契約見 ``StoryRepository.node_opening_bgm``。
+        """
+        async with self._session() as session:
+            rows = (await session.execute(text("""
+                SELECT n.node_key, t.code
+                FROM story_node_lines n
+                JOIN (SELECT node_key, MIN(seq) AS seq FROM story_node_lines WHERE build_id = :b GROUP BY node_key) f
+                  ON f.node_key = n.node_key AND f.seq = n.seq
+                LEFT JOIN game_line_bgm lb ON lb.line_id = n.line_id AND lb.ord = 0
+                LEFT JOIN game_bgm_tracks t ON t.track_id = lb.track_id
+                WHERE n.build_id = :b"""), {"b": build_id})).all()
+        return [(r.node_key, r.code) for r in rows]
+
+    async def bgm_tracks(self, game_id: str) -> list[BgmTrackRecord]:
+        """Return all BGM tracks of a game.
+
+        回傳一款遊戲的所有 BGM。
+
+        See ``StoryRepository.bgm_tracks`` for the contract.
+
+        契約見 ``StoryRepository.bgm_tracks``。
+        """
+        async with self._session() as session:
+            rows = (await session.execute(text("""
+                SELECT code, title_ja_jp, title_zh_hant, gallery_no FROM game_bgm_tracks
+                WHERE game_id = :g ORDER BY code"""), {"g": game_id})).all()
+        return [BgmTrackRecord(code=r.code, title_ja=r.title_ja_jp, title_zh=r.title_zh_hant,
+                               gallery_no=r.gallery_no) for r in rows]
 
     async def next_annotated_seq(self, build_id: int, node_key: str, after: int) -> int | None:
         """Return the next ``seq`` in a node, after ``after``, whose line has a card.

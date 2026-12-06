@@ -11,15 +11,21 @@ Caching:
 - Graph indexes are keyed by ``build_id`` (the content does not change while the build stays the same).
 - Annotation stats and search indexes are cached in memory for 60 seconds (card creation or deletion shows up
   within 60 seconds at the latest).
+- BGM maps are keyed by ``build_id`` (the last 8), except a map in which a ``.sli`` read failed or timed out, which
+  is not kept so the next request reads it again. A ``.sli`` added after a map was cached shows up only after a
+  restart or a new build.
 
 快取：
 
 - 劇情圖索引以 ``build_id`` 為鍵（版本不變內容就不變）。
 - 註記統計與搜尋索引記憶體快取 60 秒（建卡、刪卡後最慢 60 秒反映）。
+- BGM 對應表以 ``build_id`` 為鍵（最近 8 個）；有 ``.sli`` 讀取失敗或逾時的那次不快取，下次請求重讀。
+  已快取之後才補上的 ``.sli`` 要重啟後端或換版本才會反映。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -31,6 +37,9 @@ from pydantic import ValidationError
 from app.schemas.story import (
     SaveSlot,
     StoryAnnotations,
+    StoryBgmLoop,
+    StoryBgmMap,
+    StoryBgmTrack,
     StoryCapabilities,
     StoryConfig,
     StoryGameSummary,
@@ -93,6 +102,12 @@ _BGM_CODE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 #: BGM 音檔依序嘗試的副檔名與 Content-Type：同一個代號兩種都有時 ``.ogg`` 優先。遊戲原檔多半是
 #: Ogg Vorbis；要支援不能播 Ogg 的瀏覽器時改上傳 ``.mp3``（上傳腳本找檔案用同一個順序）。
 BGM_FORMATS: tuple[tuple[str, str], ...] = ((".ogg", "audio/ogg"), (".mp3", "audio/mpeg"))
+#: The first loop link of a ``.sli`` file: ``Link { From=<end>; To=<start>; ...``.
+#: ``.sli`` 的第一個循環連結：``Link { From=<終點>; To=<起點>; ...``。
+_SLI_LINK = re.compile(r"Link\s*\{\s*From\s*=\s*(\d+)\s*;\s*To\s*=\s*(\d+)\s*;")
+#: Seconds allowed for reading one ``.sli`` (see ``StoryService._bgm_loop``).
+#: 讀一個 ``.sli`` 最多等幾秒（見 ``StoryService._bgm_loop``）。
+_SLI_TIMEOUT = 3.0
 #: Database column languages as BCP 47 tags.
 #: 資料庫欄位語言 → BCP 47。
 LANG_JA, LANG_ZH = "ja-JP", "zh-Hant"
@@ -141,6 +156,7 @@ class StoryService:
         self.assets = assets or StoryAssetStore()
         self._indexes: dict[int, GraphIndex] = {}
         self._annotations: dict[tuple[int, tuple[str, ...]], tuple[float, StoryAnnotations]] = {}
+        self._bgm_maps: dict[int, StoryBgmMap] = {}
 
     # ---------- 版本與設定 ----------
 
@@ -777,3 +793,138 @@ class StoryService:
             if data is not None:
                 return data, media_type
         raise StoryAssetNotFoundError(f"BGM {code} 不存在")
+
+    async def bgm_map(self, game_id: str) -> StoryBgmMap:
+        """Return which BGM to play where in the active build's flowchart.
+
+        回傳上線版本流程圖每個地方該播哪首 BGM。
+
+        The node table comes from one corpus query and the loop sections from each track's ``.sli`` file. A
+        ``.sli`` that is missing, unreadable, too slow or malformed just leaves ``loop`` as ``None`` (the whole
+        file loops); it never fails the map. The result is kept per build, unless a read failed or timed out (a
+        source problem that may pass), in which case the next request reads the files again.
+
+        節點表來自一次語料庫查詢，循環段來自每首的 ``.sli``。``.sli`` 不存在、讀不了、太慢或格式不對時
+        ``loop`` 為 None（整首循環），不讓整張表失敗。結果依版本快取；但有讀取失敗或逾時（來源的問題，可能
+        只是暫時的）時不快取，下次請求重讀。
+
+        Args:
+            game_id: the game id
+                遊戲代號
+
+        Returns:
+            the entry track, the node table and the tracks with their titles and loop sections
+            進場曲、節點表，以及各曲的曲名與循環段
+
+        Raises:
+            StoryAssetNotFoundError: if the game offers no BGM (``capabilities.bgm`` is false)
+                若這款遊戲沒有提供 BGM（``capabilities.bgm`` 為 false）
+            StoryConfigInvalidError: if the active build's config is invalid
+                若上線版本的設定不合格
+            StoryGameNotFoundError: if ``game_id`` is not whitelisted or the game has no active build
+                若 ``game_id`` 不合白名單或沒有上線版本
+        """
+        build = await self._active(game_id)
+        if not (self._config(build).bgm_audio and self.assets.available):
+            raise StoryAssetNotFoundError(f"{game_id} 沒有提供 BGM 音檔")
+        cached = self._bgm_maps.get(build.build_id)
+        if cached is not None:
+            return cached
+        nodes = dict(await self.repo.node_opening_bgm(build.build_id))
+        records = {t.code: t for t in await self.repo.bgm_tracks(game_id)}
+        entry = get_story_game(game_id).title_bgm
+        codes = sorted(set(records) | ({entry} if entry else set()))
+        # 同時讀，逾時（見 _bgm_loop）才不會一首一首疊加
+        results = await asyncio.gather(*(self._bgm_loop(game_id, code) for code in codes))
+        tracks: dict[str, StoryBgmTrack] = {}
+        for code, (loop, _) in zip(codes, results, strict=True):
+            rec = records.get(code)
+            titles = {k: v for k, v in ((LANG_JA, rec.title_ja), (LANG_ZH, rec.title_zh)) if v} if rec else {}
+            tracks[code] = StoryBgmTrack(code=code, titles=titles, gallery_no=rec.gallery_no if rec else None, loop=loop)
+        result = StoryBgmMap(build_id=build.build_id, entry=entry, nodes=nodes, tracks=tracks)
+        failed = [code for code, (_, ok) in zip(codes, results, strict=True) if not ok]
+        if failed:
+            logger.warning("%s 有 %d 首 BGM 的循環點讀取失敗或逾時（%s），這次的對應表不快取",
+                           game_id, len(failed), "、".join(failed))
+            return result
+        self._bgm_maps[build.build_id] = result
+        while len(self._bgm_maps) > 8:
+            self._bgm_maps.pop(next(iter(self._bgm_maps)))
+        return result
+
+    async def _bgm_loop(self, game_id: str, code: str) -> tuple[StoryBgmLoop | None, bool]:
+        """Read a track's loop section from ``bgm/<code>.sli``.
+
+        從 ``bgm/<代號>.sli`` 讀一首的循環段。
+
+        A read is given :data:`_SLI_TIMEOUT` seconds: a track without a local ``.sli`` is looked up in MinIO, and
+        when MinIO is unreachable each lookup waits for the client's retries (about 15 seconds), which would delay
+        the whole map and so the title BGM. A track without loop points loops as a whole, so giving up is harmless.
+
+        每次讀取最多等 :data:`_SLI_TIMEOUT` 秒：本機沒有 ``.sli`` 的曲子會改問 MinIO，MinIO 連不上時要等用戶端
+        重試（約 15 秒），整張表跟著晚、標題曲也晚響。沒有循環點只是整首循環，放棄不影響播放。
+
+        The time limit covers MinIO only: a local file is read synchronously, so a stuck local folder (for example
+        a hung network share) blocks the read regardless.
+
+        時限只對 MinIO 有效：本機檔案是同步讀取，本機資料夾卡住（例：網路磁碟沒回應）時照樣會卡住。
+
+        Args:
+            game_id: the game id
+                遊戲代號
+            code: the track code
+                曲目代號
+
+        Returns:
+            the loop section (``None`` if the file is missing, unreadable, too slow, or has no usable ``Link``) and
+            whether the answer is final: ``False`` when the source failed or timed out, so it should not be cached
+            循環段（檔案不存在、讀不了、太慢或沒有可用的 ``Link`` 時為 None），以及這個結果是否確定：來源出錯或
+            逾時時為 False，不應快取
+        """
+        if not _BGM_CODE.match(code):
+            return None, True
+        key = get_story_game(game_id).asset_key(f"bgm/{code}.sli")
+        try:
+            data = await asyncio.wait_for(self.assets.get(key, cache=False), _SLI_TIMEOUT)
+        except StoryAssetUnavailableError:
+            # 素材讀取已經記過 traceback，這裡不再重複
+            logger.warning("讀不到 %s 的 BGM %s 循環點，這次改成整首循環", game_id, code)
+            return None, False
+        except TimeoutError:
+            logger.warning("讀 %s 的 BGM %s 循環點超過 %s 秒，這次改成整首循環", game_id, code, _SLI_TIMEOUT)
+            return None, False
+        if data is None:
+            return None, True
+        loop = parse_sli(data)
+        if loop is None:
+            logger.warning("%s 的 BGM %s 的 .sli 沒有可用的循環連結（格式不對？），改成整首循環", game_id, code)
+        return loop, True
+
+
+def parse_sli(data: bytes) -> StoryBgmLoop | None:
+    """Parse the loop section of a KiriKiri ``.sli`` (WaveLoopManager) file.
+
+    解析吉里吉里 ``.sli``（WaveLoopManager）檔的循環段。
+
+    The first ``Link { From=<end>; To=<start>; ... }`` is used: playback jumps from ``From`` back to ``To``.
+    ``Label`` lines and later links are ignored.
+
+    取第一個 ``Link { From=<終點>; To=<起點>; ... }``：播到 ``From`` 時跳回 ``To``。``Label`` 與其後的
+    Link 不看。
+
+    Args:
+        data: the file content (UTF-8 or UTF-16 with a BOM)
+            檔案內容（UTF-8，或帶 BOM 的 UTF-16）
+
+    Returns:
+        the loop section, or ``None`` if there is no link or it does not jump backwards (undecodable bytes, such as
+        a truncated UTF-16 file, are replaced and so usually leave no link)
+        循環段；沒有 Link 或不是往回跳時為 None（解不了的位元組，例如截斷的 UTF-16 檔，會被取代，通常就找不到 Link）
+    """
+    utf16 = data[:2] in (b"\xff\xfe", b"\xfe\xff")
+    text = data.decode("utf-16" if utf16 else "utf-8", "replace")
+    m = _SLI_LINK.search(text)
+    if not m:
+        return None
+    end, start = int(m.group(1)), int(m.group(2))
+    return StoryBgmLoop(start=start, end=end) if end > start else None

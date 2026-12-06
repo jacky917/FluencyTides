@@ -596,6 +596,65 @@ class StoryLineBgm(BaseModel):
     gallery_no: int | None = None
 
 
+class StoryBgmLoop(BaseModel):
+    """The loop section of a BGM track, from the game's ``<code>.sli`` file.
+
+    一首 BGM 的循環段，取自遊戲的 ``<代號>.sli``。
+
+    Positions are sample frames of the audio file (the files keep the game's original sample rate, so the
+    ``.sli`` positions apply unchanged). Playback runs from the start to ``end`` once, then jumps back to
+    ``start`` and repeats ``start``–``end``; the frontend reads the sample rate from the file header to turn
+    them into seconds.
+
+    位置是音檔的取樣點（音檔保留遊戲原本的取樣率，所以 ``.sli`` 的位置可以直接用）。播放時從頭播到
+    ``end``，之後跳回 ``start``，在 ``start``～``end`` 之間反覆；前端讀音檔標頭的取樣率換算成秒。
+    """
+
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+
+
+class StoryBgmTrack(BaseModel):
+    """A BGM track the flowchart can play.
+
+    流程圖可以播放的一首 BGM。
+
+    ``titles`` is keyed by BCP 47 like :class:`StoryLineBgm`; it is empty for a track with no title (for
+    example a title-screen BGM that is not in the music gallery). ``loop`` is ``None`` when the track has
+    no ``.sli`` file, and the whole file loops.
+
+    ``titles`` 和 :class:`StoryLineBgm` 一樣以 BCP 47 為鍵；沒有曲名的曲子（例：不在音樂鑑賞裡的標題畫面
+    BGM）是空的。``loop`` 為 None 表示這首沒有 ``.sli``，整首循環。
+    """
+
+    code: str
+    titles: dict[str, str] = Field(default_factory=dict)
+    gallery_no: int | None = None
+    loop: StoryBgmLoop | None = None
+
+
+class StoryBgmMap(BaseModel):
+    """Which BGM to play where in the flowchart (``GET .../bgm-map``).
+
+    流程圖每個地方該播哪首 BGM（``GET .../bgm-map``）。
+
+    ``entry`` is the game's title-screen BGM, played on entering the game page. ``nodes`` lists every node
+    that has lines: the value is the ``ord = 0`` track of the node's first line (the track playing when the
+    scene starts), or ``None`` when the game plays no BGM there. Nodes without lines (merges, conditions,
+    route exits) are left out, and the frontend keeps the current track. ``tracks`` has every track of the
+    game plus ``entry``.
+
+    ``entry`` 是遊戲的標題畫面 BGM，進遊戲頁時播。``nodes`` 列出每個有台詞的節點：值是節點第一句
+    ``ord = 0`` 的曲子（場景開始時正在播的），遊戲在那裡沒有 BGM 時為 None。沒有台詞的節點（合流、條件、
+    路線出口）不列，前端沿用目前的曲子。``tracks`` 是這款遊戲所有的曲子加上 ``entry``。
+    """
+
+    build_id: int
+    entry: str | None = None
+    nodes: dict[str, str | None] = Field(default_factory=dict)
+    tracks: dict[str, StoryBgmTrack] = Field(default_factory=dict)
+
+
 class StoryLine(BaseModel):
     """One line in the drawer (D12).
 
