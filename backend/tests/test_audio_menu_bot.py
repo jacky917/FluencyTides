@@ -122,3 +122,89 @@ def test_close_deletes_the_menu():
     cb.message.delete = mock.AsyncMock()
     run(audio_menu.handle_close(cb))
     cb.message.delete.assert_awaited_once()
+
+
+# =============================================================================
+# 「⋯」選單（amenu）：上傳、刪除語音的清單、選一段後再確認
+# =============================================================================
+
+
+def open_more_menu(anki, link: str):
+    msg = mock.MagicMock()
+    msg.answer = mock.AsyncMock()
+    run(audio_menu.start_audio_manage(msg, anki, _service(anki), DeepLinkParser.parse(link)))
+    (call,) = msg.answer.await_args_list
+    return call.args[0], call.kwargs.get("reply_markup")
+
+
+def tap(handler, data: str, *args):
+    cb = mock.MagicMock()
+    cb.data = data
+    cb.answer = mock.AsyncMock()
+    cb.message.chat.id = 42
+    cb.message.edit_text = mock.AsyncMock()
+    cb.message.edit_reply_markup = mock.AsyncMock()
+    run(handler(cb, *args))
+    (call,) = cb.message.edit_text.await_args_list
+    return call.args[0], call.kwargs.get("reply_markup")
+
+
+def buttons(markup) -> list[tuple[str, str]]:
+    return [(button.text, button.callback_data) for row in markup.inline_keyboard for button in row]
+
+
+def test_the_more_menu_offers_upload_and_delete():
+    anki = fake_anki(Prompt_Audios=json.dumps([MAKI, KOU]))
+    text, markup = open_more_menu(anki, "amenu-Prompt_Audios-none-SC_1")
+    assert "正面語音" in text and "2 段" in text
+    assert [data for _, data in buttons(markup)] == [
+        "aum:up:9:Prompt_Audios:none", "aum:del:9:Prompt_Audios:none", "aud:x"
+    ]
+    assert "mp3" in buttons(markup)[0][0]
+
+
+def test_a_row_without_clips_offers_only_upload():
+    anki = fake_anki(References=json.dumps([{"content": "はじめまして", "audios": []}]))
+    text, markup = open_more_menu(anki, "amenu-References-0-SC_1")
+    assert "はじめまして" in text and "還沒有語音" in text
+    assert [data for _, data in buttons(markup)] == ["aum:up:9:References:0", "aud:x"]
+
+
+@pytest.mark.parametrize("link", ["amenu-References-none-SC_1", "amenu-Prompt_Audios-0-SC_1", "amenu-Recordings-none-SC_1"])
+def test_a_more_link_that_does_not_fit_the_card_is_refused(link):
+    anki = fake_anki(References=json.dumps(REFS), Prompt_Audios=json.dumps([MAKI]), Recordings="[]")
+    text, markup = open_more_menu(anki, link)
+    assert text == audio_menu.LINK_UNSUPPORTED and markup is None
+
+
+def test_upload_waits_for_the_audio_of_that_row():
+    anki = fake_anki(References=json.dumps(REFS))
+    states = mock.MagicMock()
+    text, _ = tap(audio_menu.handle_upload, "aum:up:9:References:0", anki, states)
+    assert "mp3" in text
+    ((chat_id, state), _) = states.set_state.call_args
+    assert chat_id == 42 and state.action == "add_audio" and state.card_id == "SC_1"
+    assert state.extra == {"field_name": "References", "index": "0"}
+
+
+def test_picking_a_clip_from_the_list_asks_again_then_deletes_only_it():
+    anki = fake_anki(References=json.dumps(REFS))
+    text, markup = tap(audio_menu.handle_delete_list, "aum:del:9:References:0", anki)
+    assert "要刪除哪一段" in text
+    picks = buttons(markup)
+    assert [label for label, _ in picks] == ["🗑️ 1. 弦巻マキ", "🗑️ 2. 水奈瀬コウ", "✖️ 關閉"]
+    assert all(len(data.encode()) <= 64 for _, data in picks)
+    text, markup = tap(audio_menu.handle_pick, picks[1][1], anki)
+    assert "水奈瀬コウ" in text
+    _, reply = press(anki, delete_button(markup))
+    assert "已刪除" in reply and "還有 1 段" in reply
+    ((_, fields),) = anki.updated
+    assert AnkiJsonFieldManager.parse_field_string(fields["References"])[0]["audios"] == [MAKI]
+
+
+def test_a_clip_changed_after_the_list_is_not_offered():
+    anki = fake_anki(Prompt_Audios=json.dumps([MAKI]))
+    _, markup = tap(audio_menu.handle_delete_list, "aum:del:9:Prompt_Audios:none", anki)
+    anki.notes[9].fields["Prompt_Audios"]["value"] = json.dumps([KOU])
+    text, _ = tap(audio_menu.handle_pick, buttons(markup)[0][1], anki)
+    assert text == audio_menu.AUDIO_GONE

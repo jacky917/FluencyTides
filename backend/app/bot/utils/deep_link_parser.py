@@ -21,6 +21,7 @@ from app.schemas.tg.deep_link import (
     PersonLinkAction,
     RecordAudioAction,
     AddAudioAction,
+    AudioManageAction,
     TTSAudioAction,
 )
 
@@ -49,7 +50,7 @@ class DeepLinkParser:
 
         Supported format: ``{Action}-{FieldName}-{Index}-{Card_ID}``
 
-        - Action: ``rec`` (or ``recording``), ``del``, ``addaudio``, ``ttsaudio``; for person cards ``pview``,
+        - Action: ``rec`` (or ``recording``), ``del``, ``addaudio``, ``ttsaudio``, ``aud``, ``amenu``; for person cards ``pview``,
           ``padd``, ``pdel``, ``pdone``, ``pend``, ``psec``, ``pedit``, ``pphoto``, ``ptopic``, ``pmask``,
           ``pitm``, ``pfld``
         - FieldName: the Anki field name (for example ``Recordings``); for person cards see
@@ -59,7 +60,7 @@ class DeepLinkParser:
 
         支援的格式：``{Action}-{FieldName}-{Index}-{Card_ID}``
 
-        - Action：``rec``（或 ``recording``）、``del``、``addaudio``、``ttsaudio``、``aud``（語音選單）；人脈卡為 ``pview``、``padd``、
+        - Action：``rec``（或 ``recording``）、``del``、``addaudio``、``ttsaudio``、``aud``（語音選單）、``amenu``（「⋯」選單）；人脈卡為 ``pview``、``padd``、
           ``pdel``、``pdone``、``pend``、``psec``、``pedit``、``pphoto``、``ptopic``、``pmask``、``pitm``、``pfld``
         - FieldName：對應 Anki 的欄位名稱（例如 ``Recordings``）；人脈卡的格式見 ``PersonLinkAction``
         - Index：數字或 ``last``，如果不適用則為 ``none``
@@ -108,6 +109,8 @@ class DeepLinkParser:
                 )
             elif action == "aud":
                 return AudioMenuAction(field_name=field_name, index=index, card_id=card_id)
+            elif action == "amenu":
+                return AudioManageAction(field_name=field_name, index=index, card_id=card_id)
             elif action == "ttsaudio":
                 return TTSAudioAction(
                     field_name=field_name, index=index, card_id=card_id

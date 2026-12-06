@@ -83,104 +83,13 @@
     }
 
     // ============================
-    // 共用：長按語音頭像 3 秒，開 TG 的語音選單（刪除這段語音）。網頁會攔下這個連結，改顯示網頁的確認框。
-    // 連結是 aud-{欄位}-{位置}-{Card_ID}，參考回答裡的語音位置寫成「回答_語音」。
-    // 這段在對話卡、三語卡的正面與兩張表達卡的背面各有一份（每份模板自成一體），改這裡時一起改。
+    // 共用：建立頭像播放按鈕 (角落疊加國旗徽章)
     // ============================
-    var SC_LONG_PRESS_MS = 3000;
-
-    function scAudioMenuUrl(fieldName, slot) {
-        var cardEl = document.getElementById('card-id-data');
-        var botEl = document.getElementById('tg-bot-data');
-        var cardId = ((cardEl && cardEl.textContent) || '').trim();
-        var tgBot = ((botEl && botEl.textContent) || '').trim();
-        if (!tgBot || !cardId) return null;
-        var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-        var tgBase = isMobile ? 'tg://resolve?domain=' : 'https://t.me/';
-        var tgParam = isMobile ? '&start=' : '?start=';
-        return tgBase + tgBot + tgParam + 'aud-' + fieldName + '-' + slot + '-' + encodeURIComponent(cardId);
-    }
-
-    function scOpenUrl(url) {
-        var a = document.createElement('a');
-        a.href = url;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-    }
-
-    /**
-     * 按住時外圈轉紅、慢慢變粗；放開、移動或捲動就取消；滿 3 秒開 url，並在頭像旁邊留一個連結
-     * （有些 App 不允許程式自動開連結，這時點它）。觸發後的那一下點擊不播放（見 scCreateAvatarBtn 的 lpFired）。
-     */
-    function scLongPressAudio(btn, fieldName, slot) {
-        var url = scAudioMenuUrl(fieldName, slot);
-        if (!url) return btn;
-        btn.classList.add('lp-audio');
-        btn.title = (btn.title ? btn.title + '｜' : '') + '長按 3 秒：在 TG 刪除這段語音';
-        var timer = null;
-        var startX = 0;
-        var startY = 0;
-
-        function cancel() {
-            if (timer) clearTimeout(timer);
-            timer = null;
-            btn.classList.remove('lp-active');
-        }
-
-        btn.addEventListener('pointerdown', function (e) {
-            if (e.button) return;
-            btn.lpFired = false;
-            startX = e.clientX;
-            startY = e.clientY;
-            btn.classList.add('lp-active');
-            timer = setTimeout(function () {
-                cancel();
-                btn.lpFired = true;
-                if (navigator.vibrate) {
-                    try { navigator.vibrate(30); } catch (err) { /* 不支援震動 */ }
-                }
-                var next = btn.nextSibling;
-                if (!(next && next.className === 'lp-reveal') && btn.parentNode) {
-                    var link = document.createElement('a');
-                    link.className = 'lp-reveal';
-                    link.href = url;
-                    link.target = '_blank';
-                    link.textContent = 'TG 選單';
-                    link.onclick = function (ev) { ev.stopPropagation(); };
-                    btn.parentNode.insertBefore(link, next);
-                }
-                scOpenUrl(url);
-            }, SC_LONG_PRESS_MS);
-        });
-        btn.addEventListener('pointermove', function (e) {
-            if (timer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) cancel();
-        });
-        ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (type) {
-            btn.addEventListener(type, cancel);
-        });
-        btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-        return btn;
-    }
-
-    // ============================
-    // 共用：建立頭像播放按鈕 (角落疊加國旗徽章)；給了 fieldName、slot 時可以長按開語音選單（見 scLongPressAudio）
-    // ============================
-    function scCreateAvatarBtn(item, index, fieldName, slot) {
+    function scCreateAvatarBtn(item, index) {
         var btn = document.createElement('div');
         btn.className = 'avatar-btn';
         btn.title = item.speaker || '';
-        btn.onclick = function (e) {
-            // 長按開了選單之後的那一下點擊：不播放，也不要讓外層（參考回答）切換狀態
-            if (btn.lpFired) {
-                btn.lpFired = false;
-                (e || window.event).stopPropagation();
-                return;
-            }
-            scPlayAudio(item.audio, btn);
-        };
+        btn.onclick = function (e) { scPlayAudio(item.audio, btn); };
 
         if (item.avatar) {
             var img = document.createElement('img');
@@ -197,7 +106,6 @@
             badge.textContent = sctLangFlag(item.lang);
             btn.appendChild(badge);
         }
-        if (fieldName) scLongPressAudio(btn, fieldName, slot);
         return btn;
     }
 
@@ -255,7 +163,7 @@
             }
 
             if (matchedAudio) {
-                container.appendChild(scCreateAvatarBtn(matchedAudio, matchedIndex, 'Prompt_Audios', String(matchedIndex)));
+                container.appendChild(scCreateAvatarBtn(matchedAudio, matchedIndex));
             } else {
                 var addBtn = scCreateTgBtn('addaudio', 'Prompt_Audios', lang.code,
                     lang.flag, '上傳 ' + lang.label + ' 語音');

@@ -20,10 +20,12 @@ then runs the full pipeline:
 4. 顯示進度與結果
 5. 清除使用者狀態
 
-In the ``add_audio`` state (uploading an existing recording) the voice file is only stored in Anki Media, and the flow
-moves on to avatar selection without scoring.
+In the ``add_audio`` state (uploading an existing recording) the file is only stored in Anki Media, and the flow
+moves on to avatar selection without scoring. This state also takes audio files (mp3, m4a … sent as music or as a
+file, see ``_AUDIO_SUFFIXES``); recording evaluation takes voice messages only.
 
-``add_audio`` 狀態（上傳現成錄音）只把音檔存進 Anki Media，不評分，接著進入選頭像流程。
+``add_audio`` 狀態（上傳現成錄音）只把音檔存進 Anki Media，不評分，接著進入選頭像流程。這個狀態也收音檔
+（以音樂或檔案傳的 mp3、m4a 等，見 ``_AUDIO_SUFFIXES``）；錄音評分只收語音訊息。
 
 Phase 9 update: the removed ``card_service.process_voice_evaluation()`` is no longer called. The write-back now goes
 through ``NoteService.run_action`` instead of calling a HandlerRegistry handler directly.
@@ -155,6 +157,84 @@ def evaluation_metadata(plan: EvaluatorPlan) -> dict[str, object]:
     ).model_dump()
 
 
+#: The audio files the ``add_audio`` state takes, by suffix; the suffix is kept in the stored file name.
+#: ``add_audio`` 狀態收的音檔（依副檔名）；存進 Anki 的檔名保留這個副檔名。
+_AUDIO_SUFFIXES = (".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac")
+
+#: The suffix of an audio file by MIME type, for files sent without a usable name.
+#: 依 MIME 類型決定的副檔名（檔案沒有可用的名稱時）。
+_MIME_SUFFIXES = {
+    "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/m4a": ".m4a",
+    "audio/aac": ".aac", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav", "audio/ogg": ".ogg",
+    "audio/opus": ".opus", "audio/flac": ".flac", "audio/x-flac": ".flac",
+}
+
+
+def _incoming_audio(message: Message) -> tuple[str, str] | None:
+    """Return the file id and suffix of the audio in a message, or ``None`` when it holds no audio this bot takes.
+
+    回傳訊息裡音檔的 file id 與副檔名；訊息裡沒有這個 bot 收的音檔時為 ``None``。
+
+    A voice message is ``.ogg``; an audio file (sent as music, or as a file) keeps the suffix of its name, or one
+    from its MIME type, and must be one of ``_AUDIO_SUFFIXES``.
+
+    語音訊息是 ``.ogg``；音檔（以音樂或檔案傳送）沿用檔名的副檔名，沒有的話依 MIME 類型，且必須在
+    ``_AUDIO_SUFFIXES`` 裡。
+    """
+    if message.voice:
+        return message.voice.file_id, ".ogg"
+    media = message.audio or message.document
+    if media is None:
+        return None
+    name = (media.file_name or "").lower()
+    suffix = next((s for s in _AUDIO_SUFFIXES if name.endswith(s)), None)
+    if suffix is None:
+        suffix = _MIME_SUFFIXES.get((media.mime_type or "").lower())
+    return (media.file_id, suffix) if suffix else None
+
+
+@router.message(F.audio | F.document)
+async def process_audio_file_handler(
+    message: Message,
+    anki_client: AnkiClient,
+    note_service: NoteService,
+    user_state_manager: UserStateManager,
+) -> None:
+    """Handle audio files (mp3, m4a …) and other files sent to the bot.
+
+    處理傳給 bot 的音檔（mp3、m4a 等）與其他檔案。
+
+    An audio file while waiting for an upload (the ``add_audio`` state) is stored like a voice message. Recording
+    evaluation takes voice messages only, and a file that is not a supported audio file is refused; both keep the
+    waiting state, so the user can send again.
+
+    等待上傳（``add_audio`` 狀態）時收到的音檔，和語音訊息一樣存進卡片。錄音評分只收語音訊息，不支援的檔案也不收；
+    兩種情況都保留等待狀態，使用者可以再傳一次。
+
+    Args:
+        message: the Telegram message with the file
+            帶著檔案的 Telegram 訊息
+        anki_client: the injected AnkiConnect client
+            注入的 AnkiClient 實例
+        note_service: the injected note service
+            注入的筆記服務
+        user_state_manager: the injected user state manager
+            注入的 UserStateManager 實例
+    """
+    state = user_state_manager.get_state(message.chat.id)
+    if state and state.action == "recording":
+        await message.reply("🎙️ 錄音評分請傳語音訊息（按住麥克風錄音），不收音檔。")
+        return
+    if not state or state.action != "add_audio":
+        await message.reply(f"⌛ 沒有等待中的上傳（或已超過 {state_minutes()} 分鐘）。請回 Anki 卡片重新點頭像列最右邊的「⋯」。")
+        return
+    if _incoming_audio(message) is None:
+        kinds = "、".join(suffix[1:] for suffix in _AUDIO_SUFFIXES)
+        await message.reply(f"❌ 這個檔案不是支援的音檔，請傳語音訊息或 {kinds} 檔。")
+        return
+    await process_voice_handler(message, anki_client, note_service, user_state_manager)
+
+
 @router.message(F.voice)
 async def process_voice_handler(
     message: Message,
@@ -202,18 +282,19 @@ async def process_voice_handler(
 
     # ── Step 1: 下載語音檔 ──
     try:
-        voice = message.voice
+        incoming = _incoming_audio(message)
         # 這一步失敗時狀態沒清（仍在等語音），可以直接再傳
-        if not voice:
+        if incoming is None:
             await status_msg.edit_text("❌ 語音下載失敗，請再傳一次。")
             return
+        file_id, suffix = incoming
 
         bot = message.bot
         if not bot:
             await status_msg.edit_text("❌ 系統錯誤，請稍後再試。")
             return
 
-        file = await bot.get_file(voice.file_id)
+        file = await bot.get_file(file_id)
         if not file or not file.file_path:
             await status_msg.edit_text("❌ 語音下載失敗，請再傳一次。")
             return
@@ -221,7 +302,7 @@ async def process_voice_handler(
         audio_buffer = BytesIO()
         await bot.download_file(file.file_path, audio_buffer)
         audio_data = audio_buffer.getvalue()
-        audio_filename = f"rec_{card_id}_{datetime.now(tz=timezone.utc).strftime('%Y%m%d_%H%M%S')}.ogg"
+        audio_filename = f"rec_{card_id}_{datetime.now(tz=timezone.utc).strftime('%Y%m%d_%H%M%S')}{suffix}"
 
         logger.info(
             "語音下載完成: %s, 大小: %d bytes",
@@ -230,7 +311,8 @@ async def process_voice_handler(
         )
     except TelegramAPIError as e:
         logger.error("語音下載失敗: %s", e)
-        await status_msg.edit_text(f"❌ 語音下載失敗：{error_detail(e)}\n請再傳一次。")
+        # Telegram 只讓 bot 下載 20 MB 以內的檔案
+        await status_msg.edit_text(f"❌ 語音下載失敗：{error_detail(e)}\n請再傳一次（音檔需在 20 MB 以內）。")
         return
 
     # ── Step 2: 查詢卡片以取得資訊 ──
