@@ -1,13 +1,16 @@
-import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Loader2, RotateCw, Sparkles, X } from 'lucide-react'
+import { Loader2, RotateCcw, RotateCw, Sparkles, X } from 'lucide-react'
 import { FluencyTidesAPI } from '../../api/client'
 import { useNoteAction } from '../../hooks/useNoteAction'
 import { describeApiError } from '../../lib/apiError'
-import { describeTtsError, isExpiredClip, ttsSaveParams } from '../../lib/tts'
-import type { TtsClip } from '../../types/api'
+import {
+  describeTtsError, draftsFromStyle, isExpiredClip, ttsSaveParams, voicePeakStyleBody, type SegmentDraft,
+} from '../../lib/tts'
+import type { TtsClip, VoicePeakControls, VoicePeakStyle } from '../../types/api'
 import { Button } from '../ui/button'
 import { AvatarOption } from './AddAudioDialog'
+import { VoicePeakStyleEditor } from './VoicePeakStyleEditor'
 
 /** {@link TtsAudioDialog} 的 props。Props of {@link TtsAudioDialog}. */
 interface TtsAudioDialogProps {
@@ -25,7 +28,8 @@ const LANGUAGE_NAMES: Record<string, string> = { JA: '日文', EN: '英文', ZH:
 /**
  * 卡面「AI 語音」（tts_voicepeak 計畫書 §4.8）：顯示要念的文字 → 選角色（預設角色先選好）→ 生成 → 試聽 →
  * 存進卡片（`add_audio`，說話者是角色名，有內建頭像就帶上）。生成的音檔先放在後端暫存區，按「存進卡片」才寫進 Anki。
- * The card face's AI voice: pick a voice, generate, listen, then save with `add_audio`.
+ * 角色有念法時（tts_emotion 計畫書 §4.8）可以調念法、請 AI 推薦；有任何不是預設的值，生成時就帶上念法。
+ * The card face's AI voice: pick a voice, optionally adjust its reading style, generate, listen, then save.
  * @returns 對話框 JSX。Dialog JSX.
  */
 export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose }: TtsAudioDialogProps) {
@@ -39,10 +43,24 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
   const [voice, setVoice] = useState('')
   const [clip, setClip] = useState<TtsClip | null>(null)
   const [expired, setExpired] = useState(false)
+  // 念法（這個角色、每句一個）與 AI 推薦的理由；換角色時清掉（各角色的情緒不同）
+  const [drafts, setDrafts] = useState<SegmentDraft[] | null>(null)
+  const [reason, setReason] = useState<string | null>(null)
+  const voiceRef = useRef(voice)
+  voiceRef.current = voice
   const generate = useMutation({
-    mutationFn: (voiceId: string) =>
-      FluencyTidesAPI.synthesizeTts(handlerName, noteId, { field_name: fieldName, index, voice: voiceId }),
+    mutationFn: ({ voiceId, style }: { voiceId: string; style: VoicePeakStyle | null }) =>
+      FluencyTidesAPI.synthesizeTts(handlerName, noteId, {
+        field_name: fieldName,
+        index,
+        voice: voiceId,
+        ...(style ? { style } : {}),
+      }),
     onSuccess: setClip,
+  })
+  const recommend = useMutation({
+    mutationFn: (voiceId: string) =>
+      FluencyTidesAPI.recommendTtsStyle(handlerName, noteId, { field_name: fieldName, index, voice: voiceId }),
   })
   const save = useNoteAction(() => onClose())
   const preview = useStagedAudioUrl(clip?.filename ?? null)
@@ -51,12 +69,43 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
     if (choice.data && !voice) setVoice(choice.data.default_voice)
   }, [choice.data, voice])
 
+  const sentences = choice.data?.sentences ?? []
+  const styleControls = choice.data?.voices.find((item) => item.id === voice)?.style ?? null
+  // 第一版只有 VOICEPEAK 的編輯元件；其他 kind 的角色先不顯示念法（計畫書 §7）
+  const controls = styleControls?.kind === 'voicepeak' ? (styleControls.controls as unknown as VoicePeakControls) : null
+  const currentDrafts = controls ? (drafts ?? draftsFromStyle(controls, sentences.length)) : null
+  const style = controls && currentDrafts ? voicePeakStyleBody(controls, currentDrafts) : null
+
   const busy = generate.isPending || save.isPending
+  const locked = busy || recommend.isPending
+  const onPickVoice = (voiceId: string) => {
+    if (voiceId === voice) return
+    setVoice(voiceId)
+    setDrafts(null)
+    setReason(null)
+    recommend.reset()
+  }
+  const onRecommend = () => {
+    if (!voice || locked || !controls) return
+    setReason(null)
+    recommend.mutate(voice, {
+      onSuccess: (result) => {
+        // 推薦途中換了角色：結果是給上一個角色的，不填
+        if (voiceRef.current !== voice) return
+        setDrafts(draftsFromStyle(controls, sentences.length, result.style))
+        setReason(result.reason)
+      },
+    })
+  }
+  const onReset = () => {
+    setDrafts(null)
+    setReason(null)
+  }
   const onGenerate = () => {
-    if (!voice || busy) return
+    if (!voice || locked) return
     setClip(null)
     setExpired(false)
-    generate.mutate(voice)
+    generate.mutate({ voiceId: voice, style })
   }
   const onSave = () => {
     if (!clip || busy) return
@@ -128,15 +177,49 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
                       filename={item.avatar || undefined}
                       label={item.starred ? `⭐ ${item.name}` : item.name}
                       selected={voice === item.id}
-                      disabled={busy}
-                      onSelect={() => setVoice(item.id)}
+                      disabled={locked}
+                      onSelect={() => onPickVoice(item.id)}
                     />
                   ))}
                 </div>
               </fieldset>
+              {controls && currentDrafts && (
+                <section className="space-y-2" aria-label="念法">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-medium">念法{sentences.length > 1 ? `（${sentences.length} 句，可以逐句調）` : ''}</p>
+                    <div className="flex gap-2">
+                      <Button variant="outline" size="sm" onClick={onReset} disabled={locked || (!style && reason === null)}>
+                        <RotateCcw className="mr-1.5 h-3.5 w-3.5" />全部重設
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={onRecommend} disabled={locked}>
+                        {recommend.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        {recommend.isPending ? '推薦中…' : '✨ AI 推薦'}
+                      </Button>
+                    </div>
+                  </div>
+                  {recommend.error !== null && !recommend.isPending && (
+                    <p role="alert" className="text-sm text-destructive">
+                      AI 推薦失敗：{describeApiError(recommend.error).message}（念法維持原樣，也可以直接生成）
+                    </p>
+                  )}
+                  {reason && (
+                    <p className="rounded-md bg-muted/40 px-3 py-2 text-sm"><span className="font-medium">AI：</span>{reason}</p>
+                  )}
+                  <VoicePeakStyleEditor
+                    controls={controls}
+                    sentences={sentences}
+                    drafts={currentDrafts}
+                    onChange={setDrafts}
+                    disabled={locked}
+                  />
+                </section>
+              )}
               {generate.isPending && (
                 <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />生成中…（一句通常幾秒到十幾秒，語音服務排隊時會更久）
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {style
+                    ? '生成中…（帶念法的生成約需半分鐘以上，語音服務排隊時會更久）'
+                    : '生成中…（一句通常幾秒到十幾秒，語音服務排隊時會更久）'}
                 </p>
               )}
               {generate.error !== null && !generate.isPending && (
@@ -163,15 +246,16 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
           )}
         </div>
         <div className="flex items-center justify-end gap-2 border-t px-5 py-3">
+          {style && !busy && <span className="mr-auto text-xs text-muted-foreground">帶念法，約需半分鐘以上</span>}
           <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
           {choice.data && (
-            <Button variant={clip ? 'outline' : 'default'} onClick={onGenerate} disabled={!voice || busy}>
+            <Button variant={clip ? 'outline' : 'default'} onClick={onGenerate} disabled={!voice || locked}>
               {generate.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
               {clip ? '重新生成' : '生成'}
             </Button>
           )}
           {clip && (
-            <Button onClick={onSave} disabled={busy || preview.error !== null}>
+            <Button onClick={onSave} disabled={locked || preview.error !== null}>
               {save.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {save.isPending ? '寫入並同步中…' : '存進卡片'}
             </Button>

@@ -153,6 +153,24 @@ def build_prompt(
     return _BLANK_LINES.sub("\n\n", prompt).strip() + "\n"
 
 
+def describe(engine: TTSEngine, style: TTSStyle) -> str:
+    """Return a one-line summary of ``style`` for the log, sentence by sentence.
+
+    回傳給 log 用的一行念法摘要，逐句列出。
+
+    Args:
+        engine: the engine the style belongs to
+            念法所屬的引擎
+        style: the style
+            念法
+
+    Returns:
+        for example ``1. ツッコミ 0.6／話速 1.1；2. 預設``
+        例如 ``1. ツッコミ 0.6／話速 1.1；2. 預設``
+    """
+    return "；".join(f"{number}. {line or '預設'}" for number, line in enumerate(engine.style_summary(style), 1))
+
+
 async def recommend(
     source: TTSSource, field_name: str, sentences: Sequence[str], voice: TTSVoice, engine: TTSEngine
 ) -> StyleRecommendation:
@@ -225,6 +243,6 @@ async def recommend(
         source.note_type or "?",
         len(sentences),
         result.model_name,
-        "；".join(f"{number}. {line or '預設'}" for number, line in enumerate(engine.style_summary(style), 1)),
+        describe(engine, style),
     )
     return StyleRecommendation(style=style, reason=reason.strip() if isinstance(reason, str) else "")

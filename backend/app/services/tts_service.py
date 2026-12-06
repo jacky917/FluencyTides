@@ -387,7 +387,7 @@ async def synthesize(
         voice.full_id,
         len(source.text),
         source.language,
-        f"，念法：{'；'.join(engine.style_summary(options['style'])) or '預設'}" if options else "",
+        f"，念法：{tts_style.describe(engine, options['style'])}" if options else "",
         staged["filename"],
     )
     return SynthesizedAudio(
