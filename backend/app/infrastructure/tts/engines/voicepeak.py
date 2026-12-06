@@ -879,7 +879,13 @@ class VoicePeakEngine(TTSEngine):
         logger.warning("TTS 引擎 %s 的 job %s 失敗：%s", self.engine_id, job_id, text[:500])
         if step in _REQUEST_STEPS:
             short = text if len(text) <= 200 else text[:200] + "…"
-            return self._error(FailureKind.REJECTED, f"語音服務（{self.label}）念不了這樣的設定：{short}")
+            # The contract counts these steps as the request's fault, but a GUI hiccup on the service's machine can
+            # fail them too (seen in P6: "[save] … TimeoutError"), so the message does not blame the style.
+            # 契約把這些步驟算成請求的問題，但服務那台機器的 GUI 狀況也會讓它們失敗（P6 實測看過「[save] … TimeoutError」），
+            # 所以訊息不歸咎於念法。
+            return self._error(
+                FailureKind.REJECTED, f"語音服務（{self.label}）帶念法合成失敗：{short}；可以改成不帶念法生成"
+            )
         where = f"，在 {step} 這一步" if step else ""
         return self._error(FailureKind.UPSTREAM, f"語音服務（{self.label}）合成失敗（job_id={job_id}{where}），稍後再試")
 

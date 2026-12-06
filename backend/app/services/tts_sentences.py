@@ -24,12 +24,14 @@ def split_sentences(text: str) -> list[str]:
     A sentence ends after ``。！？!?``, after a ``.`` followed by whitespace or the end of the text (English), and at
     every line break. Closing quotes and brackets and further end marks stay with the sentence they follow, so
     「そうなの？！」 and 「……だよ。」」 are one sentence each. Each sentence is stripped of surrounding whitespace and
-    blank ones are dropped; joining the result therefore gives back the text without the whitespace between
-    sentences.
+    blank ones are dropped; a piece with no letter or digit (an emoji, a lone ``…``) joins the sentence before it
+    (or, at the start, the one after it), because a voice cannot read it on its own. Joining the result therefore
+    gives back the text without the whitespace between sentences.
 
     句子在 ``。！？!?`` 之後、後面接空白或文字結尾的 ``.`` 之後（英文），以及每個換行處結束。結尾的引號、括號與
-    連續的句末標點跟著前一句，所以「そうなの？！」與「……だよ。」」各是一句。每句去掉前後空白，空白句丟掉；把結果
-    接起來就是去掉句子之間空白的原文。
+    連續的句末標點跟著前一句，所以「そうなの？！」與「……だよ。」」各是一句。每句去掉前後空白，空白句丟掉；沒有文字或
+    數字的片段（表情符號、單獨的 ``…``）語音念不出來，併進前一句（在最前面時併進後一句）。因此把結果接起來就是去掉
+    句子之間空白的原文。
 
     Args:
         text: the plain text to read
@@ -60,4 +62,24 @@ def split_sentences(text: str) -> list[str]:
             continue
         position += 1
     parts.append(text[start:])
-    return [part.strip() for part in parts if part.strip()]
+    sentences: list[str] = []
+    for part in (part.strip() for part in parts):
+        if not part:
+            continue
+        if sentences and not _speakable(part):
+            # Nothing to read on its own (an emoji, a lone mark): it stays with the sentence before it.
+            # 單獨沒東西可念（表情符號、單獨的符號）：跟著前一句。
+            sentences[-1] += part
+        elif sentences and not _speakable(sentences[-1]):
+            sentences[-1] += part
+        else:
+            sentences.append(part)
+    return sentences
+
+
+def _speakable(text: str) -> bool:
+    """Whether ``text`` has a letter or a digit, that is, something a voice can read.
+
+    ``text`` 有沒有文字或數字，也就是語音念得出來的東西。
+    """
+    return any(char.isalnum() for char in text)

@@ -87,13 +87,17 @@ def refs(*texts: str) -> str:
         ("Wait... really? It costs 3.5 dollars.", ["Wait...", "really?", "It costs 3.5 dollars."]),
         ("  \n ", []),
         ("（笑）いいね！）", ["（笑）いいね！）"]),
+        ("お疲れ様でした！😵‍💫\n吹雪の中、大変でしたね。", ["お疲れ様でした！😵‍💫", "吹雪の中、大変でしたね。"]),
+        ("🎉\nおめでとう！", ["🎉おめでとう！"]),
+        ("……\nそうですか。", ["……そうですか。"]),
+        ("👍", ["👍"]),
     ],
 )
 def test_split_sentences(text, expected):
     assert split_sentences(text) == expected
 
 
-@pytest.mark.parametrize("text", ["そうなの？！ ほんとに。\n  次の行　だよ", "A. B? C!", "終わり。」」続き"])
+@pytest.mark.parametrize("text", ["そうなの？！ ほんとに。\n  次の行　だよ", "A. B? C!", "終わり。」」続き", "🎉\nえっ！😳 本当？"])
 def test_split_sentences_keeps_the_text(text):
     """接回去等於原文去掉句子之間的空白。"""
     assert "".join(split_sentences(text)).replace(" ", "").replace("　", "") == "".join(text.split()).replace("　", "")

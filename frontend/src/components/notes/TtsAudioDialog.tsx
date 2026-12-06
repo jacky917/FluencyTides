@@ -218,7 +218,7 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
                 <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   {style
-                    ? '生成中…（帶念法的生成約需半分鐘以上，語音服務排隊時會更久）'
+                    ? '生成中…（帶念法的生成約需一分鐘，語音服務排隊時會更久）'
                     : '生成中…（一句通常幾秒到十幾秒，語音服務排隊時會更久）'}
                 </p>
               )}
@@ -246,7 +246,7 @@ export function TtsAudioDialog({ handlerName, noteId, fieldName, index, onClose 
           )}
         </div>
         <div className="flex items-center justify-end gap-2 border-t px-5 py-3">
-          {style && !busy && <span className="mr-auto text-xs text-muted-foreground">帶念法，約需半分鐘以上</span>}
+          {style && !busy && <span className="mr-auto text-xs text-muted-foreground">帶念法，約需一分鐘</span>}
           <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
           {choice.data && (
             <Button variant={clip ? 'outline' : 'default'} onClick={onGenerate} disabled={!voice || locked}>
