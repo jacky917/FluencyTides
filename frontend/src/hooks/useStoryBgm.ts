@@ -35,8 +35,10 @@ export interface StoryBgm {
   /** 改設定。Change the settings. */
   setPrefs: (changes: Partial<BgmPrefs>) => void
   /**
-   * 換曲：代號、null（靜音）；undefined 不做事。`retry` 時失敗過的同一首會重試。
-   * Switch to a code or silence (null); undefined does nothing.
+   * 換曲：代號、null（靜音）；undefined 不做事，對應表還沒載入時也不做事（呼叫端的 effect 會在 `play` 換新後
+   * 再呼叫一次）。`retry` 時失敗過的同一首會重試。
+   * Switch to a code or silence (null); undefined, or a call before the map
+   * has loaded, does nothing.
    */
   play: (code: string | null | undefined, retry?: boolean) => void
   /** 在使用者手勢裡呼叫，解除瀏覽器的自動播放限制。Unlock autoplay from a gesture. */
@@ -48,7 +50,8 @@ export interface StoryBgm {
  * The story page's BGM: one player per page.
  *
  * - 進頁面播標題畫面 BGM（網址帶 `node=` 時播那個節點的）；之後 `nodeKey` 改變時換成節點的曲子，沒有台詞的節點
- *   與取消選取沿用目前的曲子。台詞的曲子由抽屜呼叫 {@link StoryBgm.play}。
+ *   與取消選取沿用目前的曲子。台詞的曲子由抽屜呼叫 {@link StoryBgm.play}；網址帶 `line=` 時抽屜先換成那句的
+ *   曲子，這時不再播進場曲（子元件的 effect 先跑，所以用「這個播放器已經被外部換過曲」判斷）。
  * - 頁面卸載或換遊戲時停止並釋放。
  * - 瀏覽器擋下自動播放時，頁面上第一次 `pointerdown`／`keydown` 自動解除。
  * - 播放失敗時跳出提示（再請求一次音檔取得後端的錯誤訊息）。
@@ -108,23 +111,33 @@ export function useStoryBgm(gameId: string, manifest: StoryManifest | undefined,
   useEffect(() => player?.setEnabled(prefs.enabled), [player, prefs.enabled])
   useEffect(() => player?.setVolume(prefs.volume), [player, prefs.volume])
 
-  const play = useCallback((code: string | null | undefined, retry = false) => {
-    if (!player || code === undefined) return
-    if (code === null) return player.play(null)
-    player.play({ code, url: StoryAPI.bgmUrl(gameId, code), loop: map?.tracks[code]?.loop ?? null }, retry)
+  /** 換曲；有交給播放器時回 true。Switch tracks; true when the player was asked. */
+  const request = useCallback((code: string | null | undefined, retry = false): boolean => {
+    // 對應表載入前不播：循環段還不知道，先播的話之後同一首不會重播，就一直是整首循環
+    if (!player || !map || code === undefined) return false
+    if (code === null) player.play(null)
+    else player.play({ code, url: StoryAPI.bgmUrl(gameId, code), loop: map.tracks[code]?.loop ?? null }, retry)
+    return true
   }, [player, gameId, map])
 
-  // 進頁面：標題畫面 BGM（或網址節點的）；之後跟著選取的節點換曲
-  const startedWith = useRef<BgmPlayer | null>(null)
+  // 外部（抽屜）換過曲的播放器：進頁面時就不再蓋掉成進場曲
+  const externalFor = useRef<BgmPlayer | null>(null)
+  const play = useCallback((code: string | null | undefined, retry = false) => {
+    if (request(code, retry)) externalFor.current = player
+  }, [request, player])
+
+  // 進頁面：標題畫面 BGM（或網址節點的）；之後只在選取的節點改變時換曲
+  const followed = useRef<{ player: BgmPlayer; node: string | null } | null>(null)
   useEffect(() => {
     if (!player || !map) return
-    if (startedWith.current !== player) {
-      startedWith.current = player
-      play(entryTrack(map, nodeKey))
-    } else {
-      play(nodeTrack(map, nodeKey))
+    const last = followed.current
+    followed.current = { player, node: nodeKey }
+    if (last?.player !== player) {
+      if (externalFor.current !== player) request(entryTrack(map, nodeKey))
+    } else if (last.node !== nodeKey) {
+      request(nodeTrack(map, nodeKey))
     }
-  }, [player, map, nodeKey, play])
+  }, [player, map, nodeKey, request])
 
   const unlock = useCallback(() => player?.unlock(), [player])
 

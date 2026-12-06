@@ -149,8 +149,9 @@ export function StoryLineDrawer({
     listRef.current?.querySelector(`[data-line="${selectedInList.line_id}"]`)?.scrollIntoView({ block: 'center' })
   }, [selectedInList])
 
-  // 選取的台詞（點選或網址指定）：BGM 換成那句的曲子。只在選取的台詞改變時換；讀下一頁時 selectedInList
-  // 會變成新物件，不能因此蓋掉使用者用曲名鍵改播的曲子
+  // 選取的台詞（點選或網址指定）：BGM 換成那句的曲子。依賴台詞 id 而不是 selectedInList：讀下一頁時它會變成
+  // 新物件，不能因此蓋掉使用者用曲名鍵改播的曲子。playBgm 在 BGM 對應表載入後會換新，這時再跑一次，讓網址
+  // 指定的台詞在對應表到之前選取時也能換曲（同一首不重播，所以不影響已經在播的曲子）
   const selectedRef = useRef(selectedInList)
   selectedRef.current = selectedInList
   const selectedId = selectedInList?.line_id

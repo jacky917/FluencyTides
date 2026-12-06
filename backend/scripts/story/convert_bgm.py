@@ -12,13 +12,17 @@ flowchart serves, named by the corpus track codes.
   ``BGM51v.opus`` → ``BGM51V``）。對不上的來源只列出、不轉。
 - 循環點：``<原檔名>.sli`` 或 ``<原檔名去掉副檔名>.sli``，先找 ``SRC``，再依序找 ``--sli-dir``（魔女的夜宴
   有幾個 ``.sli`` 放在 ``unpack\\data``、``unpack\\adult``）。複製成 ``<代號>.sli``。
-- 輸出：``--out`` 資料夾的 ``<代號>.ogg``、``<代號>.sli``。已經存在的跳過（``--force`` 重轉）。
+- 輸出：``--out`` 資料夾的 ``<代號>.ogg``、``<代號>.sli``。已經存在的 ``.ogg`` 跳過（``--force`` 重轉）；
+  ``.sli`` 每次都重新複製。轉檔先寫 ``<代號>.ogg.part``，成功才改名，中斷時不會留下半截的 ``.ogg``。
+  有曲子轉失敗時照樣轉完其他的，最後列出失敗的曲子並以非 0 結束。
 - 預設乾跑，只列出對照；``--apply`` 才呼叫 ffmpeg 轉檔。
 
 Sources are matched to codes case-insensitively by file stem; unmatched
 sources are only listed. Loop files (``.sli``) are looked up next to the
-source and then in each ``--sli-dir``. Existing outputs are skipped unless
-``--force``. Dry run by default; ``--apply`` runs ffmpeg.
+source and then in each ``--sli-dir``. Existing ``.ogg`` outputs are skipped
+unless ``--force``; each one is written to ``.part`` first and renamed on
+success, and failed tracks are listed at the end with a non-zero exit. Dry
+run by default; ``--apply`` runs ffmpeg.
 
 用法 / Usage::
 
@@ -134,14 +138,15 @@ def ffmpeg_command(source: Path, target: Path, quality: int = VORBIS_QUALITY) ->
 
     Args:
         source: 來源音檔。The source.
-        target: 輸出的 ``.ogg``。The output.
+        target: 輸出檔（可以是 ``.ogg.part``，所以明確指定 ``-f ogg``）。The output; the format is given
+            explicitly because the name may end in ``.part``.
         quality: Vorbis 品質。Vorbis quality.
 
     Returns:
         list[str]: 指令與參數。The command and its arguments.
     """
     return ["ffmpeg", "-v", "error", "-y", "-i", str(source), "-map", "0:a:0", "-map_metadata", "-1",
-            "-c:a", "libvorbis", "-q:a", str(quality), str(target)]
+            "-c:a", "libvorbis", "-q:a", str(quality), "-f", "ogg", str(target)]
 
 
 def corpus_codes(game_id: str) -> set[str]:
@@ -192,16 +197,27 @@ def main() -> None:
         raise SystemExit("找不到 ffmpeg")
     args.out.mkdir(parents=True, exist_ok=True)
     done = skipped = 0
+    failed: list[str] = []
     for job in jobs:
         target = args.out / f"{job.code}.ogg"
         if target.exists() and not args.force:
             skipped += 1
         else:
-            subprocess.run(ffmpeg_command(job.source, target, args.quality), check=True)
+            # 先寫暫存檔、成功才改名：中斷或失敗時不留半截的 .ogg（下次會被當成已存在而跳過）
+            part = args.out / f"{job.code}.ogg.part"
+            result = subprocess.run(ffmpeg_command(job.source, part, args.quality))
+            if result.returncode != 0:
+                part.unlink(missing_ok=True)
+                print(f"✗ {job.code} 轉檔失敗（ffmpeg 結束碼 {result.returncode}）：{job.source}")
+                failed.append(job.code)
+                continue
+            part.replace(target)
             done += 1
         if job.sli:
             shutil.copyfile(job.sli, args.out / f"{job.code}.sli")
     print(f"轉檔 {done} 首、已存在跳過 {skipped} 首，輸出在 {args.out.resolve()}")
+    if failed:
+        raise SystemExit(f"{len(failed)} 首轉檔失敗：{'、'.join(failed)}")
 
 
 if __name__ == "__main__":

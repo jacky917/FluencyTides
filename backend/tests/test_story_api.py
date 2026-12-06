@@ -357,7 +357,8 @@ def test_bgm_map(setup):
     """節點取第一句 ord 0 的曲子（沒有 BGM 為 null）、進場曲是適配器的標題畫面 BGM、循環段取自 .sli。"""
     client, repo, service = setup
     repo.config = {**CONFIG, "bgm_audio": True}
-    _bgm_files(service, ("BGM02.sli", SLI), ("BGM05.sli", b"Label { Position=1; }\n"),
+    # BGM05 是截斷的 UTF-16（解不出 Link，也不能讓整張表失敗）、BGM51 是正常的 UTF-16
+    _bgm_files(service, ("BGM02.sli", SLI), ("BGM05.sli", b"\xff\xfeL\x00i"),
                ("BGM51.sli", "Link { From=200; To=100; }".encode("utf-16")))
     r = client.get(f"{BASE}/bgm-map")
     assert r.status_code == 200
@@ -369,7 +370,7 @@ def test_bgm_map(setup):
     assert body["tracks"]["BGM02"] == {"code": "BGM02", "titles": {"ja-JP": "気の合う仲間たち", "zh-Hant": "意氣相投的朋友們"},
                                        "gallery_no": 4, "loop": {"start": 1393088, "end": 4879760}}
     assert body["tracks"]["BGM05"]["titles"] == {"ja-JP": "朝の陽気"}
-    assert body["tracks"]["BGM05"]["loop"] is None  # 沒有 Link
+    assert body["tracks"]["BGM05"]["loop"] is None  # 截斷的 UTF-16：沒有 Link，不是 500
     # 標題畫面的 BGM51 不在語料庫：沒有曲名，但循環段照樣讀（UTF-16 的 .sli）
     assert body["tracks"]["BGM51"] == {"code": "BGM51", "titles": {}, "gallery_no": None,
                                        "loop": {"start": 100, "end": 200}}
@@ -377,13 +378,34 @@ def test_bgm_map(setup):
     assert repo.bgm_map_queries == 1  # 同一個版本只查一次
 
 
-def test_bgm_map_without_sli_or_with_a_broken_store():
-    """沒有 .sli、或素材來源出錯時 loop 為 null，整張表照樣回傳。"""
+def test_bgm_map_with_a_broken_store_is_not_cached():
+    """素材來源出錯時 loop 為 null、整張表照樣回傳，但不快取：來源恢復後下次請求就讀得到。"""
     repo = FakeRepo()
     repo.config = {**CONFIG, "bgm_audio": True}
-    broken = StoryAssetStore(minio_client=_FakeMinio(ConnectionError("refused")), bucket="b", local_dir="")
-    body = _app(StoryService(repo, broken)).get(f"{BASE}/bgm-map").json()
+    store = StoryAssetStore(minio_client=_FakeMinio(ConnectionError("refused")), bucket="b", local_dir="")
+    client = _app(StoryService(repo, store))
+    body = client.get(f"{BASE}/bgm-map").json()
     assert body["entry"] == "BGM51" and all(t["loop"] is None for t in body["tracks"].values())
+
+    class Recovered:
+        async def download_file(self, bucket, key, path):
+            Path(path).write_bytes(SLI)
+
+    store.minio = Recovered()
+    body = client.get(f"{BASE}/bgm-map").json()
+    assert body["tracks"]["BGM02"]["loop"] == {"start": 1393088, "end": 4879760}
+    assert repo.bgm_map_queries == 2  # 第一次沒有快取
+
+
+def test_bgm_map_caches_missing_sli():
+    """.sli 確定不存在（不是來源出錯）時照樣快取。"""
+    repo = FakeRepo()
+    repo.config = {**CONFIG, "bgm_audio": True}
+    store = StoryAssetStore(minio_client=_FakeMinio(_S3Like("NoSuchKey")), bucket="b", local_dir="")
+    client = _app(StoryService(repo, store))
+    assert all(t["loop"] is None for t in client.get(f"{BASE}/bgm-map").json()["tracks"].values())
+    client.get(f"{BASE}/bgm-map")
+    assert repo.bgm_map_queries == 1
 
 
 def test_bgm_map_gives_up_on_slow_sli_reads(monkeypatch):
@@ -398,7 +420,7 @@ def test_bgm_map_gives_up_on_slow_sli_reads(monkeypatch):
     repo.config = {**CONFIG, "bgm_audio": True}
     started = time.monotonic()
     body = _app(StoryService(repo, SlowStore(local_dir="x"))).get(f"{BASE}/bgm-map").json()
-    assert time.monotonic() - started < 2  # 同時讀、各等 0.05 秒，不是一首一首等
+    assert time.monotonic() - started < 2  # 每首最多等 0.05 秒就放棄，不會等滿 5 秒
     assert body["entry"] == "BGM51" and all(t["loop"] is None for t in body["tracks"].values())
 
 
@@ -408,6 +430,8 @@ def test_parse_sli():
     assert parse_sli(b"Link { From=5; To=10; }") is None  # 不是往回跳
     assert parse_sli(b"Label { Position=1; }") is None
     assert parse_sli(b"") is None
+    assert parse_sli(b"\xff\xfeL\x00i") is None  # 截斷的 UTF-16
+    assert parse_sli(b"\xff\xfe\x00\xd8\x00\x00") is None  # 孤立的 surrogate
 
 
 def test_locate_line_and_note(setup):

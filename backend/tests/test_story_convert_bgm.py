@@ -56,3 +56,4 @@ def test_ffmpeg_command_keeps_the_sample_rate():
     cmd = ffmpeg_command(Path("in.opus"), Path("out.ogg"))
     assert cmd[:2] == ["ffmpeg", "-v"] and "libvorbis" in cmd and cmd[cmd.index("-q:a") + 1] == "6"
     assert "-ar" not in cmd  # 不重新取樣，.sli 的取樣點才對得上
+    assert cmd[cmd.index("-f") + 1] == "ogg"  # 輸出檔名是 .ogg.part，格式要明確指定

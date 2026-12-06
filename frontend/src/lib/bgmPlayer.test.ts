@@ -3,9 +3,13 @@ import { BgmPlayer, audioSampleRate, loopSeconds, type BgmContext, type BgmReque
 
 /** 可排程參數：記下每次呼叫。Records scheduled values. */
 class FakeParam {
-  value = 1
+  private current = 1
+  /** 直接指定 value 的紀錄。Direct assignments to value. */
+  assigned: number[] = []
   events: [string, number, number][] = []
-  setValueAtTime(v: number, t: number) { this.events.push(['set', v, t]); this.value = v }
+  get value() { return this.current }
+  set value(v: number) { this.assigned.push(v); this.current = v }
+  setValueAtTime(v: number, t: number) { this.events.push(['set', v, t]); this.current = v }
   linearRampToValueAtTime(v: number, t: number) { this.events.push(['ramp', v, t]) }
   cancelScheduledValues(t: number) { this.events.push(['cancel', 0, t]) }
 }
@@ -119,6 +123,32 @@ describe('BgmPlayer', () => {
     expect(states.at(-1)).toEqual({ code: 'BGM28', status: 'playing' })
   })
 
+  it('新曲子的音量節點一開始就是 0（排在淡出結束後才開始時不會先以 1 漏出來）', async () => {
+    const { player, ctx } = setup()
+    player.play(req('A'))
+    await flush()
+    expect(ctx().gains[1].gain.assigned[0]).toBe(0)
+  })
+
+  it('檔頭讀不出取樣率（例：MP3）時忽略循環段、整首循環', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { player, ctx } = setup({ fetch: async () => new Uint8Array([0xff, 0xfb, 0x90, 0x00]).buffer })
+    player.play(req('BGM28', { start: 96000, end: 960000 }))
+    await flush()
+    expect(ctx().sources[0]).toMatchObject({ loop: true, loopStart: 0, loopEnd: 0 })
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('開始播放時出錯：狀態是 error 並回報', async () => {
+    const { player, ctx, onError } = setup()
+    player.play(req('A'))
+    ctx().createBufferSource = () => { throw new Error('nope') }
+    await flush()
+    expect(player.state).toEqual({ code: 'A', status: 'error' })
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
   it('沒有循環段時整首循環', async () => {
     const { player, ctx } = setup()
     player.play(req('BGM52'))
@@ -202,6 +232,19 @@ describe('BgmPlayer', () => {
     ctx().onstatechange?.()
     expect(ctx().sources).toHaveLength(1)
     expect(player.state.status).toBe('playing')
+  })
+
+  it('等手勢時又換曲：恢復後只播最後那首', async () => {
+    const { player, ctx } = setup({ state: 'suspended' })
+    player.play(req('A'))
+    await flush()
+    player.play(req('B'))
+    await flush()
+    expect(player.state).toEqual({ code: 'B', status: 'blocked' })
+    ctx().state = 'running'
+    ctx().onstatechange?.()
+    expect(ctx().sources).toHaveLength(1)
+    expect(player.state).toEqual({ code: 'B', status: 'playing' })
   })
 
   it('讀取失敗：回報一次；同一首不自動重試，retry 才重試', async () => {

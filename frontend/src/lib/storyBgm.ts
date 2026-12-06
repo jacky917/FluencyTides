@@ -7,7 +7,8 @@
  * - 播放鍵與頁首的 BGM 控制只在 `capabilities.bgm` 為 true 時出現。
  * - 什麼時候播哪首（計畫書 docs/wip/story_bgm_playback_FEAT_2026-12-06.md §6，照遊戲原版）：進遊戲頁播標題畫面
  *   BGM（網址帶 `node=` 時直接播那個節點的）；點節點換成節點第一句的曲子，沒有台詞的節點沿用目前的曲子；
- *   點選台詞或播那句語音時換成那句的曲子，那句遊戲沒有 BGM 時淡出靜音。
+ *   點選台詞或播那句語音時換成那句的曲子，那句遊戲沒有 BGM 時淡出靜音；選項列例外，沿用目前的曲子
+ *   （選項畫面不換曲，而且千恋＊万花、ドラクリオット！的 BGM 是從存檔讀的，選項列不會有）。
  * - 設定（開關、音量）存在 localStorage `pref_story_bgm`，三款遊戲共用；預設開啟、音量 50%（遊戲的
  *   `bgmvolume = 50`）。
  *
@@ -17,7 +18,8 @@
  * - The play controls exist only when `capabilities.bgm` is true.
  * - What plays when follows the original games: the title BGM on entering,
  *   a node's opening track on selecting it (nodes without lines keep the
- *   current track), a line's track on selecting or voicing it.
+ *   current track), a line's track on selecting or voicing it (silence when
+ *   the line has none, except choice rows, which keep the current track).
  * - Settings live in localStorage `pref_story_bgm`; on at 50% by default.
  */
 

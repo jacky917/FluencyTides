@@ -10,11 +10,14 @@
  *   疊在一起。每次換曲帶遞增的序號，還在下載時又換了曲，舊的下載回來就丟掉（以最後一次為準）。
  * - 同一首再要求一次不重播（換到同曲的節點時不中斷）。
  * - 循環段：`.sli` 是原檔的取樣點；`decodeAudioData` 會重新取樣成 `AudioContext` 的取樣率，所以先從檔頭讀出
- *   原本的取樣率（{@link audioSampleRate}）再換算成秒。沒有循環段時整首循環。
+ *   原本的取樣率（{@link audioSampleRate}）再換算成秒。沒有循環段、或檔頭讀不出取樣率（例：MP3）時整首循環
+ *   （猜錯取樣率會跳到錯的位置，不如整首循環）。
  * - 自動播放限制：`AudioContext` 不是 `running`（還沒有使用者手勢）時解碼好的曲子先留著、狀態是 `blocked`，
  *   呼叫端在下一次手勢時呼叫 {@link BgmPlayer.unlock}，`statechange` 變成 `running` 後開始播。
  * - 關掉（`enabled=false`）時淡出，之後不建 `AudioContext`、不下載；記得要播的曲子，打開時接著播。
- * - 解碼後的音訊只留最近兩首（每首約 30～40 MB），音檔本身靠瀏覽器 HTTP 快取。
+ * - 解碼後的音訊只留最近兩首（解碼後是 32-bit 浮點：秒數 × 取樣率 × 聲道 × 4 bytes，3 分鐘的立體聲約 70 MB），
+ *   音檔本身靠瀏覽器 HTTP 快取。
+ * - 開始播放失敗（例：瀏覽器拒絕建立節點）時狀態是 `error`，並呼叫 {@link BgmPlayerOptions.onError}。
  */
 
 /** 可排程的音訊參數（`AudioParam` 的子集）。The subset of `AudioParam` used. */
@@ -135,8 +138,10 @@ export function audioSampleRate(bytes: Uint8Array): number | null {
 }
 
 /**
- * 把取樣點的循環段換算成秒；不合理（太短、超出音檔）時回 null，改成整首循環。
- * Converts a loop section to seconds, or null when unusable.
+ * 把取樣點的循環段換算成秒。終點超出音檔時夾到音檔結尾；夾完後不到 0.1 秒（含起點在終點之後）時回 null，
+ * 改成整首循環。
+ * Converts a loop section to seconds. The end is clamped to the duration;
+ * null when the result is shorter than 0.1 s.
  * @param loop - 循環段（取樣點）。The loop section in frames.
  * @param sampleRate - 原檔的取樣率。The file's sample rate.
  * @param duration - 解碼後的長度（秒）。The decoded duration.
@@ -156,8 +161,8 @@ export function loopSeconds(
 /** 解碼後的一首。A decoded track. */
 interface Decoded {
   buffer: BgmBuffer
-  /** 原檔的取樣率（換算循環段用）。The file's sample rate. */
-  rate: number
+  /** 原檔的取樣率（換算循環段用）；檔頭讀不出來時為 null。The file's sample rate, or null when unknown. */
+  rate: number | null
 }
 
 /** 正在播（或正在淡出）的一首。A track being played. */
@@ -278,7 +283,7 @@ export class BgmPlayer {
           this.set('blocked')
           return
         }
-        this.start(req, decoded)
+        this.startOrFail(req, decoded)
       },
       (cause: unknown) => {
         if (seq !== this.seq || this.disposed) return
@@ -298,7 +303,7 @@ export class BgmPlayer {
       const waiting = this.pending
       if (ctx.state === 'running' && waiting && this.ctx === ctx) {
         this.pending = null
-        this.start(waiting.req, waiting.decoded)
+        this.startOrFail(waiting.req, waiting.decoded)
       }
     }
     this.ctx = ctx
@@ -321,13 +326,25 @@ export class BgmPlayer {
     // decodeAudioData 會把 ArrayBuffer 轉移走，先讀檔頭
     const fileRate = audioSampleRate(new Uint8Array(data, 0, Math.min(data.byteLength, 512)))
     const buffer = await ctx.decodeAudioData(data)
-    const decoded = { buffer, rate: fileRate ?? buffer.sampleRate }
+    const decoded = { buffer, rate: fileRate }
     this.decoded.set(req.code, decoded)
     while (this.decoded.size > DECODED_KEPT) {
       const oldest = this.decoded.keys().next().value as string
       this.decoded.delete(oldest)
     }
     return decoded
+  }
+
+  /** 開始播；失敗時狀態變成 `error` 並通知呼叫端。Start, reporting a failure as an error. */
+  private startOrFail(req: BgmRequest, decoded: Decoded): void {
+    try {
+      this.start(req, decoded)
+    } catch (cause) {
+      if (this.current) stopVoice(this.current)
+      this.current = null
+      this.set('error')
+      this.opts.onError(req.code, req.url, cause)
+    }
   }
 
   private start(req: BgmRequest, decoded: Decoded): void {
@@ -337,12 +354,17 @@ export class BgmPlayer {
     const source = ctx.createBufferSource()
     source.buffer = decoded.buffer
     source.loop = true
-    const loop = loopSeconds(req.loop, decoded.rate, decoded.buffer.duration)
+    if (req.loop && decoded.rate === null) {
+      console.warn(`BGM ${req.code}: 讀不出原檔的取樣率，忽略循環段、整首循環`)
+    }
+    const loop = decoded.rate === null ? null : loopSeconds(req.loop, decoded.rate, decoded.buffer.duration)
     if (loop) {
       source.loopStart = loop.start
       source.loopEnd = loop.end
     }
     const gain = ctx.createGain()
+    // 節點預設音量是 1；排在淡出結束後才開始時，在那之前先維持 0
+    gain.gain.value = 0
     const at = Math.max(ctx.currentTime, this.fadeEnd)
     gain.gain.setValueAtTime(0, at)
     gain.gain.linearRampToValueAtTime(1, at + this.fade)
@@ -372,7 +394,7 @@ export class BgmPlayer {
     try {
       voice.source.stop(now + this.fade)
     } catch {
-      // 還沒開始（排在淡出結束後）的來源不能 stop 到更早；直接斷開
+      // 防禦性：規格上已 start 的來源都能排程 stop，萬一瀏覽器拒絕就直接停掉、斷開
       stopVoice(voice)
     }
   }

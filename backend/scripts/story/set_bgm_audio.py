@@ -7,7 +7,7 @@ Turn BGM playback of a game's active build on (or off): ``story_builds.config.bg
 ``graph``、``stats``、``source_hash`` 都不動，也不必重新擷取。
 
 語料庫是本機與正式站共用的，改了兩邊同時生效。預設乾跑，只列出目前的值；``--apply`` 才寫入，寫入時
-要求目前的值和乾跑讀到的一樣（被別人改過就不寫）。關掉用 ``--off``。
+要求值和這次執行剛讀到的一樣（讀完之後被別人改過就不寫）。關掉用 ``--off``。
 
 The corpus is shared by the local and production sites, so a change takes
 effect on both. Upload the audio files before turning playback on. Dry run by
@@ -40,8 +40,12 @@ def read_active(conn, game_id: str) -> tuple[int, bool | None] | None:
         game_id: 遊戲代號。The game id.
 
     Returns:
-        tuple[int, bool | None] | None: ``(build_id, bgm_audio)``，設定沒有這個鍵時值為 ``None``；
-            沒有上線版本時為 ``None``。The build and value (``None`` when unset), or ``None``.
+        tuple[int, bool | None] | None: ``(build_id, bgm_audio)``，設定沒有這個鍵或值是 JSON null 時值為
+            ``None``；沒有上線版本時為 ``None``。The build and value (``None`` when unset or null), or ``None``.
+
+    Raises:
+        SystemExit: 值不是 true、false 或 null（例：字串 ``"true"``），要人工檢查。When the value is not a JSON
+            boolean or null.
     """
     with conn.cursor() as cur:
         cur.execute("SELECT build_id, JSON_EXTRACT(config, '$.bgm_audio') AS v FROM story_builds "
@@ -50,7 +54,11 @@ def read_active(conn, game_id: str) -> tuple[int, bool | None] | None:
     if row is None:
         return None
     raw = row["v"]
-    return int(row["build_id"]), None if raw in (None, "null") else raw in ("true", 1, b"true")
+    raw = raw.decode() if isinstance(raw, bytes) else raw
+    values = {None: None, "null": None, "true": True, "false": False}
+    if raw not in values:
+        raise SystemExit(f"{game_id} 上線版本的 bgm_audio 是無法辨識的值 {raw!r}，請手動檢查設定")
+    return int(row["build_id"]), values[raw]
 
 
 def write_value(conn, build_id: int, value: bool, expected: bool | None) -> None:
@@ -60,14 +68,15 @@ def write_value(conn, build_id: int, value: bool, expected: bool | None) -> None
         conn: 語料庫連線（不能是 autocommit）。The corpus connection.
         build_id: 版本。The build.
         value: 新的值。The new value.
-        expected: 讀到的值（``None`` 表示沒有這個鍵）。The value read before.
+        expected: 讀到的值（``None`` 表示沒有這個鍵，或值是 JSON null）。The value read before.
 
     Raises:
         RuntimeError: 更新的列數不是 1（版本不再上線，或值已被改過）；這時回滾。
             When not exactly one row is updated; the change is rolled back.
     """
-    cond = "JSON_EXTRACT(config, '$.bgm_audio') IS NULL" if expected is None else \
-        f"JSON_EXTRACT(config, '$.bgm_audio') = {'true' if expected else 'false'}"
+    # 沒有這個鍵時 JSON_EXTRACT 回 SQL NULL；值是 JSON null 時不是 SQL NULL，要看 JSON_TYPE
+    cond = ("(JSON_EXTRACT(config, '$.bgm_audio') IS NULL OR JSON_TYPE(JSON_EXTRACT(config, '$.bgm_audio')) = 'NULL')"
+            if expected is None else f"JSON_EXTRACT(config, '$.bgm_audio') = {'true' if expected else 'false'}")
     try:
         with conn.cursor() as cur:
             cur.execute(f"UPDATE story_builds SET config = JSON_SET(config, '$.bgm_audio', {'true' if value else 'false'}) "  # noqa: S608
