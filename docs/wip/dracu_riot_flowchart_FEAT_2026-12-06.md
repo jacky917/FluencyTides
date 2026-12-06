@@ -124,6 +124,7 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 
 - 本機素材的 `calib/DR_bgm_titles.json` 換成新版（`MANIFEST.json` 的大小一併更新），之後重匯結果相同。
 - 驗證：正式機五個音檔大小和本機相同；正式 API `/api/v1/story/games/DracuRiot/bgm/{BGM02,18,51,52,53}` 都回 200 `audio/ogg`；標題曲的台詞（line 117586，`dr:com14m`）的 `bgm` 是 `BGM51`。
+- 曲名（同日）：標題曲 BGM51 遊戲裡沒有自己的曲名。音樂鑑賞定義 `data\soundlist.csv` 的「BGM52,Scarlet (ShortVer.),,bgm_BGM51」表示聽過 bgm51 就解鎖鑑賞的 Scarlet (ShortVer.)（鑑賞播 BGM52）；播放時的曲名圖集 `bgmtitle_*.pbd` 也沒有 bgm51。波形和 BGM52 前奏相同、之後少一軌人聲，判定是伴奏版，曲名照鑑賞填「Scarlet (ShortVer.)」。同時依 `soundlist.csv` 補上 3 個日文曲名（BGM15 きっと大丈夫 (Inst.Ver.)、BGM35 君だけの僕 (PianoVer.)、BGM53 君だけの僕 (ShortVer.)）。`game_bgm_tracks` 這 4 列的曲名已更新（單一交易），其餘 34 首和新表逐筆相同；正式 API 的標題曲台詞回 `titles` = Scarlet (ShortVer.)。
 
 ## 5. 驗收
 
@@ -138,7 +139,6 @@ tar -C build/story-assets -cf - story/yuzusoft/DracuRiot/voices story/yuzusoft/D
 ## 6. 後續（不在本計畫）
 
 - 建卡：`JP_OFFICIAL_ZH_GAMES` 加 `DracuRiot`（官方繁中已在 `text_zh_hant`）、世界觀提示詞 `app/templates/prompts/worldviews/ドラクリオット！.j2`。
-- 標題曲（BGM51）沒有曲名，抽屜的 BGM 曲名是空的；要顯示的話給 `DR_bgm_titles.json` 那筆補 `title_tw`／`title_jp`，再更新 `game_bgm_tracks`。
 - 遊戲的繁中標題（`game_profiles.title_zh_hant` 目前和日文相同）。
 - 錯誤處理審查中沒在這次處理的：`NO_ANCHOR`（沒有回想配對的台詞）沒有數量上限；`chapter_label` 沿用前一句時會跨檔；官方標題對不到的節點沒有列出；`packinone.load` 遇到截斷的樣板會丟 `struct.error`／`IndexError` 而不是 `PackError`；省略 `--template`、`--voices` 等時沒有提示。
 - 存檔的路線計數：要讓共通路線後段的存檔走對分歧，需要各選項對 `*_flag`、`sel*` 的影響（可由校準的 `calib_choice_effect*.jsonl` 推），或各路線的路線預設；做完後在遊戲內驗證。
