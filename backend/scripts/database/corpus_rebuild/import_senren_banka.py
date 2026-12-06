@@ -3,7 +3,7 @@
 Add Senren*Banka to the corpus database without touching other games.
 
 和 ``rebuild.py`` 不同：不刪表、不讀舊庫、不對齊舊 id；只寫 ``game_id='SenrenBanka'`` 的內容表列。
-來源全部在素材資料夾（``Y:\\material\\yuzusoft\\SenrenBanka``）：
+來源全部在壓縮後的素材資料夾（``build/story-assets/story/SenrenBanka``）：
 
 - ``calib/SB_point_table.json``：錨點表（每列一句，遊戲實測）
 - ``calib/SB_scene_links.json``：場景連接（校準 flowchart.py 輸出）
@@ -45,11 +45,14 @@ GAME_PROFILE = {
     "title_zh_hant": "千戀＊萬花",
     "engine": "kirikiri_savestruct",
     "languages": ["ja-JP", "zh-Hant"],
-    "voice_dir": "yuzusoft/SenrenBanka/voice",
-    "avatar_dir": "yuzusoft/SenrenBanka/avatar",
+    "voice_dir": "SenrenBanka/voices",
+    "avatar_dir": "SenrenBanka/avatars",
     "legacy_source": None,
 }
-DEFAULT_MATERIAL = Path("//192.168.50.250/sn640/material/yuzusoft/SenrenBanka")
+#: 壓縮後素材的資料夾（docs/wip/game_assets_layout_FEAT_2026-12-06.md D2），從 repo 根目錄算；
+#: 在 worktree 裡跑時 build 不在那裡，要用 --material 指定。
+#: The compressed-asset folder, from the repo root; pass --material when running in a worktree.
+DEFAULT_MATERIAL = Path(__file__).resolve().parents[4] / "build" / "story-assets" / "story" / "SenrenBanka"
 # hist_matched（校準 README）→ anchor_method
 ANCHOR_METHOD = {1: "backlog", 2: "backlog_other", 4: "fill"}
 _ATTR_KEYS = ("segment", "cg_unlock", "replay_unlock", "bgm_unlock", "flags_new", "flags_after_line",

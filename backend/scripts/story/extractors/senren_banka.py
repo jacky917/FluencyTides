@@ -16,10 +16,10 @@ writes a build package (docs/wip/senren_banka_corpus_import_FEAT_2026-11-08.md D
 用法 / Usage::
 
     python backend/scripts/story/extractors/senren_banka.py --out build/senren_banka \\
-        --template "Y:/material/yuzusoft/SenrenBanka/templates/quick.bmp" \\
-        --thumbs "Y:/material/yuzusoft/SenrenBanka/thumbs" \\
-        --voices "Y:/material/yuzusoft/SenrenBanka/voice" \\
-        --bgm "Y:/material/yuzusoft/SenrenBanka/bgm" --enable-bgm-audio
+        --template "build/story-assets/story/SenrenBanka/templates/quick.bmp" \\
+        --thumbs "build/story-assets/story/SenrenBanka/thumbs" \\
+        --voices "build/story-assets/story/SenrenBanka/voices" \\
+        --bgm "build/story-assets/story/SenrenBanka/bgm" --enable-bgm-audio
 """
 
 from __future__ import annotations
@@ -53,7 +53,10 @@ from app.services.story.registry import get_story_game  # noqa: E402
 
 GAME_ID = "SenrenBanka"
 EXTRACTOR = "senren_banka@1"
-DEFAULT_MATERIAL = Path("//192.168.50.250/sn640/material/yuzusoft/SenrenBanka")
+#: 壓縮後素材的資料夾（docs/wip/game_assets_layout_FEAT_2026-12-06.md D2），從 repo 根目錄算；
+#: 在 worktree 裡跑時 build 不在那裡，要用 --material 指定。
+#: The compressed-asset folder, from the repo root; pass --material when running in a worktree.
+DEFAULT_MATERIAL = Path(__file__).resolve().parents[4] / "build" / "story-assets" / "story" / "SenrenBanka"
 TEMPLATE_KEY = f"story/{GAME_ID}/templates/quick.bmp"
 
 TABS = [

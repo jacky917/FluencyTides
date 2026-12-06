@@ -2,14 +2,14 @@
 
 把遊戲的宣傳圖轉成 WebP、裁出遊戲清單用的封面，並上傳。
 
-The game folder is the extractor output (for example ``build/game-assets/yuzusoft/SenrenBanka``). The original
+The game folder is the extractor output (for example ``build/story-assets/story/SenrenBanka``). The original
 image goes in ``<game folder>/art/source/`` (exactly one file, any format Pillow reads) and is never modified. This
 script writes next to it, into ``<game folder>/art/``:
 
 - ``original.webp``: the original at full size (quality 90), kept so other crops can be cut later
 - ``cover-1280x720.webp`` and ``cover-640x360.webp``: 16:9 covers for the ``/story`` game list (quality 85)
 
-遊戲資料夾是擷取器的輸出（例 ``build/game-assets/yuzusoft/SenrenBanka``）。原圖放在
+遊戲資料夾是擷取器的輸出（例 ``build/story-assets/story/SenrenBanka``）。原圖放在
 ``<遊戲資料夾>/art/source/``（剛好一個檔案，Pillow 讀得懂的格式都可以），本腳本不會改動它。
 產出寫在旁邊的 ``<遊戲資料夾>/art/``：
 
@@ -28,10 +28,10 @@ time. Pillow is only needed by this script, not by the backend.
 
 Usage / 用法::
 
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SenrenBanka
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SenrenBanka --assets local:build/story-assets
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SenrenBanka --assets minio
-    python backend/scripts/story/make_game_art.py build/game-assets/yuzusoft/SabbatOfTheWitch --focus 0.5,0.3
+    python backend/scripts/story/make_game_art.py build/story-assets/story/SenrenBanka
+    python backend/scripts/story/make_game_art.py build/story-assets/story/SenrenBanka --assets local:build/story-assets
+    python backend/scripts/story/make_game_art.py build/story-assets/story/SenrenBanka --assets minio
+    python backend/scripts/story/make_game_art.py build/story-assets/story/SabbatOfTheWitch --focus 0.5,0.3
 """
 
 from __future__ import annotations
