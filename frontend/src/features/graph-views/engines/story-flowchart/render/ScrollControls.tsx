@@ -1,24 +1,18 @@
 /**
- * 捲動控制：▲ 到最上面、▼ 到最下面（flowchart_spec §7；2026-12-06 起三款遊戲統一只留這兩個）。
+ * 捲動控制：▲ 到最上面、▼ 到最下面（2026-12-06 起三款遊戲統一只留這兩個；主題素材見
+ * docs/wip/story_flowchart_FEAT_2026-10-31.md 的 StoryTheme）。
  * Scroll controls: jump to the top or the bottom of the flowchart.
  * 有主題素材（`assets.scrollButtons`）時按鈕顯示圖片，否則顯示文字符號。
  */
 
 import type { GraphTheme } from '../../../core/theme'
-
-/** 捲動的目的地。Where a scroll button goes. */
-export type ScrollEdge = 'top' | 'bottom'
+import { BUTTONS, type ScrollEdge } from './scrollEdges'
 
 /** {@link ScrollControls} 的 props。Props of {@link ScrollControls}. */
 export interface ScrollControlsProps {
   theme: GraphTheme
   onScrollTo: (edge: ScrollEdge) => void
 }
-
-const BUTTONS: ReadonlyArray<{ id: ScrollEdge; label: string; glyph: string }> = [
-  { id: 'top', label: '到最上面', glyph: '▲' },
-  { id: 'bottom', label: '到最下面', glyph: '▼' },
-]
 
 /**
  * 捲動控制。The scroll controls.

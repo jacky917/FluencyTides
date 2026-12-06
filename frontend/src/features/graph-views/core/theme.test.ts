@@ -78,7 +78,7 @@ describe('內建主題（public/story-themes）', () => {
     (theme) => theme.id,
   )
 
-  it('lists the two new themes next to the existing ones', () => {
+  it('lists every built-in theme in order', () => {
     expect(ids).toEqual(['default', 'classic-white', 'slate-gray', 'sabbat-night', 'senren-hoori', 'dracu-night'])
   })
 
