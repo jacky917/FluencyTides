@@ -1,4 +1,4 @@
-import { Fragment, useRef, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../ui/resizable'
 import { useElementWidth } from '../../hooks/useElementWidth'
 import type { PanelWidthsState } from '../../hooks/usePanelWidths'
@@ -37,6 +37,11 @@ export interface SplitLayoutProps<K extends string> {
    * Keeps the current mode while true, e.g. while a column is fullscreen.
    */
   lockMode?: boolean
+  /**
+   * 版面模式改變時（包含第一次量到寬度）通知呼叫端，在繪製前呼叫。頁面要依模式決定資料（例如手機抓不同的資料）時用。
+   * Called with the mode whenever it changes, before paint.
+   */
+  onModeChange?: (mode: SplitMode) => void
 }
 
 /**
@@ -57,6 +62,7 @@ export function SplitLayout<K extends string>({
   columns,
   panels,
   lockMode = false,
+  onModeChange,
 }: SplitLayoutProps<K>) {
   const { specs, fluidMin, breakpoints } = panels.layout
   const layoutRef = useRef<HTMLDivElement>(null)
@@ -64,6 +70,9 @@ export function SplitLayout<K extends string>({
   const lockedMode = useRef<SplitMode>(measured)
   if (!lockMode) lockedMode.current = measured
   const mode = lockedMode.current
+  useLayoutEffect(() => {
+    onModeChange?.(mode)
+  }, [mode, onModeChange])
 
   /** 調整某個面板寬度的分隔線。The separator that resizes one panel. */
   const handleFor = (key: K) => (

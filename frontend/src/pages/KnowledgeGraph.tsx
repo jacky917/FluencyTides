@@ -1,7 +1,7 @@
 import { useState, useMemo, useRef, useEffect, type CSSProperties, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ForceGraph2D from 'react-force-graph-2d'
-import { RefreshCw, Settings, Link as LinkIcon, Loader2, X, Maximize2, Minimize2, FolderTree, ChevronDown, ZoomIn, ZoomOut } from 'lucide-react'
+import { RefreshCw, Settings, Link as LinkIcon, Loader2, X, Maximize2, Minimize2, FolderTree, ChevronDown, ZoomIn, ZoomOut, List, Network } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
@@ -11,7 +11,9 @@ import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { collectNodePositions, readGraphView, seedNodePositions, writeGraphCamera, writeGraphView } from '../lib/graphView'
 import { GRAPH_LAYOUT } from '../lib/pageLayouts'
-import { readGraphDeck, treeCameraScope, withGraphDeck } from '../lib/graphParams'
+import { readGraphDeck, readTreeView, treeCameraScope, withGraphDeck, withTreeView, type TreeView } from '../lib/graphParams'
+import { readListOpen, readListScroll, writeListOpen, writeListScroll } from '../lib/treeListState'
+import type { SplitMode } from '../lib/splitLayout'
 import { findNoteCardUrl, prefetchNoteCards } from '../lib/cardJump'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
@@ -19,7 +21,7 @@ import { cn } from '../lib/utils'
 import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
 import { CardDetailModal } from '../components/CardDetailModal'
-import { NARROW_MAX_WIDTH, TopicTreeGraph, type TreeCamera } from '@/features/graph-views/engines/topic-tree'
+import { NARROW_MAX_WIDTH, TopicTreeGraph, TopicTreeList, type TreeCamera } from '@/features/graph-views/engines/topic-tree'
 import type { GraphTheme } from '@/features/graph-views/core'
 import { useGraphTheme } from '../hooks/useGraphTheme'
 import { useStoryThemeList } from '../hooks/useStoryGame'
@@ -246,7 +248,18 @@ export default function KnowledgeGraph() {
   const noteType = noteTypeChoice !== null && currentHandler?.note_types.includes(noteTypeChoice) ? noteTypeChoice : null
   // 關聯圖譜與樹狀圖譜的節點名稱固定，不能選欄位
   const labelField = handlerName && !relationGraph && !treeGraph ? labelFieldChoices[handlerName] || null : null
-  const depth = treeGraph ? treeDepth : null
+  // 樹狀圖譜用清單或圖呈現（D8）：網址的 view 優先，其次是使用者切過的，再來手機預設清單、桌機預設圖。
+  // 切換取代目前的歷史（不是導覽）。手機的清單沒有層數設定，一次抓全部、用列內展開控制（不改使用者的層數設定）
+  const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
+  const stacked = layoutMode === 'stacked'
+  const [storedTreeView, setStoredTreeView] = useLocalStorage<TreeView | null>('kg_tree_view', null)
+  const treeView: TreeView = readTreeView(searchParams) ?? storedTreeView ?? (stacked ? 'list' : 'graph')
+  const treeList = treeGraph && treeView === 'list'
+  const chooseTreeView = (view: TreeView) => {
+    setStoredTreeView(view)
+    setSearchParams((params) => withTreeView(params, view), { replace: true })
+  }
+  const depth = treeGraph ? (treeList && stacked ? 0 : treeDepth) : null
   const viewScope = graphViewScope(handlerName ?? '', selectedDeck, noteType)
 
   const {
@@ -257,7 +270,8 @@ export default function KnowledgeGraph() {
   } = useQuery({
     queryKey: graphQueryKey(handlerName, selectedDeck, noteType, labelField, depth),
     queryFn: () => FluencyTidesAPI.getHandlerGraph(handlerName!, { deck: selectedDeck, noteType, labelField, depth }),
-    enabled: handlerName !== null,
+    // 版面模式（決定手機清單抓全部）在第一次繪製前就量好；量好之前不抓，免得多抓一次
+    enabled: handlerName !== null && layoutMode !== null,
     // 只改層數時先留著目前的樹，新的回來再換（不閃讀取中的灰框、圖不重新掛載）
     placeholderData: (previous, previousQuery) =>
       onlyDepthChanged(previousQuery?.queryKey, graphQueryKey(handlerName, selectedDeck, noteType, labelField, depth))
@@ -506,6 +520,22 @@ export default function KnowledgeGraph() {
     writeGraphCamera(treeScope, { zoom: camera.zoom, center: { x: camera.x, y: camera.y } })
   }
 
+  // 手機的主題樹圖：工具列放了層數就太擠（牌組名稱只剩一個字），全螢幕鈕改疊在圖的右下角
+  const floatingFullscreen = (sideBySide: boolean) =>
+    !sideBySide && treeGraph && !treeList && !handlersPending && !isLoading && !handlersError && !graphError && (graphData?.nodes.length ?? 0) > 1
+  const fullscreenButton = (className: string) => (
+    <Button
+      variant="outline"
+      size="icon"
+      className={className}
+      onClick={toggleFullscreen}
+      aria-label={expanded ? '退出全螢幕' : '全螢幕'}
+      title={expanded ? '退出全螢幕（Esc）' : '全螢幕'}
+    >
+      {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+    </Button>
+  )
+
   const graphPanel = (sideBySide: boolean) => (
     <Card
       ref={fullscreenRef}
@@ -542,7 +572,7 @@ export default function KnowledgeGraph() {
               <span className={cn('min-w-0 flex-1 truncate text-left', deckMissing && 'text-destructive')}>{deckLabel}</span>
               <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
             </Button>
-            {treeGraph && (
+            {treeGraph && !treeList && (
               <select
                 className={cn(SCOPE_SELECT_CLASS, 'shrink-0')}
                 aria-label="展開層數"
@@ -592,6 +622,19 @@ export default function KnowledgeGraph() {
           </Button>
         )}
 
+        {treeGraph && (
+          <Button
+            variant="outline"
+            size="icon"
+            className="shrink-0"
+            onClick={() => chooseTreeView(treeList ? 'graph' : 'list')}
+            aria-label={treeList ? '改用圖呈現' : '改用清單呈現'}
+            title={treeList ? '改用圖呈現' : '改用清單呈現'}
+          >
+            {treeList ? <Network className="h-4 w-4" /> : <List className="h-4 w-4" />}
+          </Button>
+        )}
+
         <Button
           variant="outline"
           size="icon"
@@ -603,15 +646,7 @@ export default function KnowledgeGraph() {
           <Settings className="w-4 h-4" />
         </Button>
 
-        <Button
-          variant="outline"
-          size="icon"
-          onClick={toggleFullscreen}
-          aria-label={expanded ? '退出全螢幕' : '全螢幕'}
-          title={expanded ? '退出全螢幕（Esc）' : '全螢幕'}
-        >
-          {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-        </Button>
+        {!floatingFullscreen(sideBySide) && fullscreenButton('')}
       </div>
 
       {/* 圖的區塊；設定選單疊在它上面、高度不超過它（Card 會裁掉超出的部分，選單過長時自己捲動） */}
@@ -648,6 +683,25 @@ export default function KnowledgeGraph() {
                   : `這個牌組沒有「${currentHandler.title}」。`}
               </p>
             </div>
+          ) : treeList ? (
+            // 清單：換牌組時重新掛載，從那個牌組記下的展開狀態與捲動位置開始（D7）
+            <div ref={graphAreaRef} className="flex-1 min-h-0 relative rounded-xl overflow-hidden m-1">
+              <TopicTreeList
+                key={viewScope}
+                graph={graphData}
+                theme={theme}
+                fontScale={fontSizeMultiplier}
+                onEnter={setSelectedDeck}
+                onOpenCard={(noteId) => void openCardPage(noteId)}
+                onDetails={setSelectedNoteId}
+                onPressStart={(noteId) => prefetchNoteCards(queryClient, noteId)}
+                busyNoteId={jumpingNote}
+                initialOpen={readListOpen(viewScope)}
+                onOpenChange={(ids) => writeListOpen(viewScope, ids)}
+                initialScrollTop={readListScroll(viewScope)}
+                onScrollChange={(top) => writeListScroll(viewScope, top)}
+              />
+            </div>
           ) : (
             <div ref={graphAreaRef} className="flex-1 min-h-0 relative rounded-xl overflow-hidden m-1" style={canvasStyle(theme)}>
               <TopicTreeGraph
@@ -666,18 +720,23 @@ export default function KnowledgeGraph() {
                 initialCamera={treeInitialCamera}
                 onCameraChange={saveTreeCamera}
               />
-              {narrowTree && (
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="absolute right-3 bottom-3 z-10 h-11 w-11 bg-background/90"
-                  onClick={() => setTreeOverview((on) => !on)}
-                  aria-pressed={treeOverview}
-                  aria-label={treeOverview ? '回到可讀大小' : '看全貌'}
-                  title={treeOverview ? '回到可讀大小' : '看全貌（字可能太小）'}
-                >
-                  {treeOverview ? <ZoomIn className="h-5 w-5" /> : <ZoomOut className="h-5 w-5" />}
-                </Button>
+              {(narrowTree || floatingFullscreen(sideBySide)) && (
+                <div className="absolute right-3 bottom-3 z-10 flex flex-col gap-2">
+                  {floatingFullscreen(sideBySide) && fullscreenButton('h-11 w-11 bg-background/90')}
+                  {narrowTree && (
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-11 w-11 bg-background/90"
+                      onClick={() => setTreeOverview((on) => !on)}
+                      aria-pressed={treeOverview}
+                      aria-label={treeOverview ? '回到可讀大小' : '看全貌'}
+                      title={treeOverview ? '回到可讀大小' : '看全貌（字可能太小）'}
+                    >
+                      {treeOverview ? <ZoomIn className="h-5 w-5" /> : <ZoomOut className="h-5 w-5" />}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           )
@@ -981,6 +1040,7 @@ export default function KnowledgeGraph() {
       }
       panels={panels}
       lockMode={holdsFullscreen}
+      onModeChange={setLayoutMode}
       columns={[
         {
           id: 'deck',
