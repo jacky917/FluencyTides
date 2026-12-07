@@ -17,6 +17,11 @@ export interface OverviewProps {
   badges?: Record<string, ReactNode>
   nodeState?: (node: StoryNode) => NodeState
   decorations?: (node: StoryNode) => ReactNode
+  /**
+   * 以整個分頁計的疊加物（例如整條路線的卡片數）；有給時取代該列節點的 `decorations`，因為那一列代表整個分頁，
+   * 只算第一個節點會誤導。Per-tab decorations; replace the first node's when given.
+   */
+  tabDecorations?: (tab: string) => ReactNode
   onOpen: (tab: string) => void
 }
 
@@ -25,7 +30,9 @@ export interface OverviewProps {
  * @param props - 見 {@link OverviewProps}。See {@link OverviewProps}.
  * @returns 總覽 JSX。Overview JSX.
  */
-export function Overview({ graph, theme, renderers, lang, badges, nodeState, decorations, onOpen }: OverviewProps) {
+export function Overview({
+  graph, theme, renderers, lang, badges, nodeState, decorations, tabDecorations, onOpen,
+}: OverviewProps) {
   const byKey = new Map(graph.nodes.map((n) => [n.key, n]))
   const tabs = [...graph.tabs].sort((a, b) => a.order - b.order)
   const known = Object.keys(renderers)
@@ -37,7 +44,7 @@ export function Overview({ graph, theme, renderers, lang, badges, nodeState, dec
         const avatar = tab.avatar ? theme.assets.tabAvatars?.[tab.avatar] : undefined
         const type = node ? renderType(node.type, known) : 'scene'
         const Renderer = renderers[type]
-        const decoration = node ? decorations?.(node) : null
+        const decoration = tabDecorations ? tabDecorations(tab.key) : node ? decorations?.(node) : null
         return (
           <div key={tab.key} className="sf-overview__row" data-tab={tab.key}>
             <button type="button" className="sf-tab sf-overview__tab" onClick={() => onOpen(tab.key)}>

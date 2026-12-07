@@ -26,7 +26,16 @@ import { useStoryBgm } from '../hooks/useStoryBgm'
 import { useStoryAnnotations, useStoryGames, useStoryManifest, useStoryTheme, useStoryThemeList } from '../hooks/useStoryGame'
 import { useStoryGraph } from '../hooks/useStoryGraph'
 import { describeApiError } from '../lib/apiError'
-import { formatStoryParams, parseStoryParams, scrollStorageKey, shouldPushHistory, verbHits, type StoryParams } from '../lib/storyParams'
+import {
+  formatStoryParams,
+  nodeCardCount,
+  parseStoryParams,
+  scrollStorageKey,
+  shouldPushHistory,
+  tabCardCounts,
+  verbHits,
+  type StoryParams,
+} from '../lib/storyParams'
 import { cn } from '../lib/utils'
 import { FIELD_FOCUS } from '../lib/interactionStyles'
 
@@ -130,11 +139,16 @@ export default function StoryGraph() {
   }, [params.verb, params.kind, hits, stats])
 
   const decorations = useCallback((node: StoryNode) => {
-    const counts = stats?.[node.key]?.cards
-    if (!counts) return null
-    const n = params.kind ? counts[params.kind] ?? 0 : Object.values(counts).reduce((s, v) => s + v, 0)
+    const n = nodeCardCount(stats?.[node.key]?.cards, params.kind)
     return n > 0 ? <span className="sf-badge" title="有卡片的台詞句數">{n}</span> : null
   }, [stats, params.kind])
+
+  // 總覽每一列代表整條路線：徽章是整條路線的有卡句數（不是只算第一場）
+  const tabTotals = useMemo(() => tabCardCounts(graph?.nodes ?? [], stats, params.kind), [graph, stats, params.kind])
+  const tabDecorations = useCallback((tab: string) => {
+    const n = tabTotals[tab] ?? 0
+    return n > 0 ? <span className="sf-badge" title="整條路線有卡片的台詞句數">{n.toLocaleString()}</span> : null
+  }, [tabTotals])
 
   const tabBadges = useMemo(() => (params.verb ? hits.perTab : undefined), [params.verb, hits])
   const tabHits = useMemo(() => {
@@ -237,6 +251,7 @@ export default function StoryGraph() {
           nodeState={nodeState}
           pathTo={params.node}
           decorations={decorations}
+          tabDecorations={tabDecorations}
           tabBadges={tabBadges}
           focusNode={focus.key}
           focusSeq={focus.seq}
