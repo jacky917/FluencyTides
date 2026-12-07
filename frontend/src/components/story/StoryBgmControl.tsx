@@ -2,14 +2,14 @@
  * 劇情流程圖頁首的聲音控制（計畫書 D4、§9.1）與換曲時的曲名浮窗（照遊戲的 `bgmtitleindicator`）。
  * The story page's sound control and the track-title popup shown on a switch.
  *
- * - 控制：音量圖示，點開是面板：人物語音、背景音樂各一列（開關＋滑桿，和偏好設定頁同一份設定）；這款遊戲
- *   不能播 BGM 時只有語音那列。圖示旁顯示目前曲名（跟著抽屜的台詞語言）；瀏覽器擋下自動播放時改成
- *   「點一下播放 BGM」。面板在點外面或按 Esc 時關上。
+ * - 控制：一個音符鈕（聲音全關時加斜線），點開是面板：人物語音、背景音樂各一列（開關＋滑桿，和偏好設定頁
+ *   同一份設定）；這款遊戲不能播 BGM 時只有語音那列。寬螢幕在鈕旁顯示目前曲名（跟著抽屜的台詞語言），手機
+ *   只靠換曲浮窗與面板，省下頁首寬度；瀏覽器擋下自動播放時改成「點一下播放 BGM」。面板在點外面或按 Esc 時關上。
  * - 浮窗：開始播一首新的曲子時，流程圖左上角淡入「♪ 曲名」，幾秒後淡出；同一首重播不再顯示。
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, Music, Volume2, VolumeX } from 'lucide-react'
+import { Loader2, Music } from 'lucide-react'
 import { useVoicePrefs } from '../../hooks/useStoryAudioPrefs'
 import { useLocalStorage } from '../../hooks/useStoredState'
 import type { StoryBgm } from '../../hooks/useStoryBgm'
@@ -65,11 +65,21 @@ export function StoryAudioControl({ bgm, voices }: { bgm: StoryBgm; voices: bool
       <button type="button" aria-expanded={open} aria-haspopup="dialog" aria-label="音量設定" title="音量設定（人物語音、背景音樂）"
         className={cn('rounded p-1 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', open && 'bg-accent')}
         onClick={() => setOpen((o) => !o)}>
-        {audible ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4 text-muted-foreground" />}
+        {/* 聲音全關：音符加一條斜線（只用一個圖示，不另放喇叭） */}
+        <span className={cn('relative block h-4 w-4', !audible && 'text-muted-foreground')}>
+          <Music className="h-4 w-4" />
+          {!audible && <span aria-hidden="true" className="absolute left-1/2 top-[-2px] h-5 w-0.5 -translate-x-1/2 rotate-45 rounded bg-current" />}
+        </span>
       </button>
       {open && (
         <div role="dialog" aria-label="音量設定"
           className="absolute right-0 top-full z-40 mt-1 w-72 rounded-md border bg-popover p-3 text-popover-foreground shadow-lg">
+          {/* 手機頁首不放曲名，改在面板最上面顯示 */}
+          {prefs.enabled && title && (
+            <p className="mb-2 flex items-center gap-1 truncate text-xs text-muted-foreground sm:hidden">
+              <Music className="h-3 w-3 shrink-0" /><span className="truncate">{title}</span>
+            </p>
+          )}
           <StoryVolumeRows bgm={bgm.available} />
           {!bgm.available && <p className="mt-2 text-xs text-muted-foreground">這款遊戲還沒有 BGM 音檔。</p>}
           <p className="mt-2 text-xs text-muted-foreground">自動播放的等待時間在「偏好設定」調整。</p>
@@ -81,12 +91,10 @@ export function StoryAudioControl({ bgm, voices }: { bgm: StoryBgm; voices: bool
           點一下播放 BGM
         </button>
       ) : prefs.enabled && title ? (
-        <span className={cn('flex min-w-0 max-w-[14rem] items-center gap-1',
+        <span className={cn('hidden min-w-0 max-w-[14rem] items-center gap-1 sm:flex',
           state.status === 'error' ? 'text-destructive' : 'text-muted-foreground')}
           title={state.status === 'error' ? `${title}（讀取失敗）` : title}>
-          {state.status === 'loading'
-            ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-            : <Music className="h-3 w-3 shrink-0" />}
+          {state.status === 'loading' && <Loader2 className="h-3 w-3 shrink-0 animate-spin" />}
           <span className="truncate">{title}</span>
         </span>
       ) : null}

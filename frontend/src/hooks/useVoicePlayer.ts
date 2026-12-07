@@ -1,11 +1,14 @@
 /**
  * 台詞語音播放的 React 包裝：{@link VoicePlayer} 加上「正在播哪一句」的狀態，卸載時自動停止。
- * 音量與靜音即時套用到正在播的那句，之後新建的音訊元素也照用。
+ * 音量與靜音即時套用到正在播的那句。所有句子共用同一個音訊元素（見 `lib/sharedAudio`），自動播放才不會被
+ * iOS Safari 擋下。
  * React wrapper around {@link VoicePlayer}: exposes the playing key and stops
- * on unmount; volume and mute apply to the playing clip immediately.
+ * on unmount; volume and mute apply immediately. All clips share one element
+ * so timed auto-play is not blocked on iOS.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createSharedAudio, type SharedAudio } from '../lib/sharedAudio'
 import { VoicePlayer, type VoicePlayerOptions } from '../lib/voicePlayer'
 
 /** {@link useVoicePlayer} 的音訊設定。Audio options. */
@@ -26,6 +29,8 @@ export interface VoicePlayerControls<K> {
   toggle: (key: K, url: string) => void
   /** 停止播放。Stop playback. */
   stop: () => void
+  /** 在使用者手勢中呼叫，讓之後計時器裡的播放不被擋（例：按「自動播放」時）。Call from a gesture. */
+  unlock: () => void
 }
 
 /**
@@ -47,19 +52,30 @@ export function useVoicePlayer<K>(
   useEffect(() => {
     optionsRef.current = audioOptions
   })
-  // 目前的音訊元素（音量、靜音改變時要套用）；換句後舊的元素已停止，改到也沒關係
+  // 共用的音訊元素（音量、靜音改變時要套用），第一次播放或解鎖時才建立
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const sharedRef = useRef<SharedAudio | null>(null)
+  const shared = useCallback((): SharedAudio => {
+    if (!sharedRef.current) {
+      const audio = new Audio()
+      audio.preload = 'auto'
+      audioRef.current = audio
+      sharedRef.current = createSharedAudio(audio)
+    }
+    return sharedRef.current
+  }, [])
   const playerRef = useRef<VoicePlayer<K> | null>(null)
   const player = useCallback((): VoicePlayer<K> => {
     const opts: VoicePlayerOptions<K> = {
       createAudio: (url) => {
-        const audio = new Audio(url)
-        audio.preload = 'auto'
-        const { volume, muted } = optionsRef.current
-        if (volume !== undefined) audio.volume = volume
-        audio.muted = !!muted
-        audioRef.current = audio
-        return audio
+        const clip = shared().create(url)
+        const audio = audioRef.current
+        if (audio) {
+          const { volume, muted } = optionsRef.current
+          if (volume !== undefined) audio.volume = volume
+          audio.muted = !!muted
+        }
+        return clip
       },
       onChange: setPlaying,
       onError: (key, url, cause) => onErrorRef.current(key, url, cause),
@@ -67,7 +83,7 @@ export function useVoicePlayer<K>(
     }
     playerRef.current ??= new VoicePlayer<K>(opts)
     return playerRef.current
-  }, [])
+  }, [shared])
 
   const { volume, muted } = audioOptions
   useEffect(() => {
@@ -81,5 +97,6 @@ export function useVoicePlayer<K>(
 
   const toggle = useCallback((key: K, url: string) => player().toggle(key, url), [player])
   const stop = useCallback(() => playerRef.current?.stop(), [])
-  return { playing, toggle, stop }
+  const unlock = useCallback(() => shared().unlock(), [shared])
+  return { playing, toggle, stop, unlock }
 }
