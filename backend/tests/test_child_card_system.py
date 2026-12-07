@@ -55,3 +55,19 @@ def test_user_prompt_no_longer_carries_the_worldview(template):
     worldview_start = (TEMPLATE_DIR / "prompts" / "worldviews" / f"{GAMES[0]}.j2").read_text(encoding="utf-8")[:30]
     assert worldview_start not in prompt
     assert "】\n見る\n\n【原始遊戲上下文對話】" in prompt, "目標動詞後面直接接上下文，中間不再有世界觀"
+
+
+@pytest.mark.parametrize("template", ["JP_VerbPair_Child.j2", "JP_CoreVerb_Child.j2"])
+def test_user_prompt_forbids_citing_line_ids(template):
+    dialogue = [{"speaker": "A", "text": "見てる", "is_target": True}]
+    prompt = TemplateEngine(template_dir=TEMPLATE_DIR).render(
+        f"prompts/anki/{template}",
+        **ot.prompt_flags(dialogue),
+        target_verb="見る",
+        source_game=GAMES[0],
+        context_text=ot.format_context_line(0, dialogue[0]),
+        target_sentence="見てる",
+    )
+
+    assert "不要引用句子編號" in prompt, "卡片上看不到 id，解說不能寫「第N句」"
+    assert prompt.index("不要引用句子編號") < prompt.index("1. Context"), "規則放在各部分之前，所有欄位都適用"
