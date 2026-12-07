@@ -115,16 +115,73 @@ export function isFolded(node: TopicTreeNode, links: TopicTreeLink[]): boolean {
 }
 
 /**
- * 點節點要做什麼：有子節點就進入子牌組；沒有子節點的卡片（含根節點的主題卡）開卡片詳情；其他不做事。
- * 根節點本身就是目前所在的牌組，所以點根節點不會「進入」。
- * What a click on a node does.
+ * 這個節點能不能進入、要進入哪個牌組：有子項目的卡片或分類牌組可以；根節點本身就是目前所在的牌組，不能進入。
+ * The deck a node enters, if any; the root is where we already are.
  * @param node - 節點。The node.
- * @returns 進入的牌組、要開的筆記，或 null。The deck to enter, the note to open, or null.
+ * @returns 要進入的牌組，或 null。The deck, or null.
  */
-export function nodeAction(node: TopicTreeNode): { enter: string } | { open: number } | null {
-  if (node.kind !== 'root' && node.child_deck && node.child_count) return { enter: node.child_deck }
-  if (node.note_id) return { open: node.note_id }
+export function enterDeck(node: TopicTreeNode): string | null {
+  return node.kind !== 'root' && node.child_deck && node.child_count ? node.child_deck : null
+}
+
+/**
+ * 數字徽章的文字：可以進入的節點顯示「子項目數 ›」。The badge text of a node that can be entered.
+ * @param node - 節點。The node.
+ * @returns 徽章文字；不能進入時為空字串。The badge, or an empty string.
+ */
+export function badgeText(node: TopicTreeNode): string {
+  return enterDeck(node) ? `${node.child_count} ›` : ''
+}
+
+/** 點一下要做的事：進入子牌組或打開卡片頁。What a tap does. */
+export type TapAction = { enter: string } | { card: number } | null
+
+/**
+ * 點一下要做什麼（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D4）：點數字徽章＝進入；點卡片＝打開
+ * 卡片頁（含根節點是主題卡時）；分類牌組（沒有對應的卡）沒有卡片可開，點哪裡都是進入。
+ * What a tap does: the badge enters, a card opens the card page, a category deck enters.
+ * @param node - 節點。The node.
+ * @param onBadge - 點在數字徽章上。Whether the badge was tapped.
+ * @returns 要做的事，或 null。The action, or null.
+ */
+export function tapAction(node: TopicTreeNode, onBadge: boolean): TapAction {
+  const deck = enterDeck(node)
+  if (deck && (onBadge || !node.note_id)) return { enter: deck }
+  if (node.note_id) return { card: node.note_id }
   return null
+}
+
+/** 數字徽章的點擊範圍：框右側這麼寬（圖的座標單位）。The badge's hit width at the box's right edge. */
+export const BADGE_HIT_WIDTH = 44
+
+/**
+ * 某個位置落在哪個節點框裡。Which node box contains a point.
+ * @param nodes - 節點與座標（框的中心）。Nodes with box centres.
+ * @param point - 圖座標。The point, in graph coordinates.
+ * @param spacing - 框的大小。The box size.
+ * @returns 節點，或 null。The node, or null.
+ */
+export function nodeAt<T extends TreePosition>(
+  nodes: T[],
+  point: TreePosition,
+  spacing: Pick<TreeSpacing, 'nodeWidth' | 'nodeHeight'>,
+): T | null {
+  return (
+    nodes.find(
+      (node) => Math.abs(point.x - node.x) <= spacing.nodeWidth / 2 && Math.abs(point.y - node.y) <= spacing.nodeHeight / 2,
+    ) ?? null
+  )
+}
+
+/**
+ * 某個位置是否落在節點的數字徽章範圍（框右側 {@link BADGE_HIT_WIDTH}）。Whether a point hits the badge area.
+ * @param node - 節點框的中心。The box centre.
+ * @param point - 圖座標。The point.
+ * @param spacing - 框的大小。The box size.
+ * @returns 在徽章範圍時為 true。True on the badge.
+ */
+export function isOnBadge(node: TreePosition, point: TreePosition, spacing: Pick<TreeSpacing, 'nodeWidth'>): boolean {
+  return point.x >= node.x + spacing.nodeWidth / 2 - BADGE_HIT_WIDTH
 }
 
 /**

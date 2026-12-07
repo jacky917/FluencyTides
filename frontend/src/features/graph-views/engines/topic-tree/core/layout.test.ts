@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import type { TopicTreeLink, TopicTreeNode } from './types'
-import { LEVEL_GAP, NARROW_SPACING, ROW_GAP, deckCrumbs, isFolded, layoutTree, nodeAction, treeCamera } from './layout'
+import {
+  BADGE_HIT_WIDTH,
+  badgeText,
+  LEVEL_GAP,
+  NARROW_SPACING,
+  ROW_GAP,
+  deckCrumbs,
+  enterDeck,
+  isFolded,
+  isOnBadge,
+  layoutTree,
+  nodeAt,
+  tapAction,
+  treeCamera,
+} from './layout'
 
 const node = (id: string, extra: Partial<TopicTreeNode> = {}): TopicTreeNode => ({ id, label: id, ...extra })
 const link = (source: string, target: string): TopicTreeLink => ({ source, target, label: 'child' })
@@ -45,20 +59,52 @@ describe('isFolded', () => {
   })
 })
 
-describe('nodeAction', () => {
-  it('enters a node with children, otherwise opens its note', () => {
-    expect(nodeAction(node('a', { kind: 'card', child_deck: 'D::a', child_count: 3, note_id: 1 }))).toEqual({
-      enter: 'D::a',
-    })
-    expect(nodeAction(node('b', { kind: 'card', child_deck: null, child_count: 0, note_id: 2 }))).toEqual({ open: 2 })
-    expect(nodeAction(node('d', { kind: 'deck', child_deck: 'D::x', child_count: 1 }))).toEqual({ enter: 'D::x' })
+describe('tapAction', () => {
+  const parent = node('a', { kind: 'card', child_deck: 'D::a', child_count: 3, note_id: 1 })
+
+  it('opens the card page on the box and enters on the badge', () => {
+    expect(tapAction(parent, false)).toEqual({ card: 1 })
+    expect(tapAction(parent, true)).toEqual({ enter: 'D::a' })
   })
 
-  it('opens the root card instead of entering the deck it is already in', () => {
-    expect(nodeAction(node('root', { kind: 'root', child_deck: 'D', child_count: 3, note_id: 9 }))).toEqual({
-      open: 9,
-    })
-    expect(nodeAction(node('root', { kind: 'root', child_deck: 'D', child_count: 3 }))).toBeNull()
+  it('opens a card without children wherever it is tapped', () => {
+    const leaf = node('b', { kind: 'card', child_deck: null, child_count: 0, note_id: 2 })
+    expect(tapAction(leaf, false)).toEqual({ card: 2 })
+    expect(tapAction(leaf, true)).toEqual({ card: 2 })
+  })
+
+  it('enters a category deck anywhere, since it has no card', () => {
+    const deck = node('d', { kind: 'deck', child_deck: 'D::x', child_count: 1 })
+    expect(tapAction(deck, false)).toEqual({ enter: 'D::x' })
+    expect(tapAction(node('e', { kind: 'deck', child_deck: null, child_count: 0 }), false)).toBeNull()
+  })
+
+  it('shows the badge only on nodes that can be entered', () => {
+    expect(badgeText(parent)).toBe('3 ›')
+    expect(badgeText(node('b', { kind: 'card', child_deck: null, child_count: 0, note_id: 2 }))).toBe('')
+    expect(badgeText(node('root', { kind: 'root', child_deck: 'D', child_count: 3 }))).toBe('')
+  })
+
+  it('never enters the root: a topic card root opens its card page', () => {
+    expect(tapAction(node('root', { kind: 'root', child_deck: 'D', child_count: 3, note_id: 9 }), true)).toEqual({ card: 9 })
+    expect(tapAction(node('root', { kind: 'root', child_deck: 'D', child_count: 3 }), true)).toBeNull()
+    expect(enterDeck(node('root', { kind: 'root', child_deck: 'D', child_count: 3 }))).toBeNull()
+  })
+})
+
+describe('nodeAt and isOnBadge', () => {
+  const box = { nodeWidth: 100, nodeHeight: 20 }
+  const nodes = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 0, y: 50 }]
+
+  it('finds the box under a point', () => {
+    expect(nodeAt(nodes, { x: 49, y: 9 }, box)?.id).toBe('a')
+    expect(nodeAt(nodes, { x: 0, y: 45 }, box)?.id).toBe('b')
+    expect(nodeAt(nodes, { x: 0, y: 25 }, box)).toBeNull()
+  })
+
+  it('treats the right edge of the box as the badge', () => {
+    expect(isOnBadge(nodes[0], { x: 50 - BADGE_HIT_WIDTH, y: 0 }, box)).toBe(true)
+    expect(isOnBadge(nodes[0], { x: 50 - BADGE_HIT_WIDTH - 1, y: 0 }, box)).toBe(false)
   })
 })
 

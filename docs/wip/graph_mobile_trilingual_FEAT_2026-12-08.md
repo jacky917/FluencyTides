@@ -7,7 +7,7 @@
 | **狀態** | 📝 計畫書討論中（方案 A＋C 已選定；§9 Q2–Q5 已決定，Q1 照建議） |
 | **範圍** | 知識圖譜頁（`/graph`）的樹狀圖譜（三語對話卡，handler `speaking_trilingual`）：手機版面（A）、大綱清單（C）、點擊／長按的行為、回上一頁還原位置 |
 | **不動** | 單字卡的力導向關聯圖（版面外框會一起受惠，點擊行為不變）；後端圖譜端點；三語卡的欄位修改（仍未開放）；卡片頁本身 |
-| **PR / 進度** | 分支 `feat/graph-mobile`；P1 完成（2026-12-08），P2、P3 未開始 |
+| **PR / 進度** | 分支 `feat/graph-mobile`；P1、P2 完成（2026-12-08），P3 未開始 |
 | **關聯文件** | `trilingual_topic_tree_FEAT_2026-11-22.md`（主題樹 D3：節點與畫法）；`graph_themes_FEAT_2026-11-22.md`（主題）；方案比較與手機示意圖：<https://claude.ai/artifact/NEhEFPQ8PkddyjUhzbkEGd> |
 
 ---
@@ -75,13 +75,14 @@
 | 根節點是牌組時 | 無 | 無 | — |
 
 - **桌機也套用同一套**（點擊＝卡片頁、右鍵＝詳情）：同一個功能在不同裝置行為不同會混淆，而且桌機用右鍵很自然（§9 Q1）。
-- 圖上的數字徽章改成「有子卡就顯示」（現在只在收起時顯示），點徽章範圍（框右側 40 單位）＝進入；`nodePointerAreaPaint` 照畫，點擊時用 `screen2GraphCoords` 換算座標判斷點在框身還是徽章。
+- 圖上的數字徽章改成「有子卡就顯示」（現在只在收起時顯示），點徽章範圍（框右側 44 單位，`BADGE_HIT_WIDTH`）＝進入；`nodePointerAreaPaint` 照畫，點擊時用 `screen2GraphCoords` 換算座標判斷點在框身還是徽章。
 - 清單每列三個區域：左側 ▸（列內展開／收起）、列身（點＝卡片頁、長按＝詳情）、右側數字（進入）。
 - 長按的細節：
   - 按住 500ms 觸發；移動超過 10px 或開始捲動就取消；觸發後吃掉接下來的 click。
   - 列與畫布加 `-webkit-touch-callout:none`、`user-select:none`，避免 iOS 跳出系統選單、選取文字；`contextmenu` 事件（Android 長按、滑鼠右鍵）也走同一個入口並去重。
   - 回饋：按住時列變暗，觸發時支援的裝置震動一下（`navigator.vibrate(10)`，iOS 沒有就略過）。
 - 共用一個 hook `useLongPress`（清單列用 pointer 事件；畫布在容器上掛 pointer 事件，以座標換算找節點，因為 force-graph 沒有長按事件）。
+- 任何按鍵按下都是新的一次：右鍵的 pointerdown 也會清掉上一次長按的去重，否則長按（或右鍵）過一次之後，下一次右鍵會被當成同一次而不開詳情。
 
 ### D5 跳到卡片頁
 - 圖譜節點只有 `note_id`，卡片頁要 `card` 才會直接顯示那張卡。比照劇情流程圖（`StoryLineDrawer.jumpToCards`）：點擊時先 `browseCards({ q: 'nid:<id>' })` 查卡片，用 `pickNoteCard` 選模板序號最小的那張，再 `navigate(cardPageUrl([noteId], cardId))`（push，一筆新的歷史）。
@@ -107,6 +108,7 @@
 - **圖**：縮放與中心點沿用 `lib/graphView.ts`（`readGraphView`／`writeGraphCamera`，鍵同 `graphViewScope`）；`TopicTreeGraph` 收 `initialCamera`，有記下的視角就不自動縮放。
 - **自動縮放只在範圍改變時做**：現在 `TopicTreeGraph` 在資料或大小一變就 fit，背景重新抓到的資料（內容沒變也是新物件）會把視角打回全貌。改成只在 `graphViewScope`＋層數改變、或使用者按「回到全貌」時才 fit。
 - 長按開的詳情是頁內視窗，關掉後位置本來就不動。
+- 實作細節：force-graph 換上資料後，若縮放仍等於它上次設的值（一開始是 1），會自己依節點數重新縮放（`onFinishUpdate`）。可讀縮放剛好是 100%，所以實際設成 1.0001 避開；取景延後 50ms 套用，計時器不隨 effect 清掉（同一範圍的大小變動不會取消還沒套上的取景）。取景前 force-graph 自己發的縮放事件不記。
 
 ### D8 大綱清單（方案 C）
 - 新元件 `features/graph-views/engines/topic-tree/render/TopicTreeList.tsx`，吃同一份 `TopicTreeData`；建樹用純函式（`core/outline.ts`，由 `nodes`／`links` 建出巢狀結構），沿用 `nodeAction`、`deckCrumbs`。
@@ -141,7 +143,7 @@
 - `features/graph-views/engines/topic-tree/core/outline.ts`（新）：建巢狀清單的純函式。
 - `features/graph-views/engines/topic-tree/render/TopicTreeGraph.tsx`：可讀縮放、`initialCamera`／`onCameraChange`、只在範圍改變時 fit、徽章點擊區、長按與右鍵（D3、D4、D7）。
 - `features/graph-views/engines/topic-tree/render/TopicTreeList.tsx`（新，D8）。
-- `hooks/useLongPress.ts`（新，D4）。
+- `features/graph-views/core/longPress.ts`、`useLongPress.ts`（新，D4；圖引擎不能 import 網站的 `hooks/`，放在引擎共用核心）。
 - `lib/cardJump.ts`（新，D5）；`lib/graphQuery.ts` 或新的 `lib/graphParams.ts`：網址參數的讀寫（D6）。
 
 ### Backend

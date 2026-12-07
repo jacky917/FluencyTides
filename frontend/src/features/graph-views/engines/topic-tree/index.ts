@@ -8,6 +8,7 @@
 export { MIN_TEXT_PX, TopicTreeGraph, topicTooltip, treeColors } from './render/TopicTreeGraph'
 export type { TopicTreeGraphProps } from './render/TopicTreeGraph'
 export {
+  BADGE_HIT_WIDTH,
   LEVEL_GAP,
   NARROW_MAX_WIDTH,
   NARROW_SPACING,
@@ -16,12 +17,16 @@ export {
   ROOT_ID,
   ROW_GAP,
   WIDE_SPACING,
+  badgeText,
   deckCrumbs,
+  enterDeck,
   isFolded,
+  isOnBadge,
   layoutTree,
   linkEnd,
-  nodeAction,
+  nodeAt,
+  tapAction,
   treeCamera,
 } from './core/layout'
-export type { TreeCamera, TreeFraming, TreePosition, TreeSpacing } from './core/layout'
+export type { TapAction, TreeCamera, TreeFraming, TreePosition, TreeSpacing } from './core/layout'
 export type { TopicTreeData, TopicTreeLink, TopicTreeNode } from './core/types'

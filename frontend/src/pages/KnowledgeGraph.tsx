@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect, type CSSProperties, type ReactNod
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ForceGraph2D from 'react-force-graph-2d'
 import { RefreshCw, Settings, Link as LinkIcon, Loader2, X, Maximize2, Minimize2, FolderTree, ChevronDown, ZoomIn, ZoomOut } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { useDeckStatus } from '../hooks/useDeckStatus'
@@ -10,13 +11,15 @@ import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { collectNodePositions, readGraphView, seedNodePositions, writeGraphCamera, writeGraphView } from '../lib/graphView'
 import { GRAPH_LAYOUT } from '../lib/pageLayouts'
+import { readGraphDeck, treeCameraScope, withGraphDeck } from '../lib/graphParams'
+import { findNoteCardUrl, prefetchNoteCards } from '../lib/cardJump'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
 import { cn } from '../lib/utils'
 import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
 import { CardDetailModal } from '../components/CardDetailModal'
-import { NARROW_MAX_WIDTH, TopicTreeGraph } from '@/features/graph-views/engines/topic-tree'
+import { NARROW_MAX_WIDTH, TopicTreeGraph, type TreeCamera } from '@/features/graph-views/engines/topic-tree'
 import type { GraphTheme } from '@/features/graph-views/core'
 import { useGraphTheme } from '../hooks/useGraphTheme'
 import { useStoryThemeList } from '../hooks/useStoryGame'
@@ -101,7 +104,25 @@ type PendingConfirm = Omit<ConfirmDialogProps, 'onCancel' | 'message'> & { messa
  */
 export default function KnowledgeGraph() {
   const defaultDeck = import.meta.env.VITE_DEFAULT_DECK || ALL_DECKS
-  const [selectedDeck, setSelectedDeck] = useLocalStorage('kg_selectedDeck', defaultDeck)
+  // 牌組放在網址（D6）：換牌組新增一筆歷史，瀏覽器的上一頁（手機返回手勢、滑鼠側鍵）回到上一個牌組，
+  // 從卡片頁回來也停在原本的牌組。網址沒有指定時（從側邊欄進來）用記住的牌組補上；記住的牌組跟著網址更新
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlDeck = readGraphDeck(searchParams)
+  const [storedDeck, setStoredDeck] = useLocalStorage('kg_selectedDeck', defaultDeck)
+  const selectedDeck = urlDeck === undefined ? storedDeck : (urlDeck ?? ALL_DECKS)
+  useEffect(() => {
+    if (urlDeck === undefined) {
+      setSearchParams((params) => withGraphDeck(params, storedDeck === ALL_DECKS ? null : storedDeck), { replace: true })
+    } else {
+      setStoredDeck(urlDeck ?? ALL_DECKS)
+    }
+    // 只跟著網址走；storedDeck 只在網址沒有牌組時讀一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlDeck])
+  const setSelectedDeck = (deck: string) => {
+    if (deck === selectedDeck) return
+    setSearchParams((params) => withGraphDeck(params, deck === ALL_DECKS ? null : deck))
+  }
   const [deckToggled, setDeckToggled] = useLocalStorage<Record<string, boolean>>('graph_deck_toggled', {})
   const panels = usePanelWidths(GRAPH_LAYOUT)
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null)
@@ -132,6 +153,23 @@ export default function KnowledgeGraph() {
 
   const queryClient = useQueryClient()
   const fgRef = useRef<any>();
+
+  // 點主題樹的卡片：查出卡片 id 後跳到卡片頁（D5，新增一筆歷史，上一頁回到這裡）；查詢中不能重複點
+  const navigate = useNavigate()
+  const [jumpingNote, setJumpingNote] = useState<number | null>(null)
+  const openCardPage = async (noteId: number) => {
+    if (jumpingNote !== null) return
+    setJumpingNote(noteId)
+    try {
+      const url = await findNoteCardUrl(queryClient, noteId)
+      if (url) navigate(url)
+      else toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，請重新整理圖譜。' })
+    } catch (err) {
+      toast.error('無法查詢卡片', { description: describeApiError(err).message })
+    } finally {
+      setJumpingNote(null)
+    }
+  }
   // 圖的容器（graphArea）會在版面模式切換、或載入／錯誤／空資料狀態切換時重新掛載；
   // 「回到上次的縮放與中心點」與「Adjust Graph Physics」兩個 effect 依它重跑，才會套到新的圖上
   const [graphAreaRef, graphSize, graphArea] = useElementSize()
@@ -214,6 +252,7 @@ export default function KnowledgeGraph() {
   const {
     data: graphData,
     isLoading,
+    isPlaceholderData,
     error: graphError,
   } = useQuery({
     queryKey: graphQueryKey(handlerName, selectedDeck, noteType, labelField, depth),
@@ -455,6 +494,17 @@ export default function KnowledgeGraph() {
   const expanded = isFullscreen || pseudoFullscreen
   // 窄螢幕的主題樹（可讀大小）才有「全貌」切換
   const narrowTree = treeGraph && graphSize.width > 0 && graphSize.width < NARROW_MAX_WIDTH
+  // 主題樹的視角（D7）：每個牌組、層數、窄版或一般版面分開記；改層數、新資料還沒回來（暫時顯示舊的樹）時先不取景、
+  // 不記，免得把舊樹的視角記到新的層數下
+  const treeScope = treeCameraScope(viewScope, treeDepth, narrowTree)
+  const treeInitialCamera = useMemo<TreeCamera | null>(() => {
+    const view = readGraphView(treeScope)
+    return view ? { zoom: view.zoom, x: view.center.x, y: view.center.y } : null
+  }, [treeScope])
+  const saveTreeCamera = (camera: TreeCamera) => {
+    if (isPlaceholderData) return
+    writeGraphCamera(treeScope, { zoom: camera.zoom, center: { x: camera.x, y: camera.y } })
+  }
 
   const graphPanel = (sideBySide: boolean) => (
     <Card
@@ -607,8 +657,14 @@ export default function KnowledgeGraph() {
                 height={graphSize.height || undefined}
                 fontScale={fontSizeMultiplier}
                 framing={narrowTree && treeOverview ? 'fit' : undefined}
-                onEnter={(deck) => setSelectedDeck(deck)}
-                onOpenNote={(noteId) => setSelectedNoteId(noteId)}
+                onEnter={setSelectedDeck}
+                onOpenCard={(noteId) => void openCardPage(noteId)}
+                onDetails={setSelectedNoteId}
+                onPressStart={(noteId) => prefetchNoteCards(queryClient, noteId)}
+                busyNoteId={jumpingNote}
+                cameraKey={isPlaceholderData ? null : treeScope}
+                initialCamera={treeInitialCamera}
+                onCameraChange={saveTreeCamera}
               />
               {narrowTree && (
                 <Button
