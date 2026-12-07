@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TopicTreeLink, TopicTreeNode } from './types'
-import { LEVEL_GAP, ROW_GAP, deckCrumbs, isFolded, layoutTree, nodeAction } from './layout'
+import { LEVEL_GAP, NARROW_SPACING, ROW_GAP, deckCrumbs, isFolded, layoutTree, nodeAction, treeCamera } from './layout'
 
 const node = (id: string, extra: Partial<TopicTreeNode> = {}): TopicTreeNode => ({ id, label: id, ...extra })
 const link = (source: string, target: string): TopicTreeLink => ({ source, target, label: 'child' })
@@ -70,5 +70,48 @@ describe('deckCrumbs', () => {
       { label: '日本語面接', deck: '日常會話::日本語面接' },
     ])
     expect(deckCrumbs(null)).toEqual([{ label: '全部牌組', deck: null }])
+  })
+})
+
+describe('layoutTree with narrow spacing', () => {
+  it('uses the given column and row gaps', () => {
+    const nodes = ['root', 'a', 'b'].map((id) => node(id))
+    const pos = layoutTree(nodes, [link('root', 'a'), link('root', 'b')], 'root', NARROW_SPACING)
+    expect(pos.get('a')).toEqual({ x: NARROW_SPACING.levelGap, y: 0 })
+    expect(pos.get('b')).toEqual({ x: NARROW_SPACING.levelGap, y: NARROW_SPACING.rowGap })
+  })
+})
+
+describe('treeCamera', () => {
+  const box = { nodeWidth: 100, nodeHeight: 20 }
+
+  it('returns null without nodes or size', () => {
+    expect(treeCamera([], box, 300, 300, 'fit')).toBeNull()
+    expect(treeCamera([{ x: 0, y: 0 }], box, 0, 300, 'fit')).toBeNull()
+  })
+
+  it('fits the whole tree, centred, at most 1.5x', () => {
+    // 寬 1100（-50…1050）、高 20：寬度決定縮放 (1000-64)/1100
+    const cam = treeCamera([{ x: 0, y: 0 }, { x: 1000, y: 0 }], box, 1000, 600, 'fit')!
+    expect(cam.zoom).toBeCloseTo(936 / 1100)
+    expect(cam).toMatchObject({ x: 500, y: 0 })
+    expect(treeCamera([{ x: 0, y: 0 }], box, 1000, 600, 'fit')!.zoom).toBe(1.5)
+  })
+
+  it('reads at 100% from the top-left when the tree does not fit', () => {
+    // 樹 -50…450 × -10…290，畫布 300×200：兩個方向都放不下
+    const cam = treeCamera([{ x: 0, y: 0 }, { x: 400, y: 280 }], box, 300, 200, 'readable')!
+    expect(cam).toEqual({ zoom: 1, x: -50 + 150 - 12, y: -10 + 100 - 12 })
+  })
+
+  it('centres the direction that fits at 100%', () => {
+    // 樹高 20 放得下、寬 500 放不下
+    const cam = treeCamera([{ x: 0, y: 0 }, { x: 400, y: 0 }], box, 300, 200, 'readable')!
+    expect(cam).toEqual({ zoom: 1, x: -50 + 150 - 12, y: 0 })
+  })
+
+  it('is the fit framing when the whole tree fits at 100% or more', () => {
+    const points = [{ x: 0, y: 0 }, { x: 100, y: 0 }]
+    expect(treeCamera(points, box, 375, 600, 'readable')).toEqual(treeCamera(points, box, 375, 600, 'fit'))
   })
 })

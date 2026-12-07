@@ -9,15 +9,19 @@ export { MIN_TEXT_PX, TopicTreeGraph, topicTooltip, treeColors } from './render/
 export type { TopicTreeGraphProps } from './render/TopicTreeGraph'
 export {
   LEVEL_GAP,
+  NARROW_MAX_WIDTH,
+  NARROW_SPACING,
   NODE_HEIGHT,
   NODE_WIDTH,
   ROOT_ID,
   ROW_GAP,
+  WIDE_SPACING,
   deckCrumbs,
   isFolded,
   layoutTree,
   linkEnd,
   nodeAction,
+  treeCamera,
 } from './core/layout'
-export type { TreePosition } from './core/layout'
+export type { TreeCamera, TreeFraming, TreePosition, TreeSpacing } from './core/layout'
 export type { TopicTreeData, TopicTreeLink, TopicTreeNode } from './core/types'

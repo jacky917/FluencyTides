@@ -5,7 +5,9 @@
  *
  * 顏色、字型與背景圖都取自圖主題（`graph-views/core/theme.ts`，`docs/wip/graph_themes_FEAT_2026-11-22.md` D2），
  * 和劇情流程圖共用同一套主題；主題的 `theme.css` 只認劇情流程圖的元素，canvas 用不到。
- * 座標由 `layoutTree` 固定算好（不跑力導向排版、不能拖曳），資料或大小一換就縮放到整張圖都看得到。
+ * 座標由 `layoutTree` 固定算好（不跑力導向排版、不能拖曳），資料或大小一換就重新取景：一般寬度縮放到整張圖都看得到；
+ * 畫布窄於 {@link NARROW_MAX_WIDTH}（手機）時改用窄版版面、縮放 100% 從左上角開始，字才讀得到
+ * （`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D3）。
  *
  * The topic tree graph: a left-to-right tree with fixed coordinates, coloured by the shared graph theme;
  * clicking a node with children enters its deck, clicking a card without children opens it.
@@ -14,7 +16,17 @@
 import { useEffect, useMemo, useRef } from 'react'
 import ForceGraph2D from 'react-force-graph-2d'
 import type { GraphTheme } from '../../../core/theme'
-import { NODE_HEIGHT, NODE_WIDTH, isFolded, layoutTree, linkEnd, nodeAction } from '../core/layout'
+import {
+  NARROW_MAX_WIDTH,
+  NARROW_SPACING,
+  WIDE_SPACING,
+  isFolded,
+  layoutTree,
+  linkEnd,
+  nodeAction,
+  treeCamera,
+  type TreeFraming,
+} from '../core/layout'
 import type { TopicTreeData, TopicTreeNode } from '../core/types'
 
 /** 畫布上的節點：資料的節點加上固定座標。A drawn node, with fixed coordinates. */
@@ -87,6 +99,11 @@ export interface TopicTreeGraphProps {
   onOpenNote: (noteId: number) => void
   /** 文字大小倍率（頁面的字級設定）。The font size multiplier. */
   fontScale?: number
+  /**
+   * 取景方式；省略時窄螢幕為 `readable`、一般寬度為 `fit`（窄螢幕的「看全貌」傳 `fit`）。
+   * The framing; by default readable on narrow canvases and fit otherwise.
+   */
+  framing?: TreeFraming
 }
 
 /**
@@ -110,6 +127,7 @@ export function TopicTreeGraph({
   onEnter,
   onOpenNote,
   fontScale = 1,
+  framing,
 }: TopicTreeGraphProps) {
   // react-force-graph 沒有提供 ref 的型別
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -117,8 +135,14 @@ export function TopicTreeGraph({
   const colors = treeColors(theme)
   const font = theme.fonts.node ?? 'sans-serif'
 
+  // 窄螢幕用窄版版面（還沒量到大小時先當一般寬度）
+  const narrow = width !== undefined && width > 0 && width < NARROW_MAX_WIDTH
+  const spacing = narrow ? NARROW_SPACING : WIDE_SPACING
+  const { nodeWidth, nodeHeight } = spacing
+  const view: TreeFraming = framing ?? (narrow ? 'readable' : 'fit')
+
   const data = useMemo(() => {
-    const positions = layoutTree(graph.nodes, graph.links)
+    const positions = layoutTree(graph.nodes, graph.links, undefined, spacing)
     const nodes: DrawnNode[] = graph.nodes
       .filter((node) => positions.has(node.id))
       .map((node) => {
@@ -130,26 +154,19 @@ export function TopicTreeGraph({
       .filter((link) => drawn.has(linkEnd(link.source)) && drawn.has(linkEnd(link.target)))
       .map((link) => ({ ...link }))
     return { nodes, links }
-  }, [graph])
+  }, [graph, spacing])
 
-  // 換資料（換牌組、改層數）或改變大小後，縮放到整張圖都看得到。zoomToFit 只看節點中心點、不知道框有多寬，
-  // 所以自己用框的範圍算：縮放取寬高都放得下的倍率（最大 1.5 倍，節點少時不會放得過大），中心對準整張圖的中心
+  // 換資料（換牌組、改層數）、改變大小或換取景方式後重新取景（見 `treeCamera`）
   useEffect(() => {
-    if (!width || !height || data.nodes.length === 0) return
-    const xs = data.nodes.map((node) => node.x)
-    const ys = data.nodes.map((node) => node.y)
-    const left = Math.min(...xs) - NODE_WIDTH / 2
-    const right = Math.max(...xs) + NODE_WIDTH / 2
-    const top = Math.min(...ys) - NODE_HEIGHT / 2
-    const bottom = Math.max(...ys) + NODE_HEIGHT / 2
-    const padding = 32
-    const zoom = Math.min(1.5, (width - 2 * padding) / (right - left), (height - 2 * padding) / (bottom - top))
+    if (!width || !height) return
+    const camera = treeCamera(data.nodes, spacing, width, height, view)
+    if (!camera) return
     const timer = window.setTimeout(() => {
-      fgRef.current?.zoom(zoom, 300)
-      fgRef.current?.centerAt((left + right) / 2, (top + bottom) / 2, 300)
+      fgRef.current?.zoom(camera.zoom, 300)
+      fgRef.current?.centerAt(camera.x, camera.y, 300)
     }, 50)
     return () => window.clearTimeout(timer)
-  }, [data, width, height])
+  }, [data, spacing, view, width, height])
 
   return (
     <ForceGraph2D
@@ -167,9 +184,9 @@ export function TopicTreeGraph({
       nodeCanvasObject={(raw: any, ctx: CanvasRenderingContext2D, globalScale: number) => {
         const node = raw as DrawnNode
         const style = node.kind === 'deck' ? colors.deck : colors.card
-        const left = node.x - NODE_WIDTH / 2
-        const top = node.y - NODE_HEIGHT / 2
-        roundRect(ctx, left, top, NODE_WIDTH, NODE_HEIGHT, 7)
+        const left = node.x - nodeWidth / 2
+        const top = node.y - nodeHeight / 2
+        roundRect(ctx, left, top, nodeWidth, nodeHeight, 7)
         ctx.fillStyle = style.fill
         ctx.fill()
         ctx.setLineDash(node.kind === 'deck' ? [4, 3] : [])
@@ -185,11 +202,11 @@ export function TopicTreeGraph({
         ctx.textAlign = 'left'
         ctx.textBaseline = 'middle'
         ctx.fillStyle = style.text
-        const room = NODE_WIDTH - 20 - (badge ? badgeWidth + 6 : 0)
+        const room = nodeWidth - 20 - (badge ? badgeWidth + 6 : 0)
         ctx.fillText(fitText(ctx, node.label ?? node.id, room), left + 10, node.y)
 
         if (badge) {
-          const bx = left + NODE_WIDTH - 8 - badgeWidth
+          const bx = left + nodeWidth - 8 - badgeWidth
           roundRect(ctx, bx, node.y - 9, badgeWidth, 18, 9)
           ctx.fillStyle = colors.badge.fill
           ctx.fill()
@@ -203,7 +220,7 @@ export function TopicTreeGraph({
       nodePointerAreaPaint={(raw: any, color: string, ctx: CanvasRenderingContext2D) => {
         const node = raw as DrawnNode
         ctx.fillStyle = color
-        ctx.fillRect(node.x - NODE_WIDTH / 2, node.y - NODE_HEIGHT / 2, NODE_WIDTH, NODE_HEIGHT)
+        ctx.fillRect(node.x - nodeWidth / 2, node.y - nodeHeight / 2, nodeWidth, nodeHeight)
       }}
       linkCanvasObjectMode={() => 'replace'}
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -212,8 +229,8 @@ export function TopicTreeGraph({
         const target = link.target as DrawnNode
         if (typeof source !== 'object' || typeof target !== 'object') return
         // 從父節點框的右緣畫到子節點框的左緣，中間是 S 形曲線
-        const x1 = source.x + NODE_WIDTH / 2
-        const x2 = target.x - NODE_WIDTH / 2
+        const x1 = source.x + nodeWidth / 2
+        const x2 = target.x - nodeWidth / 2
         const mid = (x1 + x2) / 2
         ctx.beginPath()
         ctx.moveTo(x1, source.y)

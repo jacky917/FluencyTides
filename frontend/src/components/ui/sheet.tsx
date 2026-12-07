@@ -39,17 +39,21 @@ function SheetOverlay({ className, ...props }: React.ComponentProps<typeof Sheet
 /**
  * Sheet 的內容（含遮罩與右上角的關閉鈕）。The sheet content with its backdrop.
  * @param props.side - 從哪一邊滑出。The edge it slides from.
+ * @param props.container - 掛在哪個元素裡；省略為 `document.body`。全螢幕時要掛在被放大的元素裡才看得到。
+ *   The element to portal into; `document.body` when omitted.
  */
 function SheetContent({
   className,
   children,
   side = "right",
+  container,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
+  container?: HTMLElement | null
 }) {
   return (
-    <SheetPrimitive.Portal>
+    <SheetPrimitive.Portal container={container ?? undefined}>
       <SheetOverlay />
       <SheetPrimitive.Content
         data-slot="sheet-content"

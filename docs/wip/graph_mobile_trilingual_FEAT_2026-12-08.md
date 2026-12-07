@@ -7,7 +7,7 @@
 | **狀態** | 📝 計畫書討論中（方案 A＋C 已選定；§9 Q2–Q5 已決定，Q1 照建議） |
 | **範圍** | 知識圖譜頁（`/graph`）的樹狀圖譜（三語對話卡，handler `speaking_trilingual`）：手機版面（A）、大綱清單（C）、點擊／長按的行為、回上一頁還原位置 |
 | **不動** | 單字卡的力導向關聯圖（版面外框會一起受惠，點擊行為不變）；後端圖譜端點；三語卡的欄位修改（仍未開放）；卡片頁本身 |
-| **PR / 進度** | 分支 `feat/graph-mobile`；P1 實作中 |
+| **PR / 進度** | 分支 `feat/graph-mobile`；P1 完成（2026-12-08），P2、P3 未開始 |
 | **關聯文件** | `trilingual_topic_tree_FEAT_2026-11-22.md`（主題樹 D3：節點與畫法）；`graph_themes_FEAT_2026-11-22.md`（主題）；方案比較與手機示意圖：<https://claude.ai/artifact/NEhEFPQ8PkddyjUhzbkEGd> |
 
 ---

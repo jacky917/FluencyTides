@@ -16,6 +16,29 @@ export const ROW_GAP = 52
 export const NODE_WIDTH = 170
 export const NODE_HEIGHT = 34
 
+/** 版面的間距與框的大小（圖的座標單位）。Spacing and box size, in graph units. */
+export interface TreeSpacing {
+  /** 一欄的寬度。The column width. */
+  levelGap: number
+  /** 一列的高度。The row height. */
+  rowGap: number
+  nodeWidth: number
+  nodeHeight: number
+}
+
+/** 一般寬度的版面。The default spacing. */
+export const WIDE_SPACING: TreeSpacing = Object.freeze({ levelGap: LEVEL_GAP, rowGap: ROW_GAP, nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT })
+
+/**
+ * 窄螢幕（手機）的版面（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D3）：框窄一點、欄距短一點，
+ * 縮放 100% 時根節點與第一層的子節點剛好放得進 375px 寬的手機。
+ * The narrow-screen spacing: at 100% the root and its children fit a 375px phone.
+ */
+export const NARROW_SPACING: TreeSpacing = Object.freeze({ levelGap: 170, rowGap: 46, nodeWidth: 140, nodeHeight: 34 })
+
+/** 畫布寬度小於這個值（px）時用窄版版面與可讀縮放。Below this canvas width the narrow layout is used. */
+export const NARROW_MAX_WIDTH = 600
+
 /** 根節點的 id（後端 `topic_tree.build_graph`）。The root node id. */
 export const ROOT_ID = 'root'
 
@@ -39,9 +62,16 @@ export function linkEnd(end: TopicTreeLink['source'] | { id: string }): string {
  * @param nodes - 節點。The nodes.
  * @param links - 父指向子的連線，順序就是子節點由上到下的順序。Parent-to-child links, in display order.
  * @param rootId - 根節點 id。The root id.
+ * @param spacing - 欄距與列距；省略為一般寬度。The spacing; the default when omitted.
  * @returns id → 座標。Positions by node id.
  */
-export function layoutTree(nodes: TopicTreeNode[], links: TopicTreeLink[], rootId: string = ROOT_ID): Map<string, TreePosition> {
+export function layoutTree(
+  nodes: TopicTreeNode[],
+  links: TopicTreeLink[],
+  rootId: string = ROOT_ID,
+  spacing: Pick<TreeSpacing, 'levelGap' | 'rowGap'> = WIDE_SPACING,
+): Map<string, TreePosition> {
+  const { levelGap, rowGap } = spacing
   const known = new Set(nodes.map((node) => node.id))
   const children = new Map<string, string[]>()
   for (const link of links) {
@@ -56,16 +86,16 @@ export function layoutTree(nodes: TopicTreeNode[], links: TopicTreeLink[], rootI
   // 深度優先：葉節點依序佔一列，父節點放在子節點的中間；已放過的節點不再走（防止資料有環）
   const place = (id: string, level: number): number => {
     const kids = (children.get(id) ?? []).filter((kid) => !positions.has(kid) && kid !== id)
-    positions.set(id, { x: level * LEVEL_GAP, y: 0 })
+    positions.set(id, { x: level * levelGap, y: 0 })
     if (kids.length === 0) {
-      const y = row * ROW_GAP
+      const y = row * rowGap
       row += 1
-      positions.set(id, { x: level * LEVEL_GAP, y })
+      positions.set(id, { x: level * levelGap, y })
       return y
     }
     const ys = kids.map((kid) => place(kid, level + 1))
     const y = (ys[0] + ys[ys.length - 1]) / 2
-    positions.set(id, { x: level * LEVEL_GAP, y })
+    positions.set(id, { x: level * levelGap, y })
     return y
   }
   place(rootId, 0)
@@ -109,4 +139,61 @@ export function deckCrumbs(deck: string | null): { label: string; deck: string |
   const parts = deck.split('::')
   parts.forEach((part, index) => crumbs.push({ label: part, deck: parts.slice(0, index + 1).join('::') }))
   return crumbs
+}
+
+/** 鏡頭：縮放倍率與畫面中心對準的圖座標。The zoom and the graph point at the view centre. */
+export interface TreeCamera {
+  zoom: number
+  x: number
+  y: number
+}
+
+/**
+ * 鏡頭的兩種取景：`fit` 整棵樹放得下（最大 1.5 倍）；`readable` 縮放 100%、從左上角開始，放不下的部分拖曳去看
+ * （整棵樹在 100% 以上就放得下時和 `fit` 相同）。
+ * The two framings: the whole tree, or 100% from the top-left corner.
+ */
+export type TreeFraming = 'fit' | 'readable'
+
+/** `fit` 時四周留的空白（px）。The margin of the fit framing. */
+const FIT_PADDING = 32
+/** `readable` 時左上角留的空白（px）。The margin of the readable framing. */
+const READABLE_PADDING = 12
+
+/**
+ * 算出鏡頭（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D3）。react-force-graph 的 `zoomToFit` 只看
+ * 節點中心點、不知道框有多寬，所以用框的範圍自己算。
+ * Computes the camera from the boxes' extent.
+ * @param positions - 節點框的中心。The box centres.
+ * @param spacing - 框的大小。The box size.
+ * @param width - 畫布寬度（px）。The canvas width.
+ * @param height - 畫布高度（px）。The canvas height.
+ * @param framing - 取景方式。The framing.
+ * @returns 鏡頭；沒有節點或畫布沒有大小時為 null。The camera, or null.
+ */
+export function treeCamera(
+  positions: TreePosition[],
+  spacing: Pick<TreeSpacing, 'nodeWidth' | 'nodeHeight'>,
+  width: number,
+  height: number,
+  framing: TreeFraming,
+): TreeCamera | null {
+  if (positions.length === 0 || width <= 0 || height <= 0) return null
+  const xs = positions.map((p) => p.x)
+  const ys = positions.map((p) => p.y)
+  const left = Math.min(...xs) - spacing.nodeWidth / 2
+  const right = Math.max(...xs) + spacing.nodeWidth / 2
+  const top = Math.min(...ys) - spacing.nodeHeight / 2
+  const bottom = Math.max(...ys) + spacing.nodeHeight / 2
+  const fitZoom = Math.min(1.5, (width - 2 * FIT_PADDING) / (right - left), (height - 2 * FIT_PADDING) / (bottom - top))
+  const centred = { x: (left + right) / 2, y: (top + bottom) / 2 }
+  if (framing === 'fit' || fitZoom >= 1) return { zoom: fitZoom, ...centred }
+  // 100%：放得下的方向置中，放不下的方向從左（上）邊開始
+  const fitsWidth = right - left + 2 * READABLE_PADDING <= width
+  const fitsHeight = bottom - top + 2 * READABLE_PADDING <= height
+  return {
+    zoom: 1,
+    x: fitsWidth ? centred.x : left + width / 2 - READABLE_PADDING,
+    y: fitsHeight ? centred.y : top + height / 2 - READABLE_PADDING,
+  }
 }
