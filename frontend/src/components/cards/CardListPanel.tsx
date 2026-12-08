@@ -112,7 +112,7 @@ interface CardListPanelProps {
  * 卡片清單面板（`docs/wip/cards_page_revamp_FEAT_2026-11-23.md` D5）。標題區由上到下：麵包屑與「＋」建卡按鈕
  * → 牌組條件列（卡片類型、筆記類型、層數，與知識圖譜共用）→ 欄位搜尋（卡片類型開放時）→ Anki 語法 → 張數。
  * 疊成一欄（手機，`scrollable` 為 false）時拆成兩個區塊：篩選條件收成一列（和牌組選擇一樣，點開才展開，送出
- * 搜尋後收起），清單與麵包屑、「＋」、張數是另一個區塊。
+ * 搜尋後收起），清單與「＋」、張數是另一個區塊（牌組已顯示在牌組區塊，不再放麵包屑）。
  * 清單每張顯示完整文字，放不下兩行時才由 CSS 截斷；「＋」在右欄打開建卡表單
  * （`docs/archive/card_list_create_FEAT_2026-10-30.md` D6）。
  * 「卡片」樣式（`style`，`outline_shared_component` D5、D8）列尾畫學習狀態；三語牌組沒有搜尋條件時改用
@@ -212,27 +212,28 @@ export function CardListPanel({
     </form>
   )
 
+  const createButton = (
+    <Button
+      type="button"
+      size="icon"
+      variant="outline"
+      // 建卡畫面開著時（aria-pressed）是淡藍底，和牌組樹的新增按鈕一致
+      className={cn('h-8 w-8 shrink-0', TINT_PRESSED_OUTLINE)}
+      aria-pressed={creating}
+      // 名稱固定，開關狀態由 aria-pressed 表達；提示文字說明再按一次會關閉
+      aria-label="在這個牌組建立卡片"
+      title={creating ? '在這個牌組建立卡片（再按一次關閉）' : '在這個牌組建立卡片'}
+      onClick={onToggleCreate}
+    >
+      <Plus className="h-4 w-4" />
+    </Button>
+  )
   const crumbsRow = (
-    <>
-      {/* 牌組名很長時換行，「＋」固定在右上角不被擠掉 */}
-      <div className="flex items-start justify-between gap-2">
-        <DeckCrumbs deck={deck} onDeck={onDeck} missing={deckMissing} className="pt-1.5" />
-        <Button
-          type="button"
-          size="icon"
-          variant="outline"
-          // 建卡畫面開著時（aria-pressed）是淡藍底，和牌組樹的新增按鈕一致
-          className={cn('h-8 w-8 shrink-0', TINT_PRESSED_OUTLINE)}
-          aria-pressed={creating}
-          // 名稱固定，開關狀態由 aria-pressed 表達；提示文字說明再按一次會關閉
-          aria-label="在這個牌組建立卡片"
-          title={creating ? '在這個牌組建立卡片（再按一次關閉）' : '在這個牌組建立卡片'}
-          onClick={onToggleCreate}
-        >
-          <Plus className="h-4 w-4" />
-        </Button>
-      </div>
-    </>
+    // 牌組名很長時換行，「＋」固定在右上角不被擠掉
+    <div className="flex items-start justify-between gap-2">
+      <DeckCrumbs deck={deck} onDeck={onDeck} missing={deckMissing} className="pt-1.5" />
+      {createButton}
+    </div>
   )
   const filterControls = (
     <>
@@ -429,9 +430,13 @@ export function CardListPanel({
         </StackedPicker>
         {/* data-card-list-panel／data-card-list：卡片頁的「回到清單」靠它們找到清單與選取的卡片 */}
         <Card ref={panelRef} data-card-list-panel>
-          <CardHeader className="space-y-3 pb-2">
-            {crumbsRow}
-            {countLine}
+          {/* 牌組已經顯示在上面的牌組區塊，這裡不放麵包屑：只有張數與「＋」 */}
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 pb-2">
+            <div className="min-w-0 space-y-1">
+              {deckMissing && <p className="text-sm text-destructive">這個牌組已不存在，請重新選擇</p>}
+              {countLine}
+            </div>
+            {createButton}
           </CardHeader>
           <CardContent className="space-y-2 text-sm">{listBody}</CardContent>
         </Card>
