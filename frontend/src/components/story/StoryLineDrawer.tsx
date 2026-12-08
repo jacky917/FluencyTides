@@ -37,6 +37,7 @@ import { useVoicePlayer } from '../../hooks/useVoicePlayer'
 import { describeApiError } from '../../lib/apiError'
 import { autoLineAction, autoNextNode, autoWaitMs, nextAutoStep } from '../../lib/storyAudio'
 import { bgmTooltip, bgmTrackTitle, bgmTracks, lineTrack } from '../../lib/storyBgm'
+import { withCardFullView } from '../../lib/cardBrowse'
 import { cardPageUrl } from '../../lib/storyParams'
 import { cn } from '../../lib/utils'
 import { FIELD_FOCUS } from '../../lib/interactionStyles'
@@ -341,7 +342,8 @@ export function StoryLineDrawer({
     try {
       // 後端只給 note id（不依賴 Anki）；這裡才查 card id，Anki 沒開時才會失敗
       const page = await FluencyTidesAPI.browseCards({ q: `nid:${card.note_ids.join(',')}`, pageSize: 50 })
-      navigate(cardPageUrl(card.note_ids, page.cards[0]?.card_id))
+      // 帶上全螢幕看卡標記：手機的卡片頁清單下方沒有卡面，直接打開看卡畫面；電腦並排時這個標記不起作用
+      navigate(withCardFullView(cardPageUrl(card.note_ids, page.cards[0]?.card_id)))
     } catch (e) {
       toast.error(`無法查詢卡片：${describeApiError(e).message}`)
     } finally {

@@ -17,10 +17,10 @@
  * 切換版面模式會重新掛載面板，所以面板的狀態（牌組展開、搜尋草稿、筆記欄位視窗）放在這一層；
  * 建卡表單的草稿本來就存在 sessionStorage，重新掛載也還在。
  *
- * 手機（疊成一欄）上從清單或 `/graph` 點卡片（網址帶 `view=card`），卡面改在全螢幕的看卡畫面顯示，像打開
- * Anki 一樣蓋住整個網站（`docs/wip/outline_shared_component_FEAT_2026-12-08.md` D7）：新增一筆歷史，右滑或
- * 返回鍵回到清單；清單在底下一直掛著，展開狀態與捲動位置不變。不另外加返回按鈕，只有讀不到卡片時給
- * 「回到清單」。電腦照舊在右欄顯示。
+ * 手機（疊成一欄）上清單下方沒有卡面：從清單、`/graph`、劇情線點卡片（網址帶 `view=card`），卡面在全螢幕的
+ * 看卡畫面顯示，像打開 Anki 一樣從右邊滑入、蓋住整個網站（`docs/wip/outline_shared_component_FEAT_2026-12-08.md`
+ * D7）：新增一筆歷史，畫面任何地方右滑或按返回鍵都回到清單；清單在底下一直掛著，展開狀態與捲動位置不變。
+ * 不另外加返回按鈕，只有讀不到卡片時給「回到清單」。電腦照舊在右欄顯示。
  *
  * This page only provides the panels; the shared SplitLayout arranges them,
  * and navigation and panel widths live in their own hooks. On a phone a card opens in a full-screen view
@@ -195,9 +195,14 @@ export default function Cards() {
           resizable: 'viewer',
           render: (sideBySide, className) =>
             fullView ? (
-              // 蓋住整個網站（側欄、頂端列、頁首），高度為可見視窗；對話框（z-50 以上）與提示仍在它上面
+              // 蓋住整個網站（側欄、頂端列、頁首），高度為可見視窗；對話框（z-50 以上）與提示仍在它上面。
+              // 打開時從右邊滑入（減少動態效果時不動畫）。捲動的連鎖只擋上下：左右也擋的話，瀏覽器的
+              // 左右滑動返回上一頁只剩卡面（iframe）上有效
               createPortal(
-                <div className="fixed inset-0 z-40 h-[100dvh] overscroll-contain bg-background" data-card-full-view>
+                <div
+                  className="fixed inset-0 z-40 h-[100dvh] overscroll-y-contain bg-background animate-in slide-in-from-right duration-200 ease-out motion-reduce:animate-none"
+                  data-card-full-view
+                >
                   {/* sideBySide 借用它「填滿高度、自己捲動」的排法（不是真的和清單並排） */}
                   <CardViewPanel
                     sideBySide
@@ -227,9 +232,10 @@ export default function Cards() {
                 scrolledRef={scrolledCreateRef}
                 deck={nav.deck}
                 onClose={nav.closeCreate}
-                onViewCreated={nav.showCreated}
+                onViewCreated={(noteIds) => void nav.showCreated(noteIds, stacked)}
               />
-            ) : (
+            ) : stacked ? null : (
+              // 手機（疊成一欄）清單下方不放卡面：點卡片進全螢幕看卡畫面
               <CardViewPanel
                 sideBySide={sideBySide}
                 className={className}
