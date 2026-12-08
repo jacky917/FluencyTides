@@ -127,10 +127,11 @@ const deckId = (node: DeckNode): string => node.fullName
  */
 
 /**
- * 展開箭頭的寬度；沒有子牌組的節點、新增牌組的輸入列留同樣寬的空位，名稱才對齊。
- * The width of the expand chevron, also used by the spacers that keep names aligned.
+ * 展開箭頭的寬度；沒有子牌組的節點、新增牌組的輸入列留同樣寬的空位，名稱才對齊。滑鼠時也有 28px 寬，
+ * 箭頭不會貼在最左邊、比較好點。
+ * The width of the expand chevron, also used by the spacers that keep names aligned; 28px with a mouse.
  */
-const CHEVRON_SLOT = 'inline-block w-[18px] shrink-0 pointer-coarse:w-8'
+const CHEVRON_SLOT = 'inline-block w-7 shrink-0 pointer-coarse:w-8'
 
 /** 分類節點（Anki 裡沒有這個牌組）的說明。The explanation of a category node. */
 const CATEGORY_HINT = 'Anki 裡沒有這個牌組，只是分類'
@@ -381,8 +382,6 @@ export function DeckTreePanel({
               open={state.open}
               style={style}
               look={look}
-              // 電腦上點整列（不只箭頭）也會展開：手機上選了牌組牌組樹就收起來，看不到展開
-              expandOnSelect={device === 'desktop'}
               selected={selected}
               onToggle={(name, open) => onToggled((prev) => ({ ...prev, [name]: open }))}
               onSelect={onSelect}
@@ -409,11 +408,6 @@ interface DeckRowProps {
   style: Readonly<DeckTreeStyle>
   /** 外觀（`lib/deckTreeLooks.ts`；「一層一層進入」不用這個元件）。The look. */
   look: Exclude<DeckTreeLook, 'tiles'>
-  /**
-   * 點名稱時也展開或收合：還沒選取時選取並展開，已經選取時切換展開。
-   * Clicking the name also expands: selects and opens, or toggles when already selected.
-   */
-  expandOnSelect: boolean
   selected: string | null
   onToggle: (fullName: string, open: boolean) => void
   onSelect: (deck: string) => void
@@ -441,7 +435,6 @@ function DeckRow({
   open,
   style,
   look,
-  expandOnSelect,
   selected,
   onToggle,
   onSelect,
@@ -467,7 +460,7 @@ function DeckRow({
       type="button"
       className={cn(
         CHEVRON_SLOT,
-        'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10',
+        'flex h-7 items-center justify-center rounded-md hover:bg-accent pointer-coarse:h-10',
         onSolid && 'hover:bg-white/15',
       )}
       style={look === 'plain' ? { marginLeft: indentPx } : undefined}
@@ -488,11 +481,7 @@ function DeckRow({
         inherit={look !== 'plain'}
         className={cn(look === 'groups' && depth === 0 && 'font-semibold')}
         icon={hasFolderIcon(look) ? <DeckFolderIcon look={look} category={!node.exists} onSolid={onSolid} /> : undefined}
-        onClick={() => {
-          // 已經選取的牌組再點一次才收合，點別的牌組不會把它原本展開的子牌組收起來
-          if (expandOnSelect && hasChildren) onToggle(node.fullName, active ? !open : true)
-          onSelect(node.fullName)
-        }}
+        onClick={() => onSelect(node.fullName)}
       />
       {showCount &&
         (hasFolderIcon(look) ? (
