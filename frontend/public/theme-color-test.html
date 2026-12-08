@@ -4,73 +4,91 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#ffffff" />
-    <title>頂端顏色測試</title>
+    <title>頂端顏色測試 2</title>
     <!--
-      暫時的測試頁：找出 iOS Chrome 在網頁中途換 theme-color 時，哪種做法能讓頂端（狀態列後面）跟著換色。
-      測完就刪掉。Temporary page: which trick makes Chrome on iOS repaint the top bar after a theme-color change.
+      暫時的測試頁（第二輪）：第一輪單純改 theme-color 就有效，正式站卻無效。正式站多了兩樣東西：換主題包在
+      View Transition 裡、頂端有半透明加模糊的 sticky 標題列。這輪分開測，找出是哪一個。測完就刪掉。
+      Temporary page, round 2: is it the view transition or the translucent sticky header?
     -->
     <style>
-      :root { color-scheme: light; }
-      html, body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.5 -apple-system, sans-serif; }
-      html { --bg: #ffffff; --fg: #020817; }
-      html.dark { --bg: #020817; --fg: #f8fafc; color-scheme: dark; }
+      :root { color-scheme: light; --bg: 255 255 255; --fg: #020817; }
+      html.dark { color-scheme: dark; --bg: 2 8 23; --fg: #f8fafc; }
+      html, body { margin: 0; background: rgb(var(--bg)); color: var(--fg); font: 17px/1.5 -apple-system, sans-serif; }
+      header { position: sticky; top: 0; z-index: 20; height: 48px; display: flex; align-items: center; padding: 0 16px;
+        border-bottom: 1px solid #64748b; background: rgb(var(--bg) / 0.95); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+      html.no-header header { display: none; }
       main { padding: 16px; }
       button { display: block; width: 100%; margin: 10px 0; padding: 14px; font-size: 17px; text-align: left;
         border: 1px solid #64748b; border-radius: 10px; background: transparent; color: inherit; }
       #log { margin-top: 16px; font-size: 14px; white-space: pre-wrap; opacity: 0.8; }
+      .filler { height: 60vh; }
     </style>
-    <script>
-      // 重新整理（F）後維持上次的顏色：先套用再顯示
-      if (sessionStorage.getItem('tct_dark') === '1') {
-        document.documentElement.classList.add('dark')
-        document.querySelector('meta[name="theme-color"]').setAttribute('content', '#020817')
-      }
-    </script>
   </head>
   <body>
+    <header>FluencyTides（模擬正式站的標題列）</header>
     <main>
-      <h1>頂端顏色測試</h1>
-      <p>每個按鈕都會切換亮／暗，再用不同方法提醒瀏覽器。看最上面狀態列後面那一塊有沒有<strong>立刻</strong>跟著換色，記下有效的字母。</p>
-      <button data-way="A">A 只改 theme-color</button>
-      <button data-way="B">B 改 + replaceState（目前正式站的做法）</button>
-      <button data-way="C">C 改 + pushState 再 history.back()</button>
-      <button data-way="D">D 改 + 換網址的 #（location.replace）</button>
-      <button data-way="E">E 改 + 移除舊的 meta、插入新的 meta</button>
-      <button data-way="F">F 改 + 重新整理（對照組）</button>
+      <h1>頂端顏色測試 2</h1>
+      <p id="support"></p>
+      <p>每個按鈕都切換一次亮／暗。看最上面狀態列後面那一塊有沒有<strong>立刻</strong>跟著換色，記下有效的字母。</p>
+      <button data-way="G">G 直接切換（有標題列）</button>
+      <button data-way="H">H 在 View Transition 裡切換（正式站的做法）</button>
+      <button data-way="I">I View Transition，動畫結束後才改 theme-color</button>
+      <button data-way="J">J View Transition，結束後再 pushState + back</button>
+      <button data-way="K">K 拿掉標題列，直接切換</button>
       <div id="log"></div>
+      <div class="filler"></div>
     </main>
     <script>
+      var root = document.documentElement
       var log = document.getElementById('log')
-      var count = 0
-      function toggle() {
-        var dark = !document.documentElement.classList.contains('dark')
-        document.documentElement.classList.toggle('dark', dark)
-        sessionStorage.setItem('tct_dark', dark ? '1' : '0')
-        var color = dark ? '#020817' : '#ffffff'
+      var supported = typeof document.startViewTransition === 'function'
+      document.getElementById('support').textContent = '這個瀏覽器' + (supported ? '支援' : '不支援') + ' View Transitions'
+      function meta(color) {
         document.querySelector('meta[name="theme-color"]').setAttribute('content', color)
+      }
+      // 換頁面顏色；withMeta 為 false 時先不改 theme-color
+      function swap(withMeta) {
+        var dark = !root.classList.contains('dark')
+        root.classList.toggle('dark', dark)
+        var color = dark ? '#020817' : '#ffffff'
+        if (withMeta) meta(color)
         return color
       }
+      function inTransition(change) {
+        if (!supported) {
+          change()
+          return Promise.resolve()
+        }
+        return document.startViewTransition(change).finished.catch(function () {})
+      }
       var ways = {
-        A: function () {},
-        B: function () { history.replaceState(history.state, '') },
-        C: function () { history.pushState({ nudge: true }, ''); history.back() },
-        D: function () { location.replace('#n' + ++count) },
-        E: function (color) {
-          var old = document.querySelector('meta[name="theme-color"]')
-          var fresh = document.createElement('meta')
-          fresh.name = 'theme-color'
-          fresh.content = color
-          old.remove()
-          document.head.appendChild(fresh)
+        G: function () { root.classList.remove('no-header'); return swap(true) },
+        H: function () {
+          root.classList.remove('no-header')
+          var color
+          inTransition(function () { color = swap(true) })
+          return '（過場中）'
         },
-        F: function () { location.reload() },
+        I: function () {
+          root.classList.remove('no-header')
+          var color
+          inTransition(function () { color = swap(false) }).then(function () { meta(color) })
+          return '（過場後才改 theme-color）'
+        },
+        J: function () {
+          root.classList.remove('no-header')
+          inTransition(function () { swap(true) }).then(function () {
+            history.pushState({ nudge: true }, '')
+            history.back()
+          })
+          return '（過場後 pushState + back）'
+        },
+        K: function () { root.classList.add('no-header'); return swap(true) },
       }
       document.querySelectorAll('button[data-way]').forEach(function (button) {
         button.addEventListener('click', function () {
           var way = button.dataset.way
-          var color = toggle()
-          log.textContent = way + '：已切到 ' + color + '\n' + log.textContent
-          ways[way](color)
+          log.textContent = way + '：' + ways[way]() + '\n' + log.textContent
         })
       })
     </script>
