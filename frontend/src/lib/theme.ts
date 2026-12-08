@@ -71,23 +71,48 @@ export function systemPrefersDark(): boolean {
 
 /**
  * 把主題套到頁面：`<html data-theme>` 與 `<meta name="theme-color">`。重複套同一個主題沒有作用。
- *
- * iOS 的 Chrome 只在導航時重新讀 theme-color：網頁中途改了它，頂端（狀態列後面）還是舊顏色，要等到下一次
- * 上一頁／下一頁才跟上。所以顏色真的換了時，補一次網址與歷史狀態都不變的 `replaceState`，讓它當成同一頁的
- * 導航重新取色（React Router 不聽 `replaceState`，畫面不受影響）。
- *
- * Applies a theme to the page: `html[data-theme]` and the theme-color meta tag. When the colour changes, a
- * no-op `replaceState` makes Chrome on iOS, which only reads theme-color on navigation, pick it up.
+ * Applies a theme to the page: `html[data-theme]` and the theme-color meta tag.
  * @param theme - 主題。The theme.
+ * @returns 整頁底色有沒有換（換了才需要 {@link resampleTopBar}）。Whether the page colour changed.
  */
-export function applyTheme(theme: Theme): void {
+export function applyTheme(theme: Theme): boolean {
   const root = document.documentElement
   if (root.dataset.theme !== theme) root.dataset.theme = theme
   const meta = document.querySelector('meta[name="theme-color"]')
   const color = THEME_COLORS[theme]
-  if (!meta || meta.getAttribute('content') === color) return
+  if (!meta || meta.getAttribute('content') === color) return false
   meta.setAttribute('content', color)
-  window.history.replaceState(window.history.state, '')
+  return true
+}
+
+/** 標記頂端固定標題列的屬性（{@link resampleTopBar} 找它）。Marks the sticky top bar. */
+export const TOP_BAR_ATTR = 'data-top-bar'
+
+/**
+ * 讓手機重新取頂端標題列的顏色：把標記了 {@link TOP_BAR_ATTR} 的元素隱藏兩個畫格再顯示。
+ *
+ * 新版 iOS（Safari 與同樣用 WebKit 的 Chrome）頂端狀態列後面的顏色取自固定在頂端的標題列，不看
+ * theme-color；標題列換色後它不會重新取色，要等到導航（例如上一頁）才跟上。實機測過幾種做法，只有「暫時隱藏
+ * 再顯示」與「標題列不透明、不模糊」有效，前者看起來比較好（2026-12-08，iOS Chrome）。隱藏期間內容會往上
+ * 跳兩個畫格，換主題才會發生，可以接受。
+ *
+ * Makes iOS resample the sticky top bar's colour, which it uses for the status-bar area and does not refresh
+ * on its own, by hiding the bar for two frames.
+ */
+export function resampleTopBar(): void {
+  const bars = document.querySelectorAll<HTMLElement>(`[${TOP_BAR_ATTR}]`)
+  if (bars.length === 0) return
+  bars.forEach((bar) => {
+    bar.style.display = 'none'
+  })
+  // 兩個畫格：第一個畫格隱藏的狀態才會真的畫出來
+  window.requestAnimationFrame(() =>
+    window.requestAnimationFrame(() =>
+      bars.forEach((bar) => {
+        bar.style.display = ''
+      }),
+    ),
+  )
 }
 
 /** 降級過渡拿掉 `theme-transition` 的計時器；連續切換時只留最後一次的。The pending removal timer. */
@@ -109,11 +134,13 @@ let transitionHold: number | undefined
  * @param from - 目前的主題。The current theme.
  * @param to - 換成的主題。The new theme.
  * @param change - 換主題的動作（同步；過場會在拍完「之前」的畫面後呼叫它）。Switches the theme, synchronously.
+ * @returns 新主題完全顯示（過場或顏色過渡結束）時完成；過場失敗或被跳過也照樣完成。
+ *   Settles once the new theme is fully on screen, also when the transition fails or is skipped.
  */
-export function transitionTheme(from: Theme, to: Theme, change: () => void): void {
+export function transitionTheme(from: Theme, to: Theme, change: () => void): Promise<void> {
   if (from === to || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     change()
-    return
+    return Promise.resolve()
   }
   if (typeof document.startViewTransition === 'function') {
     const transition = document.startViewTransition(change)
@@ -121,7 +148,11 @@ export function transitionTheme(from: Theme, to: Theme, change: () => void): voi
     transition.updateCallbackDone.catch((error: unknown) => {
       console.error(`[theme] 換成 ${to} 主題時出錯（View Transition 的回調）：`, error)
     })
-    return
+    // 錯誤已在 updateCallbackDone 記過，這裡只等它結束
+    return transition.finished.then(
+      () => undefined,
+      () => undefined,
+    )
   }
   const root = document.documentElement
   root.classList.add('theme-transition')
@@ -134,4 +165,6 @@ export function transitionTheme(from: Theme, to: Theme, change: () => void): voi
       root.classList.remove('theme-transition')
     }, THEME_TRANSITION_HOLD_MS)
   }
+  // 各次切換各自計時：連續切換時前一次的 class 計時器會被作廢，這裡不受影響
+  return new Promise((resolve) => window.setTimeout(resolve, THEME_TRANSITION_HOLD_MS))
 }
