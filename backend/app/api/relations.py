@@ -2,10 +2,11 @@
 
 卡片關聯 REST API 路由模組。
 
-Provides knowledge-graph queries and manual CRUD endpoints for relation data.
+Provides manual CRUD and sync endpoints for relation data (the graph is served by each handler's
+``GET /handlers/{name}/graph``).
 Follows Clean Architecture: all business logic is delegated to RelationService.
 
-提供知識圖譜查詢與關聯資料的手動增刪改查介面。
+提供關聯資料的手動增刪改查與同步介面（圖譜改由各 handler 的 ``GET /handlers/{name}/graph`` 提供）。
 遵守 Clean Architecture，所有業務邏輯委託給 RelationService 執行。
 """
 
@@ -13,7 +14,6 @@ import logging
 
 from fastapi import APIRouter, Depends
 
-from app.infrastructure.anki.search import deck_term
 from app.core.auth import verify_api_key
 from app.core.dependencies import get_anki_client, get_relation_service
 from app.infrastructure.anki.client import AnkiClient
@@ -33,50 +33,6 @@ router = APIRouter(
     tags=["Relations"],
     dependencies=[Depends(verify_api_key)],
 )
-
-
-@router.get(
-    "/graph",
-    response_model=dict[str, list[dict]],
-    summary="取得全域知識圖譜資料",
-    description="從關聯資料庫中高效讀取節點與連線。若指定 deck_name，將透過 Anki 篩選特定牌組的卡片關聯。",
-)
-async def get_graph_data(
-    deck_name: str | None = None,
-    anki_client: AnkiClient = Depends(get_anki_client),
-    relation_service: RelationService = Depends(get_relation_service),
-) -> dict[str, list[dict]]:
-    """Return the knowledge graph data.
-
-    取得知識圖譜資料。
-
-    Args:
-        deck_name: the deck to filter by; ``None`` means all decks
-            篩選特定牌組的名稱；``None`` 為全部牌組
-        anki_client: the injected AnkiClient instance
-            注入的 AnkiClient 實例
-        relation_service: the injected RelationService instance
-            注入的 RelationService 實例
-
-    Returns:
-        the graph data ``{"nodes": [...], "links": [...]}``
-        圖譜資料字典 ``{"nodes": [...], "links": [...]}``
-    """
-    query = deck_term(deck_name) if deck_name else "deck:*"
-    note_ids = await anki_client.find_notes(query)
-    
-    notes_info = []
-    cards_info = []
-    if note_ids:
-        # 取得這些卡片的詳細資訊 (用來建立包含翻譯的孤立節點)
-        notes_info = await anki_client.get_notes_info(notes=note_ids)
-        
-        # 取得對應卡片的狀態 (用來上色)
-        card_ids = [n.cards[0] for n in notes_info if n.cards]
-        if card_ids:
-            cards_info = await anki_client.get_cards_info(cards=card_ids)
-        
-    return await relation_service.get_graph_data(notes_info, cards_info)
 
 
 @router.post(

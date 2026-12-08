@@ -385,20 +385,6 @@ export const FluencyTidesAPI = {
   // ======================================================================
 
   /**
-   * 取得知識圖譜 (Legacy: 直接透過 relations 端點)。
-   * Fetches the knowledge graph (legacy: directly via the relations endpoint).
-   * @deprecated Phase 9 後建議使用 getHandlerGraph。Prefer getHandlerGraph after Phase 9.
-   * @param deckName - 可選的牌組篩選。Optional deck filter.
-   * @returns 圖譜資料。Graph data.
-   */
-  getKnowledgeGraph: (deckName?: string): Promise<Pick<GraphData, 'nodes' | 'links'>> =>
-    apiClient.get('/relations/graph', {
-      params: deckName && deckName !== 'All Decks'
-        ? { deck_name: deckName }
-        : {},
-    }),
-
-  /**
    * 手動建立卡片關聯。
    * Manually creates a card relation.
    * @param relation - 關聯建立請求。Relation creation request.
