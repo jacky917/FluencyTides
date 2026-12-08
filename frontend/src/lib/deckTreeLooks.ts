@@ -1,9 +1,12 @@
 /**
  * 牌組樹的外觀（2026-12-08 草圖 `docs/wip/mockups/deck_tree_styles_mockup.html`）：卡片頁與知識圖譜的牌組樹
- * 怎麼畫，預設是原本的樣子；存在這個瀏覽器。與 React 無關，方便測試。
+ * 怎麼畫，手機與電腦（同大綱樣式：疊成一欄算手機）分開選，預設都是原本的樣子；存在這個瀏覽器。
+ * 與 React 無關，方便測試。
  *
- * The deck tree look, the original one by default. React-free.
+ * The deck tree look, chosen per device, the original one by default. React-free.
  */
+
+import type { OutlineDevice } from './outlineStyles'
 
 /** 目錄的一項：代號、標題與說明（設定頁顯示）。A catalogue entry. */
 interface CatalogueEntry {
@@ -27,16 +30,43 @@ export type DeckTreeLook = (typeof DECK_TREE_LOOKS)[number]['id']
 /** 預設：原本的樣子。The default. */
 export const DEFAULT_DECK_TREE_LOOK: DeckTreeLook = 'plain'
 
+/** 使用者的設定：手機與電腦各一個外觀。The user's settings, one look per device. */
+export type DeckTreeLookSettings = Readonly<Record<OutlineDevice, DeckTreeLook>>
+
+/** 預設設定：兩邊都是原本的樣子。The defaults. */
+export const DEFAULT_DECK_TREE_LOOK_SETTINGS: DeckTreeLookSettings = Object.freeze({
+  mobile: DEFAULT_DECK_TREE_LOOK,
+  desktop: DEFAULT_DECK_TREE_LOOK,
+})
+
 /**
- * 存下來的值整理成外觀：不認得的（包括已經拿掉的「跟著大綱樣式」「一列一個框」）一律當預設。
- * Normalizes a stored value; unknown ones, removed looks included, become the default.
- * @param raw - 存下來的值。The stored value.
+ * 一個值整理成外觀：不認得的（包括已經拿掉的「跟著大綱樣式」「一列一個框」）一律當預設。
+ * Normalizes one value; unknown ones, removed looks included, become the default.
+ * @param raw - 值。The value.
  * @returns 外觀。The look.
  */
 export function parseDeckTreeLook(raw: unknown): DeckTreeLook {
   return DECK_TREE_LOOKS.some((option: CatalogueEntry) => option.id === raw)
     ? (raw as DeckTreeLook)
     : DEFAULT_DECK_TREE_LOOK
+}
+
+/**
+ * 存下來的設定整理成完整的設定。舊版只存一個外觀（字串），手機與電腦都用它；缺的、壞掉的用預設補上。
+ * Normalizes the stored settings; an old single look applies to both devices.
+ * @param raw - 存下來的值。The stored value.
+ * @returns 設定。The settings.
+ */
+export function parseDeckTreeLookSettings(raw: unknown): DeckTreeLookSettings {
+  if (typeof raw === 'string') {
+    const look = parseDeckTreeLook(raw)
+    return { mobile: look, desktop: look }
+  }
+  const cell = (device: OutlineDevice): DeckTreeLook =>
+    typeof raw === 'object' && raw !== null && Object.prototype.hasOwnProperty.call(raw, device)
+      ? parseDeckTreeLook((raw as Record<string, unknown>)[device])
+      : DEFAULT_DECK_TREE_LOOK
+  return { mobile: cell('mobile'), desktop: cell('desktop') }
 }
 
 /** 牌組名稱的分隔符號（與 `deckTree.ts` 相同）。The deck name separator. */

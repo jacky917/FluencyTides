@@ -55,7 +55,7 @@ export default function Preferences() {
       <AppearanceSettings />
       <SidebarMenuSettings />
       <OutlineStyleSettings />
-      <DeckTreeLooks />
+      <DeckTreeLookSettings />
       <CardLayerSettings />
       <CardAnimationSettings />
       <StoryFlowchartSettings />
@@ -245,35 +245,44 @@ function OutlineStyleSettings() {
 }
 
 /**
- * 牌組樹外觀（`lib/deckTreeLooks.ts`）：卡片頁與知識圖譜的牌組樹怎麼畫，預設是原本的樣子。
- * The deck tree look of the card and graph pages.
+ * 牌組樹外觀（`lib/deckTreeLooks.ts`）：卡片頁與知識圖譜的牌組樹怎麼畫，手機與電腦分開選，預設都是原本的樣子。
+ * The deck tree look of the card and graph pages, per device.
  * @returns 設定區塊 JSX。Section JSX.
  */
-function DeckTreeLooks() {
-  const { look, setLook } = useDeckTreeLook()
-  const current = DECK_TREE_LOOKS.find((option) => option.id === look)
+function DeckTreeLookSettings() {
+  const { looks, setLook } = useDeckTreeLook()
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-lg">牌組樹外觀</CardTitle>
         <CardDescription>
-          卡片頁與知識圖譜左邊（手機上點開「牌組」）的牌組樹怎麼畫，兩個頁面的手機與電腦都用這一種。
+          卡片頁與知識圖譜左邊（手機上點開「牌組」）的牌組樹怎麼畫，手機（畫面疊成一欄時）與電腦（並排時）分開選。
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-2">
-        <select
-          className={SCOPE_SELECT_CLASS}
-          aria-label="牌組樹外觀"
-          value={look}
-          onChange={(event) => setLook(event.target.value as DeckTreeLook)}
-        >
-          {DECK_TREE_LOOKS.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-        {current && <p className="text-sm text-muted-foreground">{current.description}。</p>}
+      <CardContent className="space-y-4">
+        {OUTLINE_DEVICES.map((device) => {
+          const current = DECK_TREE_LOOKS.find((option) => option.id === looks[device.id])
+          return (
+            <div key={device.id} className="space-y-1.5">
+              <label className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <span className="w-10 text-sm font-medium">{device.label}</span>
+                <select
+                  className={SCOPE_SELECT_CLASS}
+                  aria-label={`${device.label}的牌組樹外觀`}
+                  value={looks[device.id]}
+                  onChange={(event) => setLook(device.id, event.target.value as DeckTreeLook)}
+                >
+                  {DECK_TREE_LOOKS.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {current && <p className="text-sm text-muted-foreground">{current.description}。</p>}
+            </div>
+          )
+        })}
       </CardContent>
     </Card>
   )

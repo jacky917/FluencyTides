@@ -41,7 +41,7 @@ import { DEPTH_OPTIONS } from '../lib/deckScope'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/ui/sheet'
 import { DECK_TREE_STYLES, DeckTreePanel } from '../components/shared/DeckTreePanel'
 import { useOutlineStyle } from '../hooks/useOutlineStyles'
-import type { OutlineStyleId } from '../lib/outlineStyles'
+import { outlineDevice, type OutlineStyleId } from '../lib/outlineStyles'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { Card } from '../components/ui/card'
@@ -1041,6 +1041,7 @@ export default function KnowledgeGraph() {
             <div className="min-h-0 flex-1 px-3 pb-3">
               <DeckTreePanel
                 scrollable
+                device={outlineDevice(layoutMode)}
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
                 style={deckTreeStyle}
@@ -1104,6 +1105,7 @@ export default function KnowledgeGraph() {
             sideBySide ? (
               <DeckTreePanel
                 scrollable
+                device={outlineDevice(layoutMode)}
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
                 style={deckTreeStyle}

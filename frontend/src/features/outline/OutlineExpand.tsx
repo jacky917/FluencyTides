@@ -74,6 +74,9 @@ export function OutlineExpand({ open, motion, children, className }: OutlineExpa
       ref={outer}
       style={{
         display: 'grid',
+        // 欄寬上限是容器寬：grid 項目預設不會比內容的最小寬度窄，不這樣設，一行放不下的長名稱（`truncate`）
+        // 會把整塊撐得比容器寬，列尾的數字和按鈕被擠到外面
+        gridTemplateColumns: 'minmax(0, 1fr)',
         gridTemplateRows: open ? '1fr' : '0fr',
         opacity: open ? 1 : 0,
         transition:

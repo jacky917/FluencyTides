@@ -4,6 +4,7 @@ import {
   DEFAULT_DECK_TREE_LOOK,
   parentDeck,
   parseDeckTreeLook,
+  parseDeckTreeLookSettings,
   tileLevelFor,
 } from './deckTreeLooks'
 
@@ -15,6 +16,25 @@ describe('parseDeckTreeLook', () => {
   it('falls back to the original look for anything else, removed looks included', () => {
     expect(DEFAULT_DECK_TREE_LOOK).toBe('plain')
     for (const raw of [null, undefined, '', 'GROUPS', 2, {}, 'outline', 'boxes']) expect(parseDeckTreeLook(raw)).toBe('plain')
+  })
+})
+
+describe('parseDeckTreeLookSettings', () => {
+  it('keeps a look per device', () => {
+    expect(parseDeckTreeLookSettings({ mobile: 'tiles', desktop: 'lines' })).toEqual({ mobile: 'tiles', desktop: 'lines' })
+  })
+
+  it('applies an old single look to both devices', () => {
+    expect(parseDeckTreeLookSettings('groups')).toEqual({ mobile: 'groups', desktop: 'groups' })
+    expect(parseDeckTreeLookSettings('boxes')).toEqual({ mobile: 'plain', desktop: 'plain' })
+  })
+
+  it('fills in the default for missing or unknown values', () => {
+    expect(parseDeckTreeLookSettings({ mobile: 'compact' })).toEqual({ mobile: 'compact', desktop: 'plain' })
+    expect(parseDeckTreeLookSettings({ mobile: 'nope', desktop: 3 })).toEqual({ mobile: 'plain', desktop: 'plain' })
+    for (const raw of [null, undefined, 2, [], Object.create({ mobile: 'tiles' })]) {
+      expect(parseDeckTreeLookSettings(raw)).toEqual({ mobile: 'plain', desktop: 'plain' })
+    }
   })
 })
 

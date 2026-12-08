@@ -40,6 +40,7 @@ import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { useCardNavigation } from '../hooks/useCardNavigation'
 import { useOutlineStyle } from '../hooks/useOutlineStyles'
+import { outlineDevice } from '../lib/outlineStyles'
 import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { CARD_LAYOUT } from '../lib/pageLayouts'
@@ -148,6 +149,7 @@ export default function Cards() {
             const tree = (
               <DeckTreePanel
                 scrollable={sideBySide}
+                device={outlineDevice(layoutMode)}
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
                 style={DECK_TREE_STYLES[outlineStyle]}

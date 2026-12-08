@@ -38,7 +38,7 @@ import {
 } from '../../lib/deckTree'
 import { FIELD_ERROR, TINT_HOVER, TINT_PRESSED } from '../../lib/interactionStyles'
 import { parentDeck, tileLevelFor, type DeckTreeLook } from '../../lib/deckTreeLooks'
-import type { OutlineStyleId } from '../../lib/outlineStyles'
+import type { OutlineDevice, OutlineStyleId } from '../../lib/outlineStyles'
 import { cn } from '../../lib/utils'
 import type { CreateDeckResponse } from '../../types/api'
 import { Button } from '../ui/button'
@@ -181,6 +181,7 @@ type AddingTarget = { kind: 'top' } | { kind: 'child'; parent: string } | { kind
  * by the caller. Decks are created here too: the header "+" adds a top-level
  * deck, a node's "+" adds a child, and a category node can be created in place.
  * @param props.scrollable - 面板自己捲動（標題列固定）。The panel scrolls itself.
+ * @param props.device - 目前算手機還是電腦（選用哪一邊的外觀）。The device, for the look setting.
  * @param props.toggled - 使用者手動展開或收合過的節點。Nodes the user toggled by hand.
  * @param props.selected - 目前選取的牌組；null 為全部。The selected deck.
  * @param props.onSelect - 選取牌組。Selects a deck.
@@ -188,6 +189,7 @@ type AddingTarget = { kind: 'top' } | { kind: 'child'; parent: string } | { kind
  */
 export function DeckTreePanel({
   scrollable,
+  device,
   toggled,
   onToggled,
   selected,
@@ -195,6 +197,7 @@ export function DeckTreePanel({
   style = DEFAULT_DECK_TREE_STYLE,
 }: {
   scrollable: boolean
+  device: OutlineDevice
   toggled: Record<string, boolean>
   onToggled: (update: (prev: Record<string, boolean>) => Record<string, boolean>) => void
   selected: string | null
@@ -236,8 +239,8 @@ export function DeckTreePanel({
   const panelRef = useRef<HTMLDivElement>(null)
   useRevealSelected(panelRef, data !== undefined, scrollable)
 
-  // 外觀（偏好設定）
-  const { look } = useDeckTreeLook()
+  // 外觀（偏好設定，手機與電腦分開）
+  const look = useDeckTreeLook().looks[device]
   // 「一層一層進入」目前顯示的那一層：從選取的牌組所在的那一層開始，從別處換了選取時跟著換過去
   const [tileLevel, setTileLevel] = useState<string | null>(() => parentDeck(selected))
   useEffect(() => {
@@ -378,6 +381,8 @@ export function DeckTreePanel({
               open={state.open}
               style={style}
               look={look}
+              // 電腦上點整列（不只箭頭）也會展開：手機上選了牌組牌組樹就收起來，看不到展開
+              expandOnSelect={device === 'desktop'}
               selected={selected}
               onToggle={(name, open) => onToggled((prev) => ({ ...prev, [name]: open }))}
               onSelect={onSelect}
@@ -404,6 +409,11 @@ interface DeckRowProps {
   style: Readonly<DeckTreeStyle>
   /** 外觀（`lib/deckTreeLooks.ts`；「一層一層進入」不用這個元件）。The look. */
   look: Exclude<DeckTreeLook, 'tiles'>
+  /**
+   * 點名稱時也展開或收合：還沒選取時選取並展開，已經選取時切換展開。
+   * Clicking the name also expands: selects and opens, or toggles when already selected.
+   */
+  expandOnSelect: boolean
   selected: string | null
   onToggle: (fullName: string, open: boolean) => void
   onSelect: (deck: string) => void
@@ -431,6 +441,7 @@ function DeckRow({
   open,
   style,
   look,
+  expandOnSelect,
   selected,
   onToggle,
   onSelect,
@@ -477,7 +488,11 @@ function DeckRow({
         inherit={look !== 'plain'}
         className={cn(look === 'groups' && depth === 0 && 'font-semibold')}
         icon={hasFolderIcon(look) ? <DeckFolderIcon look={look} category={!node.exists} onSolid={onSolid} /> : undefined}
-        onClick={() => onSelect(node.fullName)}
+        onClick={() => {
+          // 已經選取的牌組再點一次才收合，點別的牌組不會把它原本展開的子牌組收起來
+          if (expandOnSelect && hasChildren) onToggle(node.fullName, active ? !open : true)
+          onSelect(node.fullName)
+        }}
       />
       {showCount &&
         (hasFolderIcon(look) ? (
