@@ -189,6 +189,18 @@ describe('createFrameMessageHandler', () => {
       expect(parseScrollGesture(raw)).toBeNull()
     }
     expect(parseScrollGesture({ kind: 'touch', phase: 'move', y: 120 })).toEqual({ kind: 'touch', phase: 'move', y: 120 })
+    expect(parseScrollGesture({ kind: 'touch', phase: 'move', y: 120, x: 30 })).toEqual({
+      kind: 'touch',
+      phase: 'move',
+      y: 120,
+      x: 30,
+    })
+    // x 不能用時只看上下，不因此丟掉整個手勢
+    expect(parseScrollGesture({ kind: 'touch', phase: 'move', y: 120, x: 'left' })).toEqual({
+      kind: 'touch',
+      phase: 'move',
+      y: 120,
+    })
   })
 
   it('forwards clicks on the face', () => {

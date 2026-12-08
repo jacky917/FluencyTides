@@ -92,7 +92,7 @@ export interface FaceClickMessage {
  */
 export type ScrollGesture =
   | { kind: 'wheel'; deltaY: number }
-  | { kind: 'touch'; phase: 'start' | 'move' | 'end'; y?: number }
+  | { kind: 'touch'; phase: 'start' | 'move' | 'end'; y?: number; x?: number }
 
 /** iframe → 網頁：一個捲動手勢。Frame → parent: a scroll gesture. */
 export interface ScrollGestureMessage {
@@ -217,7 +217,7 @@ export function parseNoteQuery(query: string): number[] | null {
  */
 export function parseScrollGesture(raw: unknown): ScrollGesture | null {
   if (typeof raw !== 'object' || raw === null) return null
-  const value = raw as { kind?: unknown; deltaY?: unknown; phase?: unknown; y?: unknown }
+  const value = raw as { kind?: unknown; deltaY?: unknown; phase?: unknown; y?: unknown; x?: unknown }
   if (value.kind === 'wheel') {
     return typeof value.deltaY === 'number' && Number.isFinite(value.deltaY)
       ? { kind: 'wheel', deltaY: Math.max(-1000, Math.min(1000, value.deltaY)) }
@@ -225,7 +225,10 @@ export function parseScrollGesture(raw: unknown): ScrollGesture | null {
   }
   if (value.kind === 'touch' && (value.phase === 'start' || value.phase === 'move' || value.phase === 'end')) {
     if (value.y === undefined) return { kind: 'touch', phase: value.phase }
-    return typeof value.y === 'number' && Number.isFinite(value.y) ? { kind: 'touch', phase: value.phase, y: value.y } : null
+    if (typeof value.y !== 'number' || !Number.isFinite(value.y)) return null
+    // x 是後來加的（判斷左右滑動用），沒有或不是有限數字時只看上下
+    const x = typeof value.x === 'number' && Number.isFinite(value.x) ? value.x : undefined
+    return x === undefined ? { kind: 'touch', phase: value.phase, y: value.y } : { kind: 'touch', phase: value.phase, y: value.y, x }
   }
   return null
 }
@@ -388,7 +391,7 @@ export const FRAME_BRIDGE_SCRIPT = String.raw`(() => {
     for (const [type, phase] of [['touchstart', 'start'], ['touchmove', 'move'], ['touchend', 'end'], ['touchcancel', 'end']]) {
       window.addEventListener(type, (event) => {
         const touch = event.touches[0];
-        forward({ kind: 'touch', phase, y: touch ? touch.screenY : undefined });
+        forward({ kind: 'touch', phase, y: touch ? touch.screenY : undefined, x: touch ? touch.screenX : undefined });
       }, { passive: true });
     }
     // TG 深連結：名單內的動作交給網頁處理，其他照舊開 TG（D1）

@@ -13,6 +13,34 @@ export const SPRING_BACK = 'transform 520ms cubic-bezier(0.18, 0.89, 0.32, 1.12)
 export const WHEEL_RELEASE_MS = 140
 /** 預設的位移上限（px，上下都是）。Default displacement limit, both ways. */
 export const DEFAULT_MAX_PULL = 150
+
+/**
+ * 觸控要移動多遠（px）才判斷方向。判斷前不拉動，也不要呼叫端取消原生手勢。
+ * How far a touch moves (px) before its direction is decided; until then nothing is pulled or cancelled.
+ */
+export const AXIS_LOCK_DISTANCE = 8
+
+/**
+ * 觸控手勢的方向：判斷前（`pending`）、上下（`vertical`，可以拉動）、左右（`horizontal`，整個手勢都不理）。
+ * The direction of a touch gesture.
+ */
+type TouchAxis = 'pending' | 'vertical' | 'horizontal'
+
+/**
+ * 從起點移動 `dx`、`dy` 之後的手勢方向：還沒移動到 {@link AXIS_LOCK_DISTANCE} 時仍待判斷，
+ * 左右移動得比上下多時算左右。
+ * The direction after moving `dx`, `dy` from the start: pending until {@link AXIS_LOCK_DISTANCE},
+ * horizontal when it moved more sideways than up or down.
+ * @param dx - 左右移動量（px）。Horizontal movement.
+ * @param dy - 上下移動量（px）。Vertical movement.
+ * @returns 方向。The direction.
+ */
+export function touchAxis(dx: number, dy: number): TouchAxis {
+  const x = Math.abs(dx)
+  const y = Math.abs(dy)
+  if (Math.max(x, y) < AXIS_LOCK_DISTANCE) return 'pending'
+  return x > y ? 'horizontal' : 'vertical'
+}
 /** 阻力係數（與 iOS 相同）。Resistance constant, as on iOS. */
 const RUBBER_BAND_CONSTANT = 0.55
 
@@ -67,8 +95,13 @@ export function nextPull(pull: number, delta: number, edges: ScrollEdges): numbe
 export interface ElasticOverscroll {
   /** 滾輪（`deltaY` 正為往下捲）。A wheel step; positive scrolls down. */
   wheel: (deltaY: number) => void
-  /** 觸控（`y` 為手指的畫面座標）。A touch event at screen coordinate `y`. */
-  touch: (phase: 'start' | 'move' | 'end', y?: number) => boolean
+  /**
+   * 觸控（`y`、`x` 為手指的畫面座標；沒有 `x` 時只看上下）。回傳 true 表示正在拉動，呼叫端應取消原生捲動。
+   * 左右滑動的手勢整個不理、也不要求取消：手機的右滑返回上一頁，在網頁取消了觸控時會被瀏覽器放棄。
+   * A touch event at screen coordinates. Returns true while pulling. A sideways gesture is ignored
+   * throughout, so the browser's swipe-back is never cancelled.
+   */
+  touch: (phase: 'start' | 'move' | 'end', y?: number, x?: number) => boolean
   /** 停止並復原。Stops and resets. */
   dispose: () => void
 }
@@ -99,6 +132,8 @@ export function createElasticOverscroll(
 ): ElasticOverscroll {
   let pull = 0
   let lastY: number | null = null
+  let start: { x?: number; y: number } | null = null
+  let axis: TouchAxis = 'pending'
   let releaseTimer: number | undefined
 
   const apply = (animated: boolean) => {
@@ -130,16 +165,26 @@ export function createElasticOverscroll(
       window.clearTimeout(releaseTimer)
       releaseTimer = window.setTimeout(release, WHEEL_RELEASE_MS)
     },
-    touch(phase, y) {
+    touch(phase, y, x) {
       if (phase === 'start') {
         lastY = y ?? null
+        start = y === undefined ? null : { x, y }
+        axis = 'pending'
         return false
       }
-      if (phase === 'end' || y === undefined || lastY === null) {
+      if (phase === 'end' || y === undefined || lastY === null || start === null) {
         lastY = null
+        start = null
         release()
         return false
       }
+      if (axis === 'pending') {
+        const dx = x === undefined || start.x === undefined ? 0 : x - start.x
+        axis = touchAxis(dx, y - start.y)
+        // 判斷前 lastY 留在起點：確定是上下之後，這段移動一起算進拉動量
+        if (axis === 'pending') return false
+      }
+      if (axis === 'horizontal') return false
       const delta = y - lastY
       lastY = y
       const next = nextPull(pull, delta, scrollEdges(scroller))
