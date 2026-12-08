@@ -14,7 +14,7 @@ export interface TopicTreeNode {
   kind?: 'root' | 'card' | 'deck'
   /** 卡片所在的牌組，或牌組節點本身。The card's deck, or the deck itself. */
   deck?: string | null
-  /** 點了要進入的子牌組；沒有子節點時為 null。The deck to enter, or null. */
+  /** 可以進入的子牌組（點數字徽章；分類牌組點哪裡都是）；沒有子節點時為 null。The deck to enter, or null. */
   child_deck?: string | null
   /** 直接在它底下的節點數（收起時也有）。Direct children, also when folded. */
   child_count?: number

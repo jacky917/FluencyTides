@@ -79,7 +79,7 @@ describe('createLongPress', () => {
     timers.run()
     lp.contextMenu({ clientX: 10, clientY: 10 })
     expect(onLongPress).toHaveBeenCalledTimes(1)
-    // 滑鼠右鍵：沒有主要按鍵的按下，contextmenu 直接觸發
+    // 一次普通的點按之後，contextmenu 照樣觸發（新的一次按下清掉了去重）
     lp.pointerDown(press())
     lp.pointerEnd()
     lp.contextMenu({ clientX: 1, clientY: 2 })
@@ -105,11 +105,36 @@ describe('createLongPress', () => {
     expect(onLongPress).toHaveBeenLastCalledWith({ clientX: 2, clientY: 2 })
   })
 
-  it('does not swallow a later click after a right click', () => {
+  it('does not swallow any click after a right click, even one without a press before it', () => {
     const timers = manualTimers()
     const lp = createLongPress({ onLongPress: vi.fn(), ...timers })
+    // 滑鼠右鍵沒有 click 跟著；之後的 click 可能沒有按下（鍵盤、沒掛指標事件的元素），也不能被吃掉
+    lp.pointerDown(press(0, 0, 2))
     lp.contextMenu({ clientX: 0, clientY: 0 })
+    lp.pointerEnd()
+    expect(lp.consumeClick()).toBe(false)
+    lp.contextMenu({ clientX: 0, clientY: 0 })
+    expect(lp.consumeClick()).toBe(false)
+  })
+
+  it('swallows the click after an Android long press whose contextmenu comes first', () => {
+    const timers = manualTimers()
+    const onLongPress = vi.fn()
+    const lp = createLongPress({ onLongPress, ...timers })
     lp.pointerDown(press())
+    lp.contextMenu({ clientX: 10, clientY: 10 })
+    expect(timers.pending).toBe(false)
+    timers.run()
+    lp.pointerEnd()
+    expect(onLongPress).toHaveBeenCalledTimes(1)
+    expect(lp.consumeClick()).toBe(true)
+  })
+
+  it('keeps the click when nothing was there to long press', () => {
+    const timers = manualTimers()
+    const lp = createLongPress({ onLongPress: () => false, ...timers })
+    lp.pointerDown(press())
+    timers.run()
     lp.pointerEnd()
     expect(lp.consumeClick()).toBe(false)
   })

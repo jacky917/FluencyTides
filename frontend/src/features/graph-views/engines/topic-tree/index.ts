@@ -25,6 +25,7 @@ export {
   deckCrumbs,
   enterDeck,
   isFolded,
+  isNarrowWidth,
   isOnBadge,
   layoutTree,
   linkEnd,

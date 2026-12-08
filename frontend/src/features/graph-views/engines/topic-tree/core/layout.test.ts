@@ -5,10 +5,12 @@ import {
   badgeText,
   LEVEL_GAP,
   NARROW_SPACING,
+  WIDE_SPACING,
   ROW_GAP,
   deckCrumbs,
   enterDeck,
   isFolded,
+  isNarrowWidth,
   isOnBadge,
   layoutTree,
   nodeAt,
@@ -136,6 +138,11 @@ describe('treeCamera', () => {
     expect(treeCamera([{ x: 0, y: 0 }], box, 0, 300, 'fit')).toBeNull()
   })
 
+  it('never returns a zero or negative zoom on a canvas smaller than the margin', () => {
+    const cam = treeCamera([{ x: 0, y: 0 }, { x: 1000, y: 0 }], box, 40, 40, 'fit')!
+    expect(cam.zoom).toBeGreaterThan(0)
+  })
+
   it('fits the whole tree, centred, at most 1.5x', () => {
     // 寬 1100（-50…1050）、高 20：寬度決定縮放 (1000-64)/1100
     const cam = treeCamera([{ x: 0, y: 0 }, { x: 1000, y: 0 }], box, 1000, 600, 'fit')!
@@ -159,5 +166,22 @@ describe('treeCamera', () => {
   it('is the fit framing when the whole tree fits at 100% or more', () => {
     const points = [{ x: 0, y: 0 }, { x: 100, y: 0 }]
     expect(treeCamera(points, box, 375, 600, 'readable')).toEqual(treeCamera(points, box, 375, 600, 'fit'))
+  })
+})
+
+describe('spacing', () => {
+  it('keeps boxes apart and leaves room left of the badge in both layouts', () => {
+    for (const spacing of [WIDE_SPACING, NARROW_SPACING]) {
+      expect(spacing.nodeWidth).toBeLessThan(spacing.levelGap)
+      expect(spacing.nodeHeight).toBeLessThan(spacing.rowGap)
+      expect(BADGE_HIT_WIDTH).toBeLessThan(spacing.nodeWidth / 2)
+    }
+  })
+
+  it('uses the narrow layout only on measured narrow canvases', () => {
+    expect(isNarrowWidth(375)).toBe(true)
+    expect(isNarrowWidth(800)).toBe(false)
+    expect(isNarrowWidth(0)).toBe(false)
+    expect(isNarrowWidth(undefined)).toBe(false)
   })
 })

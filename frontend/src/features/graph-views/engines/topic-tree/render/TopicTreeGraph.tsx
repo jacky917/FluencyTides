@@ -9,9 +9,9 @@
  * 顏色、字型與背景圖都取自圖主題（`graph-views/core/theme.ts`，`docs/wip/graph_themes_FEAT_2026-11-22.md` D2），
  * 和劇情流程圖共用同一套主題；主題的 `theme.css` 只認劇情流程圖的元素，canvas 用不到。
  * 座標由 `layoutTree` 固定算好（不跑力導向排版、不能拖曳）。取景（D3、D7）：一般寬度縮放到整張圖都看得到；
- * 畫布窄於 {@link NARROW_MAX_WIDTH}（手機）時改用窄版版面、縮放 100% 從左上角開始，字才讀得到。只有
- * `cameraKey`（牌組與層數）或取景方式改變時才重新取景，背景重新抓到資料時視角不動；有記下的視角
- * （`initialCamera`）就從那裡開始，從卡片頁按上一頁回來時停在原本的位置。
+ * 畫布窄於 `NARROW_MAX_WIDTH`（手機）時改用窄版版面、縮放 100% 從左上角開始，字才讀得到。只有
+ * `cameraKey`（呼叫端決定的範圍，例如牌組、層數、窄版或一般版面）、取景方式改變，或 fit 取景下改變大小時才重新取景，
+ * 背景重新抓到資料時視角不動；有記下的視角（`initialCamera`）就從那裡開始，從卡片頁按上一頁回來時停在原本的位置。
  *
  * The topic tree graph: a left-to-right tree with fixed coordinates, coloured by the shared graph theme.
  * A tap opens the card page, a long press or right click the details, the count badge enters the sub-deck.
@@ -25,12 +25,12 @@ import type { GraphTheme } from '../../../core/theme'
 import { useLongPress } from '../../../core/useLongPress'
 import {
   BADGE_HIT_WIDTH,
-  NARROW_MAX_WIDTH,
   badgeText,
   NARROW_SPACING,
   WIDE_SPACING,
   enterDeck,
   isFolded,
+  isNarrowWidth,
   isOnBadge,
   layoutTree,
   linkEnd,
@@ -181,7 +181,7 @@ export function TopicTreeGraph({
   const font = theme.fonts.node ?? 'sans-serif'
 
   // 窄螢幕用窄版版面（還沒量到大小時先當一般寬度）
-  const narrow = width !== undefined && width > 0 && width < NARROW_MAX_WIDTH
+  const narrow = isNarrowWidth(width)
   const spacing = narrow ? NARROW_SPACING : WIDE_SPACING
   const { nodeWidth, nodeHeight } = spacing
   const view: TreeFraming = framing ?? (narrow ? 'readable' : 'fit')
@@ -202,7 +202,8 @@ export function TopicTreeGraph({
   }, [graph, spacing])
 
   // 取景（D3、D7）：範圍、取景方式或版面改變時才重新取景，背景重新抓到的資料（新物件、內容沒變）不動視角。
-  // 一般寬度（fit）時改變大小也重新取景；用記下的視角開始的就不跟著大小變（那是使用者自己停的位置）
+  // 取景方式為 fit（一般寬度，或窄螢幕看全貌）時改變大小也重新取景；用記下的視角開始的就不跟著大小變
+  // （那是使用者自己停的位置）
   const framed = useRef<{ key: string; scope: string | null | undefined; width: number; height: number; restored: boolean } | null>(null)
   const pendingFrame = useRef<number | undefined>(undefined)
   // 卸載時取消還沒套上的取景，並忘掉取景過的範圍（開發模式的 StrictMode 會卸載再掛上一次，要重新取景）
@@ -233,11 +234,13 @@ export function TopicTreeGraph({
     } else {
       return
     }
-    framed.current = { key: frameKey, scope: cameraKey, width, height, restored }
+    // 沒有節點（算不出鏡頭）就不記，之後同一個範圍有了資料還會取景
     if (!camera) return
+    framed.current = { key: frameKey, scope: cameraKey, width, height, restored }
     const target = camera
     const duration = restored ? 0 : 300
-    // force-graph 換上資料後，縮放「還在它上次設的值」（一開始是 1）時會自己依節點數重新縮放（`onFinishUpdate`）。
+    // force-graph 換上資料後，縮放「還在它上次設的值」（內部的 `lastSetZoom`，一開始是 1）時會自己依節點數重新縮放
+    // （`onFinishUpdate`）。
     // 100% 剛好等於那個預設值，會被蓋掉，所以稍微錯開一點（字的大小看不出差別）
     const zoom = target.zoom === 1 ? UNFORCED_ZOOM : target.zoom
     // 計時器不跟著 effect 清掉：大小隨後又變一次（同一個範圍不重新取景）時，這一次還是要套上
@@ -252,20 +255,26 @@ export function TopicTreeGraph({
 
   // 長按與右鍵（D4）：在外層容器掛指標事件，用座標找節點（force-graph 沒有長按事件）
   const containerRef = useRef<HTMLDivElement>(null)
-  /** 視窗座標上的節點與是否點在徽章上。The node under a client point. */
-  const hit = (point: PressPoint): { node: DrawnNode; onBadge: boolean } | null => {
+  /** 視窗座標換成圖座標；圖還沒掛上時為 null。A client point in graph coordinates. */
+  const toGraph = (point: PressPoint): { x: number; y: number } | null => {
     const graphApi = fgRef.current
     const box = containerRef.current?.getBoundingClientRect()
     if (!graphApi || !box) return null
-    const at = graphApi.screen2GraphCoords(point.clientX - box.left, point.clientY - box.top) as { x: number; y: number }
-    const node = nodeAt(data.nodes, at, spacing)
-    return node ? { node, onBadge: isOnBadge(node, at, spacing) } : null
+    return graphApi.screen2GraphCoords(point.clientX - box.left, point.clientY - box.top) as { x: number; y: number }
   }
+  /** 視窗座標上的節點與是否點在徽章上。The node under a client point. */
+  const hit = (point: PressPoint): { node: DrawnNode; onBadge: boolean } | null => {
+    const at = toGraph(point)
+    const node = at && nodeAt(data.nodes, at, spacing)
+    return node && at ? { node, onBadge: isOnBadge(node, at, spacing) } : null
+  }
+  // 長按在沒有卡的地方（分類牌組、空白）不算，放開時的點擊照常（分類牌組照樣進入）
   const press = useLongPress((point) => {
     const noteId = hit(point)?.node.note_id
-    if (!noteId) return
+    if (!noteId) return false
     navigator.vibrate?.(10)
     onDetails(noteId)
+    return true
   })
   const onPointerDown = (event: ReactPointerEvent) => {
     press.pointerDown(event)
@@ -295,7 +304,8 @@ export function TopicTreeGraph({
         ref={fgRef}
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         onZoomEnd={(transform: any) => {
-          // 這個範圍取景之前的縮放（force-graph 掛上、改大小時自己發的）不是使用者停下的位置，不回報
+          // 這個範圍決定取景之前的縮放（force-graph 掛上、改大小時自己發的）不是使用者停下的位置，不回報。
+          // 決定之後、50ms 後套上之前 force-graph 自己發的會被回報，但取景套上時會再回報一次蓋過去
           if (framed.current?.key !== frameKey) return
           onCameraChange?.({ zoom: transform.k, x: transform.x, y: transform.y })
         }}
@@ -386,7 +396,9 @@ export function TopicTreeGraph({
         onNodeClick={(raw: any, event: MouseEvent) => {
           // 長按之後放開的那一次不算點一下
           if (press.consumeClick()) return
-          const action = tapAction(raw as TopicTreeNode, hit(event)?.onBadge ?? false)
+          // force-graph 已經找到節點（用它自己的點擊範圍），這裡只判斷點在框身還是徽章
+        const at = toGraph(event)
+        const action = tapAction(raw as TopicTreeNode, at ? isOnBadge(raw as DrawnNode, at, spacing) : false)
           if (!action) return
           if ('enter' in action) onEnter(action.enter)
           else onOpenCard(action.card)

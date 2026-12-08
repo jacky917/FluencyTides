@@ -9,10 +9,10 @@ import { createLongPress, type LongPressController, type PressPoint } from './lo
 
 /**
  * 長按控制器（見 `longPress.ts`）。The long press controller.
- * @param onLongPress - 長按觸發。Called on a long press.
+ * @param onLongPress - 長按觸發；回傳 false 表示沒有東西可長按。Called on a long press; false if nothing was there.
  * @returns 控制器，把它的方法接到元素的指標事件。The controller.
  */
-export function useLongPress(onLongPress: (point: PressPoint) => void): LongPressController {
+export function useLongPress(onLongPress: (point: PressPoint) => boolean | void): LongPressController {
   const latest = useRef(onLongPress)
   useEffect(() => {
     latest.current = onLongPress

@@ -13,7 +13,7 @@ import { BROWSE_PAGE_SIZE, pickNoteCard } from './cardBrowse'
 import { retryTransient } from './apiError'
 import { cardPageUrl } from './storyParams'
 
-/** 查到的卡片在快取裡留多久（毫秒）。How long the lookup stays fresh. */
+/** 查到的卡片多久內算新的、不重查（毫秒）。How long the lookup stays fresh. */
 const LOOKUP_STALE_MS = 60_000
 
 /**

@@ -128,37 +128,39 @@ export function TopicTreeList({
     reportTimer.current = window.setTimeout(() => reportScroll.current?.(lastScroll.current), SCROLL_REPORT_MS)
   }
 
-  // 長按與右鍵：同一時間只會按住一列，記下按的是哪張卡
+  // 長按與右鍵：同一時間只會按住一列，記下按的是哪張卡（分類牌組為 null，長按不算、放開照常進入）
   const pressedNote = useRef<number | null>(null)
   const press = useLongPress(() => {
-    if (pressedNote.current === null) return
+    if (pressedNote.current === null) return false
     navigator.vibrate?.(10)
     onDetails(pressedNote.current)
+    return true
   })
-  /** 卡片列身的指標事件。Pointer handlers of a card row body. */
+  /** 列身的指標事件；每一列都掛，任何一次按下都會清掉上一次長按的狀態。Pointer handlers of a row body. */
   const pressHandlers = (node: TopicTreeNode) => {
     const noteId = node.note_id ?? null
-    if (noteId === null) return {}
     return {
       onPointerDown: (event: ReactPointerEvent) => {
         pressedNote.current = noteId
         press.pointerDown(event)
-        if (event.button === 0) onPressStart?.(noteId)
+        if (noteId !== null && event.button === 0) onPressStart?.(noteId)
       },
       onPointerMove: press.pointerMove,
       onPointerUp: press.pointerEnd,
       onPointerCancel: press.pointerEnd,
       onPointerLeave: press.pointerEnd,
+      // 只在卡片列取代瀏覽器的選單（右鍵、Android 長按）
       onContextMenu: (event: ReactMouseEvent) => {
+        if (noteId === null) return
         event.preventDefault()
         pressedNote.current = noteId
         press.contextMenu(event)
       },
     }
   }
-  const tap = (node: TopicTreeNode, onBadge: boolean) => {
-    // 長按之後放開的那一次不算點一下
-    if (!onBadge && press.consumeClick()) return
+  const tap = (node: TopicTreeNode, onBadge: boolean, event: ReactMouseEvent) => {
+    // 長按之後放開的那一次不算點一下；鍵盤觸發的 click（detail 為 0）前面沒有按下，不問
+    if (!onBadge && event.detail !== 0 && press.consumeClick()) return
     const action = tapAction(node, onBadge)
     if (!action) return
     if ('enter' in action) onEnter(action.enter)
@@ -169,7 +171,7 @@ export function TopicTreeList({
   const rowBox = (node: TopicTreeNode, isRoot = false) => {
     const isDeck = node.kind === 'deck'
     const style = isDeck ? colors.deck : colors.card
-    const badge = isRoot ? '' : badgeText(node)
+    const badge = badgeText(node)
     const busy = busyNoteId !== null && node.note_id === busyNoteId
     const boxStyle: CSSProperties = {
       backgroundColor: style.fill,
@@ -196,7 +198,7 @@ export function TopicTreeList({
           className="flex min-h-11 min-w-0 flex-1 select-none items-center gap-2 px-3 py-2 text-left [-webkit-touch-callout:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:opacity-70"
           aria-label={action}
           title={node.duplicate_title ? '同一層有標題相同的卡，子牌組只算給前一張' : undefined}
-          onClick={() => tap(node, false)}
+          onClick={(event) => tap(node, false, event)}
           {...pressHandlers(node)}
         >
           {isDeck && <Folder className="h-4 w-4 shrink-0 opacity-70" aria-hidden />}
@@ -218,7 +220,7 @@ export function TopicTreeList({
             className="flex min-w-11 shrink-0 items-center justify-center pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:opacity-70"
             aria-label={`進入 ${title}（${node.child_count} 個子項目）`}
             title={`進入（${node.child_count} 個子項目）`}
-            onClick={() => tap(node, true)}
+            onClick={(event) => tap(node, true, event)}
           >
             <span
               className="rounded-full px-2 py-0.5 text-xs font-semibold"

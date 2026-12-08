@@ -4,10 +4,10 @@
 |---|---|
 | **創建日期** | 2026-12-08 |
 | **性質** | 前端互動與版面改版（設計＋實作工作項） |
-| **狀態** | 📝 計畫書討論中（方案 A＋C 已選定；§9 Q2–Q5 已決定，Q1 照建議） |
+| **狀態** | ✅ 實作完成（方案 A＋C；§9 Q2–Q5 已決定，Q1 照建議），已修正總結審查的問題 |
 | **範圍** | 知識圖譜頁（`/graph`）的樹狀圖譜（三語對話卡，handler `speaking_trilingual`）：手機版面（A）、大綱清單（C）、點擊／長按的行為、回上一頁還原位置 |
 | **不動** | 單字卡的力導向關聯圖（版面外框會一起受惠，點擊行為不變）；後端圖譜端點；三語卡的欄位修改（仍未開放）；卡片頁本身 |
-| **PR / 進度** | 分支 `feat/graph-mobile`；P1、P2、P3 完成（2026-12-08），待總結審查 |
+| **PR / 進度** | 分支 `feat/graph-mobile`；P1、P2、P3 完成並修正總結審查（2026-12-08）；尚未開 PR |
 | **關聯文件** | `trilingual_topic_tree_FEAT_2026-11-22.md`（主題樹 D3：節點與畫法）；`graph_themes_FEAT_2026-11-22.md`（主題）；方案比較與手機示意圖：<https://claude.ai/artifact/NEhEFPQ8PkddyjUhzbkEGd> |
 
 ---
@@ -53,7 +53,7 @@
 - `SplitLayout` 判定為堆疊（手機）時：
   - 牌組樹不再疊在圖上方，改收進底部抽屜（現有 `components/ui/sheet.tsx`，`side="bottom"`）；由工具列的「目前牌組 ▾」打開，選了牌組就關。
   - 頁首說明文字（`PageHeader` 的 description）在堆疊模式隱藏，只留標題。
-  - 工具列縮成一列：目前牌組 ▾、「清單／圖」切換、層數分段鈕（1／2／全，只在圖模式顯示；清單模式沒有層數，見 D8）、設定。不放「‹ 上一層」按鈕，回上一層用瀏覽器的上一頁（D6）；要跳到其他層就用牌組抽屜。卡片類型、筆記類型、主題、字級都收進設定選單。
+  - 工具列縮成一列：目前牌組 ▾、「清單／圖」切換、層數選單（只在圖模式顯示；清單模式沒有層數，見 D8）、設定。不放「‹ 上一層」按鈕，回上一層用瀏覽器的上一頁（D6）；要跳到其他層就用牌組抽屜。卡片類型、筆記類型、主題、字級都收進設定選單。
   - 實作：「清單／圖」是一顆切換鈕（顯示另一種呈現的圖示）。圖模式多了層數選單，牌組名稱會被擠到只剩一個字，所以手機的圖模式把全螢幕鈕移到圖的右下角（和「看全貌」疊在一起）；清單模式全螢幕鈕留在工具列（浮在清單上會蓋住列右側的徽章）。
   - 圖譜區塊高度填滿剩下的螢幕（`100svh` 扣掉頂列與工具列），整頁不需要捲動，也就沒有捲動陷阱。
 - 並排模式（桌機）維持現狀。
@@ -84,6 +84,7 @@
   - 回饋：按住時列變暗，觸發時支援的裝置震動一下（`navigator.vibrate(10)`，iOS 沒有就略過）。
 - 共用一個 hook `useLongPress`（清單列用 pointer 事件；畫布在容器上掛 pointer 事件，以座標換算找節點，因為 force-graph 沒有長按事件）。
 - 任何按鍵按下都是新的一次：右鍵的 pointerdown 也會清掉上一次長按的去重，否則長按（或右鍵）過一次之後，下一次右鍵會被當成同一次而不開詳情。
+- 只有主要按鍵（觸控）按住時觸發、而且真的開了詳情的長按，才吃掉放開的那一次 click；滑鼠右鍵後沒有 click，不吃，否則下一次點擊（分類牌組列、鍵盤 Enter）會被吞掉。長按在分類牌組上不算長按，放開照常進入。
 
 ### D5 跳到卡片頁
 - 圖譜節點只有 `note_id`，卡片頁要 `card` 才會直接顯示那張卡。比照劇情流程圖（`StoryLineDrawer.jumpToCards`）：點擊時先 `browseCards({ q: 'nid:<id>' })` 查卡片，用 `pickNoteCard` 選模板序號最小的那張，再 `navigate(cardPageUrl([noteId], cardId))`（push，一筆新的歷史）。
@@ -98,25 +99,25 @@
   - 在圖譜頁按上一頁＝回到上一個看過的牌組（通常就是上一層），退到第一筆再按才離開頁面；按下一頁再進回去。
 - 上一頁、下一頁都用瀏覽器原生的歷史，不另外做按鈕，也不攔截：
   - 手機：往右滑的返回手勢（iOS Safari 邊緣滑動、Android 系統返回）本來就是瀏覽器的上一頁。現在它會直接離開 `/graph`，因為換牌組沒有留下歷史；改完後每次換牌組都有一筆歷史，滑回去就是回到上一個牌組。
-  - PC：滑鼠側鍵（上一頁／下一頁）由瀏覽器處理。圖的平移縮放（d3-zoom 預設的 filter，`!event.button`）只接左鍵，force-graph 只處理左鍵與右鍵，都不會吃掉側鍵；新寫的 `useLongPress` 也只處理左鍵（`button === 0`）與 `contextmenu`，不碰側鍵（button 3／4），不呼叫 `preventDefault`。
+  - PC：滑鼠側鍵（上一頁／下一頁）由瀏覽器處理。圖的平移縮放（d3-zoom 預設的 filter，`!event.button`）只接左鍵，force-graph 只處理左鍵與右鍵，都不會吃掉側鍵；新寫的長按（`core/longPress.ts`）也只在左鍵（`button === 0`）計時、另外處理卡片上的 `contextmenu`（這個會 `preventDefault`），側鍵（button 3／4）的事件完全不碰。
   - 驗收時在畫布上、清單上各按一次滑鼠側鍵，確認會換頁。
 - 和劇情流程圖（`storyParams.ts` 的 `PUSH_FIELDS`）一樣的規則；牌組也照舊寫回 localStorage，讓下次從側邊欄進來時記得。
 - handler、筆記類型、層數仍存在 localStorage（不是導覽，不進網址）。
 
 ### D7 回上一頁時位置不重置
 - **資料不閃**：React Query 有快取，回來時直接用快取畫出（背景再重新抓），不會先出現讀取中的灰框。
-- **清單**：展開狀態與捲動位置存 sessionStorage，鍵是 `kg-list:<graphViewScope>`（每個分頁各自記、關分頁就清掉）。捲動時節流寫入，跳轉前再同步寫一次；資料畫出後恢復捲動位置。展開狀態另寫一份到 localStorage，下次打開同一個牌組時沿用。
-- **圖**：縮放與中心點沿用 `lib/graphView.ts`（`readGraphView`／`writeGraphCamera`，鍵同 `graphViewScope`）；`TopicTreeGraph` 收 `initialCamera`，有記下的視角就不自動縮放。
-- **自動縮放只在範圍改變時做**：現在 `TopicTreeGraph` 在資料或大小一變就 fit，背景重新抓到的資料（內容沒變也是新物件）會把視角打回全貌。改成只在 `graphViewScope`＋層數改變、或使用者按「回到全貌」時才 fit。
+- **清單**（`lib/treeListState.ts`）：捲動位置存 sessionStorage，鍵是 `kg-list:<graphViewScope>`（每個分頁各自記、關分頁就清掉），捲動停下 150ms 後寫入、元件卸載（例如跳到卡片頁）時再寫一次，掛上時恢復。展開狀態存 localStorage 的 `kg_list_open`（一個物件，鍵為 `graphViewScope`，最多 20 個範圍、最近用的留下），下次打開同一個牌組時沿用。
+- **圖**：縮放與中心點沿用 `lib/graphView.ts`（`readGraphView`／`writeGraphCamera`），鍵是 `treeCameraScope`（`tree|narrow或wide|<層數>|<graphViewScope>`：層數、窄版與一般版面的座標都不同，分開記）；`TopicTreeGraph` 收 `initialCamera`，有記下的視角就不自動縮放。
+- **自動縮放只在範圍改變時做**：現在 `TopicTreeGraph` 在資料或大小一變就 fit，背景重新抓到的資料（內容沒變也是新物件）會把視角打回全貌。改成只在範圍（`treeCameraScope`：牌組、層數、窄版或一般版面）改變、切換「看全貌」，或 fit 取景下改變大小時才重新取景。
 - 長按開的詳情是頁內視窗，關掉後位置本來就不動。
-- 實作細節：force-graph 換上資料後，若縮放仍等於它上次設的值（一開始是 1），會自己依節點數重新縮放（`onFinishUpdate`）。可讀縮放剛好是 100%，所以實際設成 1.0001 避開；取景延後 50ms 套用，計時器不隨 effect 清掉（同一範圍的大小變動不會取消還沒套上的取景）。取景前 force-graph 自己發的縮放事件不記。
+- 實作細節：force-graph 換上資料後，若縮放仍等於它上次設的值（一開始是 1），會自己依節點數重新縮放（`onFinishUpdate`）。可讀縮放剛好是 100%，所以實際設成 1.0001 避開；取景延後 50ms 套用，計時器不隨 effect 清掉（同一範圍的大小變動不會取消還沒套上的取景）。決定取景之前 force-graph 自己發的縮放事件不記（決定之後到套上之間發的會記，但取景套上時會再記一次蓋過去）。
 
 ### D8 大綱清單（方案 C）
-- 新元件 `features/graph-views/engines/topic-tree/render/TopicTreeList.tsx`，吃同一份 `TopicTreeData`；建樹用純函式（`core/outline.ts`，由 `nodes`／`links` 建出巢狀結構），沿用 `nodeAction`、`deckCrumbs`。
+- 新元件 `features/graph-views/engines/topic-tree/render/TopicTreeList.tsx`，吃同一份 `TopicTreeData`；建樹用純函式（`core/outline.ts`，由 `nodes`／`links` 建出巢狀結構），沿用 `tapAction`／`enterDeck`／`badgeText`（D4）。
 - 一列一張卡：標題 15px 粗體、Prompt 13px 最多兩行、右側子卡數徽章。分類牌組用虛線資料夾圖示。
 - 層數（§9 Q5）：
   - **手機（堆疊模式）的清單**：沒有層數設定，一次抓全部（`depth=0`，三語卡只有幾十張），用列內展開／收起控制看幾層；展開／收起只是畫面狀態，不打 API。
-  - **手機的圖**：照舊有層數設定（工具列的 1／2／全分段鈕），超出層數的節點收成數字。
+  - **手機的圖**：照舊有層數設定（工具列的層數選單，短名稱），超出層數的節點收成數字。
   - **PC（並排模式）**：照原來的設計，層數選單照舊放在工具列，不因清單或圖而改變。
   - 手機清單抓全部時不寫入使用者的層數設定（`kg_tree_depth`），切回圖時仍是原本的層數。
 - 顏色取自圖主題（`node-bg`、`node-text`、`badge-*` 等）；背景圖不套到清單。
@@ -140,23 +141,25 @@
 
 ### Frontend
 - `pages/KnowledgeGraph.tsx`：堆疊模式的外框（D1）、假全螢幕（D2）、網址狀態（D6）、清單／圖切換、點擊與長按接到卡片頁與詳情（D4、D5）。
-- `components/shared/DeckScopeBar.tsx`：手機一列的工具列需要的精簡版（或在 KnowledgeGraph 內另排，不影響卡片頁）。
+- `components/shared/SplitLayout.tsx`：`onModeChange`（量到寬度後、繪製前回報版面模式，D8）。
+- `components/ui/sheet.tsx`：`container`（真全螢幕時抽屜掛在被放大的區塊裡，D1）。
 - `features/graph-views/engines/topic-tree/core/layout.ts`：窄版常數、`layoutTree` 收版面參數（D3）。
 - `features/graph-views/engines/topic-tree/core/outline.ts`（新）：建巢狀清單的純函式。
 - `features/graph-views/engines/topic-tree/render/TopicTreeGraph.tsx`：可讀縮放、`initialCamera`／`onCameraChange`、只在範圍改變時 fit、徽章點擊區、長按與右鍵（D3、D4、D7）。
 - `features/graph-views/engines/topic-tree/render/TopicTreeList.tsx`（新，D8）。
 - `features/graph-views/core/longPress.ts`、`useLongPress.ts`（新，D4；圖引擎不能 import 網站的 `hooks/`，放在引擎共用核心）。
-- `lib/cardJump.ts`（新，D5）；`lib/graphQuery.ts` 或新的 `lib/graphParams.ts`：網址參數的讀寫（D6）。
+- `lib/cardJump.ts`（新，D5：查詢與挑卡；錯誤提示在頁面）；`lib/graphParams.ts`（新，D6：網址參數的讀寫、視角的鍵）；`lib/treeListState.ts`（新，D7：清單的展開與捲動）。
 
 ### Backend
 - 不改。
 
 ### 測試
-- `outline.test.ts`：建樹（多層、分類牌組、收起的節點、資料有環或孤兒時不炸）。
-- `layout.test.ts`：窄版常數的座標。
-- `graphParams.test.ts`：網址參數的讀寫、哪些變動 push／replace。
-- `useLongPress.test.ts`：500ms 觸發、移動取消、觸發後吃掉 click、contextmenu 去重。
-- `cardJump.test.ts`：挑卡（模板序號最小）、找不到卡、查詢失敗。
+- `outline.test.ts`：建樹（多層、資料有環或孤兒時不炸）、依展開狀態攤平、全部展開。
+- `layout.test.ts`：窄版常數的座標、點擊判定（`tapAction`、徽章、`nodeAt`）、鏡頭（`treeCamera`）、兩組間距的關係。
+- `graphParams.test.ts`：網址參數的讀寫（push／replace 在頁面，手動驗收）。
+- `core/longPress.test.ts`：500ms 觸發、移動取消、觸控長按後吃掉 click、右鍵不吃、contextmenu 去重、沒東西可長按時不吃。
+- `cardJump.test.ts`：挑卡（模板序號最小）、找不到卡、預先查詢共用快取、查詢失敗會丟錯。
+- `treeListState.test.ts`：展開狀態與捲動位置的讀寫、最近使用的範圍保留。
 - 手動驗收（375×812 與桌機各一次），見 §7。
 
 ## 6. 實作順序

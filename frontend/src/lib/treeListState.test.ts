@@ -40,6 +40,14 @@ describe('treeListState', () => {
     expect(readListOpen(`s${MAX_LIST_SCOPES}`)).toEqual(['x'])
   })
 
+  it('moves a scope written again to the newest, so a deck in use is not forgotten', () => {
+    for (let i = 0; i < MAX_LIST_SCOPES; i += 1) writeListOpen(`s${i}`, ['x'])
+    writeListOpen('s0', ['y'])
+    writeListOpen('new', ['z'])
+    expect(readListOpen('s0')).toEqual(['y'])
+    expect(readListOpen('s1')).toEqual([])
+  })
+
   it('ignores broken stored values', () => {
     window.localStorage.setItem(LIST_OPEN_KEY, '{"a": "x", "b": [1, "n:1"]}')
     expect(readListOpen('a')).toEqual([])

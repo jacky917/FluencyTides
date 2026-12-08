@@ -38,8 +38,9 @@ export interface SplitLayoutProps<K extends string> {
    */
   lockMode?: boolean
   /**
-   * 版面模式改變時（包含第一次量到寬度）通知呼叫端，在繪製前呼叫。頁面要依模式決定資料（例如手機抓不同的資料）時用。
-   * Called with the mode whenever it changes, before paint.
+   * 版面模式改變時通知呼叫端，在繪製前呼叫；第一次是量到寬度之後（還沒量到時不回報）。頁面要依模式決定資料
+   * （例如手機抓不同的資料）時用。
+   * Called with the mode before paint: first once the width is measured, then on every change.
    */
   onModeChange?: (mode: SplitMode) => void
 }
@@ -66,13 +67,20 @@ export function SplitLayout<K extends string>({
 }: SplitLayoutProps<K>) {
   const { specs, fluidMin, breakpoints } = panels.layout
   const layoutRef = useRef<HTMLDivElement>(null)
-  const measured = splitMode(useElementWidth(layoutRef), breakpoints)
+  const width = useElementWidth(layoutRef)
+  const measured = splitMode(width, breakpoints)
   const lockedMode = useRef<SplitMode>(measured)
   if (!lockMode) lockedMode.current = measured
   const mode = lockedMode.current
+  // 還沒量到寬度時（0）算出來的一定是疊成一欄，不回報，免得桌機先被當成手機
+  const latestOnModeChange = useRef(onModeChange)
   useLayoutEffect(() => {
-    onModeChange?.(mode)
-  }, [mode, onModeChange])
+    latestOnModeChange.current = onModeChange
+  })
+  const widthKnown = width > 0
+  useLayoutEffect(() => {
+    if (widthKnown) latestOnModeChange.current?.(mode)
+  }, [mode, widthKnown])
 
   /** 調整某個面板寬度的分隔線。The separator that resizes one panel. */
   const handleFor = (key: K) => (

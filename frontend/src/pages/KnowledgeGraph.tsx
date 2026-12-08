@@ -14,14 +14,14 @@ import { GRAPH_LAYOUT } from '../lib/pageLayouts'
 import { readGraphDeck, readTreeView, treeCameraScope, withGraphDeck, withTreeView, type TreeView } from '../lib/graphParams'
 import { readListOpen, readListScroll, writeListOpen, writeListScroll } from '../lib/treeListState'
 import type { SplitMode } from '../lib/splitLayout'
-import { findNoteCardUrl, prefetchNoteCards } from '../lib/cardJump'
+import { findNoteCardUrl, noteCardsQuery, prefetchNoteCards } from '../lib/cardJump'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
 import { cn } from '../lib/utils'
 import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
 import { CardDetailModal } from '../components/CardDetailModal'
-import { NARROW_MAX_WIDTH, TopicTreeGraph, TopicTreeList, type TreeCamera } from '@/features/graph-views/engines/topic-tree'
+import { TopicTreeGraph, TopicTreeList, isNarrowWidth, type TreeCamera } from '@/features/graph-views/engines/topic-tree'
 import type { GraphTheme } from '@/features/graph-views/core'
 import { useGraphTheme } from '../hooks/useGraphTheme'
 import { useStoryThemeList } from '../hooks/useStoryGame'
@@ -88,17 +88,17 @@ type PendingConfirm = Omit<ConfirmDialogProps, 'onCancel' | 'message'> & { messa
  *
  * - handler 選單只列開放圖譜的；負責多種筆記類型時可再選一種；標準圖譜（單點）可選節點名稱用的欄位。
  * - 關聯圖譜（`capabilities.graph.links`，例如單字卡）才有建立、刪除連線與清理失效關聯。
- * - 樹狀圖譜（`capabilities.graph.layout === 'tree'`，三語對話卡）：卡片＋同名子牌組的主題樹，可設展開層數；
- *   點有子節點的節點進入它的子牌組（牌組樹同步），上方麵包屑可退回。
- * - 點節點以該 handler 讀取筆記，打開卡片詳情（權限依 handler 的能力）；幽靈節點沒有筆記，不開。
+ * - 樹狀圖譜（`capabilities.graph.layout === 'tree'`，三語對話卡）：卡片＋同名子牌組的主題樹，用圖或清單呈現
+ *   （`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D4–D8）。點卡片跳到卡片頁；長按（觸控）或右鍵開卡片詳情；
+ *   點右側數字徽章或分類牌組進入子牌組。牌組放在網址，瀏覽器的上一頁回到上一個牌組；並排時上方另有麵包屑。
+ * - 其他圖譜點節點以該 handler 讀取筆記，打開卡片詳情（權限依 handler 的能力）；幽靈節點沒有筆記，不開。
  *
  * 全螢幕時只看得到被放大的區塊，所以這頁的提示用 toast（全螢幕時在區塊內另掛一個 Toaster）、確認用
  * 頁面內的視窗，不用 `alert`／`confirm`：瀏覽器顯示原生對話框前會退出全螢幕。沒有全螢幕 API 的瀏覽器
  * （iPhone 的 Safari）改用 CSS 把區塊鋪滿視窗（假全螢幕）。
  *
  * 疊成一欄（手機）時圖優先（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D1）：牌組樹收進底部抽屜、
- * 由工具列的牌組按鈕打開；工具列只留牌組、層數、設定、全螢幕一列（卡片類型等收進設定選單）；圖的區塊填滿
- * 剩下的螢幕高度。
+ * 由工具列的牌組按鈕打開；工具列縮成一列（卡片類型等收進設定選單，細節見 D1）；圖的區塊填滿剩下的螢幕高度。
  *
  * Knowledge graph page: the deck tree picks the deck; the graph shows the
  * selected handler's notes, with relation editing only for relation graphs.
@@ -156,21 +156,46 @@ export default function KnowledgeGraph() {
   const queryClient = useQueryClient()
   const fgRef = useRef<any>();
 
-  // 點主題樹的卡片：查出卡片 id 後跳到卡片頁（D5，新增一筆歷史，上一頁回到這裡）；查詢中不能重複點
+  // 點主題樹的卡片：查出卡片 id 後跳到卡片頁（D5，新增一筆歷史，上一頁回到這裡）；查詢中不能重複點。
+  // 查詢回來時使用者已換了牌組（點徽章、上一頁）或離開這一頁，就不跳也不提示（比照 useCardNavigation）
   const navigate = useNavigate()
   const [jumpingNote, setJumpingNote] = useState<number | null>(null)
+  const latestDeck = useRef(selectedDeck)
+  useEffect(() => {
+    latestDeck.current = selectedDeck
+  })
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const openCardPage = async (noteId: number) => {
     if (jumpingNote !== null) return
+    const startDeck = selectedDeck
+    const stale = () => !mounted.current || latestDeck.current !== startDeck
     setJumpingNote(noteId)
+    let url: string | null
     try {
-      const url = await findNoteCardUrl(queryClient, noteId)
-      if (url) navigate(url)
-      else toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，請重新整理圖譜。' })
+      url = await findNoteCardUrl(queryClient, noteId)
     } catch (err) {
+      if (stale()) return
+      if (!isBackendError(err)) console.error('[KnowledgeGraph] 查詢卡片失敗', { noteId, err })
       toast.error('無法查詢卡片', { description: describeApiError(err).message })
+      return
     } finally {
       setJumpingNote(null)
     }
+    if (stale()) return
+    if (url) {
+      navigate(url)
+      return
+    }
+    // 筆記沒有卡片：多半已在 Anki 刪除，圖譜是舊的。丟掉這次查到的空結果並重新抓圖譜
+    queryClient.removeQueries({ queryKey: noteCardsQuery(noteId).queryKey })
+    void queryClient.invalidateQueries({ queryKey: ['graph'] })
+    toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，已重新載入圖譜。' })
   }
   // 圖的容器（graphArea）會在版面模式切換、或載入／錯誤／空資料狀態切換時重新掛載；
   // 「回到上次的縮放與中心點」與「Adjust Graph Physics」兩個 effect 依它重跑，才會套到新的圖上
@@ -260,6 +285,8 @@ export default function KnowledgeGraph() {
     setSearchParams((params) => withTreeView(params, view), { replace: true })
   }
   const depth = treeGraph ? (treeList && stacked ? 0 : treeDepth) : null
+  // 版面模式還沒量到、圖譜查詢還沒開始：當作讀取中（不要落到「這個牌組沒有…」的空狀態）
+  const awaitingLayout = handlerName !== null && layoutMode === null
   const viewScope = graphViewScope(handlerName ?? '', selectedDeck, noteType)
 
   const {
@@ -270,7 +297,7 @@ export default function KnowledgeGraph() {
   } = useQuery({
     queryKey: graphQueryKey(handlerName, selectedDeck, noteType, labelField, depth),
     queryFn: () => FluencyTidesAPI.getHandlerGraph(handlerName!, { deck: selectedDeck, noteType, labelField, depth }),
-    // 版面模式（決定手機清單抓全部）在第一次繪製前就量好；量好之前不抓，免得多抓一次
+    // 版面模式（決定手機清單抓全部）在第一次繪製前就量好（SplitLayout 量到寬度才回報）；量好之前不抓，免得多抓一次
     enabled: handlerName !== null && layoutMode !== null,
     // 只改層數時先留著目前的樹，新的回來再換（不閃讀取中的灰框、圖不重新掛載）
     placeholderData: (previous, previousQuery) =>
@@ -279,7 +306,7 @@ export default function KnowledgeGraph() {
         : undefined,
   })
 
-  // 點節點：以這個 handler 讀取筆記（成組卡片之後會附上整組），權限依它的能力
+  // 卡片詳情（其他圖譜點節點、主題樹長按或右鍵）：以這個 handler 讀取筆記（成組卡片之後會附上整組），權限依它的能力
   const {
     data: noteFromHandler,
     isLoading: isLoadingCard,
@@ -507,7 +534,7 @@ export default function KnowledgeGraph() {
   }, [pseudoFullscreen, dialogOpen])
   const expanded = isFullscreen || pseudoFullscreen
   // 窄螢幕的主題樹（可讀大小）才有「全貌」切換
-  const narrowTree = treeGraph && graphSize.width > 0 && graphSize.width < NARROW_MAX_WIDTH
+  const narrowTree = treeGraph && isNarrowWidth(graphSize.width)
   // 主題樹的視角（D7）：每個牌組、層數、窄版或一般版面分開記；改層數、新資料還沒回來（暫時顯示舊的樹）時先不取景、
   // 不記，免得把舊樹的視角記到新的層數下
   const treeScope = treeCameraScope(viewScope, treeDepth, narrowTree)
@@ -522,7 +549,7 @@ export default function KnowledgeGraph() {
 
   // 手機的主題樹圖：工具列放了層數就太擠（牌組名稱只剩一個字），全螢幕鈕改疊在圖的右下角
   const floatingFullscreen = (sideBySide: boolean) =>
-    !sideBySide && treeGraph && !treeList && !handlersPending && !isLoading && !handlersError && !graphError && (graphData?.nodes.length ?? 0) > 1
+    !sideBySide && treeGraph && !treeList && !handlersPending && !isLoading && !awaitingLayout && !handlersError && !graphError && (graphData?.nodes.length ?? 0) > 1
   const fullscreenButton = (className: string) => (
     <Button
       variant="outline"
@@ -651,7 +678,7 @@ export default function KnowledgeGraph() {
 
       {/* 圖的區塊；設定選單疊在它上面、高度不超過它（Card 會裁掉超出的部分，選單過長時自己捲動） */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {handlersPending || isLoading ? (
+        {handlersPending || isLoading || awaitingLayout ? (
           <div className="flex-1 p-6 flex flex-col gap-4">
             <Skeleton className="w-full h-full rounded-xl" />
           </div>
@@ -979,7 +1006,7 @@ export default function KnowledgeGraph() {
         </div>
       )}
 
-      {/* 疊成一欄時的牌組抽屜；全螢幕時掛在被放大的區塊裡才看得到 */}
+      {/* 疊成一欄時的牌組抽屜；真全螢幕（Fullscreen API）時掛在被放大的區塊裡才看得到（假全螢幕照常掛在 body） */}
       {!sideBySide && (
         <Sheet open={deckSheetOpen} onOpenChange={setDeckSheetOpen}>
           <SheetContent side="bottom" container={isFullscreen ? fullscreenRef.current : undefined} className="h-[80svh] gap-0 rounded-t-2xl p-0">
@@ -1033,8 +1060,10 @@ export default function KnowledgeGraph() {
         <PageHeader
           title="Knowledge Graph"
           description={
-            // 手機上省下這兩行給圖（疊成一欄時圖的高度照「沒有說明」計算）
-            <span className="hidden md:inline">依卡片類型畫出筆記；單字卡另有同義詞、搭配詞等關聯連線。點節點查看卡片。</span>
+            // 疊成一欄（手機）時不給說明，省下的高度給圖（圖的高度照「沒有說明」計算）
+            stacked
+              ? undefined
+              : '依卡片類型畫出筆記；單字卡另有同義詞、搭配詞等關聯連線。點節點查看卡片；三語卡的樹右鍵看詳情、點右側數字進入子主題。'
           }
         />
       }

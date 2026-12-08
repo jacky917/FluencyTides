@@ -1,6 +1,7 @@
 /**
  * 長按（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D4）：按住不動一段時間，或滑鼠右鍵、Android 長按的
- * `contextmenu`，都當成「長按」；長按之後放開的那一次 click 要吃掉，不能再當成點一下。
+ * `contextmenu`，都當成「長按」。主要按鍵（觸控）按住時觸發的長按，放開的那一次 click 要吃掉，不能再當成點一下；
+ * 滑鼠右鍵本來就不會有 click，不吃。
  *
  * 與 React 無關（計時器由呼叫端給），方便測試；React 元件用 {@link useLongPress}。
  *
@@ -17,13 +18,15 @@ export interface PressPoint {
 /** 指標事件裡用得到的欄位。The pointer event fields used. */
 export interface PressEvent extends PressPoint {
   button: number
-  pointerId?: number
 }
 
 /** {@link createLongPress} 的設定。Options of {@link createLongPress}. */
 export interface LongPressOptions {
-  /** 長按觸發。Called on a long press. */
-  onLongPress: (point: PressPoint) => void
+  /**
+   * 長按觸發；回傳 false 表示這個位置沒有東西可長按（例如分類牌組），放開時的 click 照常。
+   * Called on a long press; returning false means nothing was there, so the following click is kept.
+   */
+  onLongPress: (point: PressPoint) => boolean | void
   /** 按住多久算長按（毫秒）。The hold time in ms. */
   delay?: number
   /** 移動超過這個距離（px）就不算長按（在捲動或拖曳）。The move tolerance in px. */
@@ -45,12 +48,17 @@ export interface LongPressController {
   /** 放開、取消或離開。Pointer up, cancel or leave. */
   pointerEnd: () => void
   /**
-   * `contextmenu`（滑鼠右鍵、Android 長按）：呼叫端要 `preventDefault`。按住計時中或剛長按過時只取消計時，
-   * 不重複觸發。
-   * Handles `contextmenu`; the caller prevents the default.
+   * `contextmenu`（滑鼠右鍵、Android 長按）：同一次按下已經觸發過長按時忽略，否則立刻觸發（並取消還在計時的
+   * 長按）。呼叫端要 `preventDefault`。
+   * Handles `contextmenu`: ignored if this press already fired, otherwise fires at once. The caller prevents the
+   * default.
    */
   contextMenu: (point: PressPoint) => void
-  /** 接下來的 click 要不要吃掉（剛長按過）；問過一次就清掉。Whether to swallow this click. */
+  /**
+   * 接下來的 click 要不要吃掉（主要按鍵按住時剛長按過）；問過一次就清掉。鍵盤觸發的 click 前面沒有按下，
+   * 呼叫端不要拿它來問。
+   * Whether to swallow this click; asking clears it. Do not ask for keyboard clicks.
+   */
   consumeClick: () => boolean
   /** 清掉計時器（元件卸載時）。Clears the timer. */
   dispose: () => void
@@ -70,9 +78,11 @@ export function createLongPress(options: LongPressOptions): LongPressController 
   const clearTimer = options.clearTimer ?? ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>))
   let timer: unknown = null
   let start: PressPoint | null = null
-  // 這一次按下已經觸發過長按（之後的 contextmenu 與 click 都不算）
+  // 這一次按下已經觸發過長按（之後的 contextmenu 不再觸發）
   let fired = false
   let swallowClick = false
+  // 主要按鍵按著（觸控按住）；只有這時觸發的長按，放開後才會有要吃掉的 click
+  let primaryDown = false
 
   const cancel = () => {
     if (timer !== null) clearTimer(timer)
@@ -81,8 +91,8 @@ export function createLongPress(options: LongPressOptions): LongPressController 
   const fire = (point: PressPoint) => {
     cancel()
     fired = true
-    swallowClick = true
-    options.onLongPress(point)
+    const handled = options.onLongPress(point) !== false
+    swallowClick = handled && primaryDown
   }
 
   return {
@@ -90,7 +100,8 @@ export function createLongPress(options: LongPressOptions): LongPressController 
       // 任何按鍵按下都是新的一次（上一次長按的去重到此為止），但只有主要按鍵會開始計時
       cancel()
       fired = false
-      if (event.button !== 0) return
+      primaryDown = event.button === 0
+      if (!primaryDown) return
       swallowClick = false
       start = { clientX: event.clientX, clientY: event.clientY }
       const point = start
@@ -102,6 +113,7 @@ export function createLongPress(options: LongPressOptions): LongPressController 
     },
     pointerEnd() {
       cancel()
+      primaryDown = false
     },
     contextMenu(point) {
       if (fired) return
