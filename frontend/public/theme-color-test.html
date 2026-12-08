@@ -4,11 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#ffffff" />
-    <title>頂端顏色測試 2</title>
+    <title>頂端顏色測試 3</title>
     <!--
-      暫時的測試頁（第二輪）：第一輪單純改 theme-color 就有效，正式站卻無效。正式站多了兩樣東西：換主題包在
-      View Transition 裡、頂端有半透明加模糊的 sticky 標題列。這輪分開測，找出是哪一個。測完就刪掉。
-      Temporary page, round 2: is it the view transition or the translucent sticky header?
+      暫時的測試頁（第三輪）：第二輪只有「拿掉標題列」有效，iOS 看來是拿頂端 sticky 標題列的顏色當狀態列顏色，
+      標題列換色後卻不會重新取色。這輪測幾種讓它重新取色的做法。測完就刪掉。
+      Temporary page, round 3: ways to make iOS resample the sticky header's colour.
     -->
     <style>
       :root { color-scheme: light; --bg: 255 255 255; --fg: #020817; }
@@ -16,7 +16,7 @@
       html, body { margin: 0; background: rgb(var(--bg)); color: var(--fg); font: 17px/1.5 -apple-system, sans-serif; }
       header { position: sticky; top: 0; z-index: 20; height: 48px; display: flex; align-items: center; padding: 0 16px;
         border-bottom: 1px solid #64748b; background: rgb(var(--bg) / 0.95); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-      html.no-header header { display: none; }
+      html.opaque header { background: rgb(var(--bg)); backdrop-filter: none; -webkit-backdrop-filter: none; }
       main { padding: 16px; }
       button { display: block; width: 100%; margin: 10px 0; padding: 14px; font-size: 17px; text-align: left;
         border: 1px solid #64748b; border-radius: 10px; background: transparent; color: inherit; }
@@ -27,68 +27,67 @@
   <body>
     <header>FluencyTides（模擬正式站的標題列）</header>
     <main>
-      <h1>頂端顏色測試 2</h1>
-      <p id="support"></p>
-      <p>每個按鈕都切換一次亮／暗。看最上面狀態列後面那一塊有沒有<strong>立刻</strong>跟著換色，記下有效的字母。</p>
-      <button data-way="G">G 直接切換（有標題列）</button>
-      <button data-way="H">H 在 View Transition 裡切換（正式站的做法）</button>
-      <button data-way="I">I View Transition，動畫結束後才改 theme-color</button>
-      <button data-way="J">J View Transition，結束後再 pushState + back</button>
-      <button data-way="K">K 拿掉標題列，直接切換</button>
+      <h1>頂端顏色測試 3</h1>
+      <p>每個按鈕都切換一次亮／暗。看最上面狀態列後面那一塊有沒有<strong>立刻</strong>跟著換色，記下有效的字母。標題列可能會閃一下，也請告訴我明不明顯。</p>
+      <button data-way="L">L 切換後，標題列隱藏一瞬間再顯示</button>
+      <button data-way="M">M 切換後，標題列暫時取消固定再固定回去</button>
+      <button data-way="N">N 切換後，把標題列換成一個一模一樣的新元素</button>
+      <button data-way="O">O 過場動畫切換，結束後換成新元素（正式站可能的做法）</button>
+      <button data-way="P">P 標題列改成不透明、不模糊，直接切換</button>
       <div id="log"></div>
       <div class="filler"></div>
     </main>
     <script>
       var root = document.documentElement
       var log = document.getElementById('log')
-      var supported = typeof document.startViewTransition === 'function'
-      document.getElementById('support').textContent = '這個瀏覽器' + (supported ? '支援' : '不支援') + ' View Transitions'
-      function meta(color) {
-        document.querySelector('meta[name="theme-color"]').setAttribute('content', color)
-      }
-      // 換頁面顏色；withMeta 為 false 時先不改 theme-color
-      function swap(withMeta) {
+      var header = function () { return document.querySelector('header') }
+      function swap() {
         var dark = !root.classList.contains('dark')
         root.classList.toggle('dark', dark)
-        var color = dark ? '#020817' : '#ffffff'
-        if (withMeta) meta(color)
-        return color
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#020817' : '#ffffff')
       }
-      function inTransition(change) {
-        if (!supported) {
-          change()
-          return Promise.resolve()
-        }
-        return document.startViewTransition(change).finished.catch(function () {})
+      function nextFrame(fn) { requestAnimationFrame(function () { requestAnimationFrame(fn) }) }
+      function replaceHeader() {
+        var old = header()
+        old.replaceWith(old.cloneNode(true))
       }
       var ways = {
-        G: function () { root.classList.remove('no-header'); return swap(true) },
-        H: function () {
-          root.classList.remove('no-header')
-          var color
-          inTransition(function () { color = swap(true) })
-          return '（過場中）'
+        L: function () {
+          root.classList.remove('opaque')
+          swap()
+          header().style.display = 'none'
+          nextFrame(function () { header().style.display = '' })
         },
-        I: function () {
-          root.classList.remove('no-header')
-          var color
-          inTransition(function () { color = swap(false) }).then(function () { meta(color) })
-          return '（過場後才改 theme-color）'
+        M: function () {
+          root.classList.remove('opaque')
+          swap()
+          header().style.position = 'static'
+          nextFrame(function () { header().style.position = '' })
         },
-        J: function () {
-          root.classList.remove('no-header')
-          inTransition(function () { swap(true) }).then(function () {
-            history.pushState({ nudge: true }, '')
-            history.back()
-          })
-          return '（過場後 pushState + back）'
+        N: function () {
+          root.classList.remove('opaque')
+          swap()
+          replaceHeader()
         },
-        K: function () { root.classList.add('no-header'); return swap(true) },
+        O: function () {
+          root.classList.remove('opaque')
+          if (typeof document.startViewTransition !== 'function') {
+            swap()
+            replaceHeader()
+            return
+          }
+          document.startViewTransition(swap).finished.catch(function () {}).then(replaceHeader)
+        },
+        P: function () {
+          root.classList.add('opaque')
+          swap()
+        },
       }
       document.querySelectorAll('button[data-way]').forEach(function (button) {
         button.addEventListener('click', function () {
           var way = button.dataset.way
-          log.textContent = way + '：' + ways[way]() + '\n' + log.textContent
+          ways[way]()
+          log.textContent = way + '：已切到' + (root.classList.contains('dark') ? '暗色' : '亮色') + '\n' + log.textContent
         })
       })
     </script>
