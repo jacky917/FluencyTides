@@ -112,6 +112,21 @@ describe('bridge script', () => {
     expect(doc).toContain('const deepLinkActions = new Set([]);')
   })
 
+  it('leaves the frames alone by default', () => {
+    const doc = buildCardDocument('<div class="card">x</div>', 0, 'n0nce')
+    expect(doc).not.toContain('ft-flat')
+  })
+
+  it('adds the frame styles and, after the face, the script that applies them', () => {
+    const doc = buildCardDocument('<div id="face">x</div>', 0, 'n0nce', [], 'smart')
+    const styleAt = doc.indexOf('html.ft-flat-outer body.card')
+    expect(styleAt).toBeGreaterThan(-1)
+    expect(styleAt).toBeLessThan(doc.indexOf('</head>'))
+    // 腳本要在卡片內容之後：模板的樣式先載入，判斷才準
+    expect(doc.lastIndexOf('<script>')).toBeGreaterThan(doc.indexOf('<div id="face">'))
+    expect(doc.lastIndexOf('<script>')).toBeLessThan(doc.indexOf('</body>'))
+  })
+
   it('injects the deep-link actions the web handles, alphanumeric only', () => {
     const doc = buildCardDocument('x', 0, 'n0nce', ['padd', 'del', "x');alert(1);//"])
     expect(doc).toContain('const deepLinkActions = new Set(["padd","del"]);')

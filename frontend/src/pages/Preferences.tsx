@@ -1,7 +1,7 @@
 /**
  * 偏好設定頁面：網頁顯示方面的個人設定，存在這個瀏覽器（localStorage），不影響後端。
- * 包含外觀主題、側欄選單要顯示哪些頁面、大綱樣式（牌組樹與清單）、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與自動播放的
- * 等待時間）；後端的工具與模型設定在「Tool Settings」。
+ * 包含外觀主題、側欄選單要顯示哪些頁面、大綱樣式（牌組樹與清單）、卡面外框、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與
+ * 自動播放的等待時間）；後端的工具與模型設定在「Tool Settings」。
  *
  * Preferences: per-browser display settings (localStorage). Backend tool
  * and model settings live on the Tool Settings page.
@@ -15,6 +15,7 @@ import { SCOPE_SELECT_CLASS } from '../components/shared/DeckScopeBar'
 import { ThemeSwitch } from '../components/shared/ThemeSwitch'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
+import { useCardLayerStrategy } from '../hooks/useCardLayerStrategy'
 import { useFaceSettings } from '../hooks/useFaceSettings'
 import { useHiddenNav } from '../hooks/useHiddenNav'
 import { useOutlineStyleSettings } from '../hooks/useOutlineStyles'
@@ -27,6 +28,7 @@ import {
   type FaceTransitionSpeed,
   type FacePreference,
 } from '../lib/faceTransitions'
+import { CARD_LAYER_STRATEGIES, type CardLayerStrategy } from '../lib/cardLayers'
 import { HIDEABLE_NAV_ITEMS } from '../lib/navMenu'
 import {
   DEFAULT_OUTLINE_STYLE_SETTINGS,
@@ -51,6 +53,7 @@ export default function Preferences() {
       <AppearanceSettings />
       <SidebarMenuSettings />
       <OutlineStyleSettings />
+      <CardLayerSettings />
       <CardAnimationSettings />
       <StoryFlowchartSettings />
     </div>
@@ -233,6 +236,42 @@ function OutlineStyleSettings() {
             ))}
           </tbody>
         </table>
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * 卡面外框（`lib/cardLayers.ts`）：卡面疊了兩層卡片框，可以選拿掉其中一層，內容多一點顯示空間。只影響網頁。
+ * The card-frame strategy: whether the web drops one of the two nested card frames.
+ * @returns 設定區塊 JSX。Section JSX.
+ */
+function CardLayerSettings() {
+  const { strategy, setStrategy } = useCardLayerStrategy()
+  const current = CARD_LAYER_STRATEGIES.find((option) => option.id === strategy)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg">卡面外框</CardTitle>
+        <CardDescription>
+          {'Anki 的卡面在網頁上疊了兩層卡片框（外距、內距、邊框都重複一次）。拿掉其中一層，內容能多一點顯示空間，' +
+            '手機上最明顯。只影響網頁，Anki 裡的樣子不變。'}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <select
+          className={SCOPE_SELECT_CLASS}
+          aria-label="卡面外框的策略"
+          value={strategy}
+          onChange={(event) => setStrategy(event.target.value as CardLayerStrategy)}
+        >
+          {CARD_LAYER_STRATEGIES.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {current && <p className="text-sm text-muted-foreground">{current.description}。</p>}
       </CardContent>
     </Card>
   )

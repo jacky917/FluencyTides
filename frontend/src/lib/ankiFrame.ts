@@ -33,6 +33,7 @@
  * nothing reaches an Anki running on the viewer's machine.
  */
 
+import { CARD_LAYER_STYLE, cardLayerScript, type CardLayerStrategy } from './cardLayers'
 import { deepLinkStart } from './deepLinks'
 
 /**
@@ -565,6 +566,7 @@ const FRAME_BASE_STYLE = `html{overflow-wrap:anywhere}
  * @param nonce - 這份文件的識別碼，只含英數字。Document identifier (alphanumeric).
  * @param deepLinkActions - 網頁處理的深連結動作（不是英數字的名稱會被略過）；空的時不攔任何深連結。The deep-link actions the
  *   web handles; none are intercepted when empty.
+ * @param layerStrategy - 卡面外框的策略（`cardLayers.ts`）；`none` 時文件和原本完全一樣。The card-frame strategy.
  * @returns 完整的 HTML 文件。The full document.
  */
 export function buildCardDocument(
@@ -572,6 +574,7 @@ export function buildCardDocument(
   ord: number,
   nonce: string,
   deepLinkActions: readonly string[] = [],
+  layerStrategy: CardLayerStrategy = 'none',
 ): string {
   // 名單會嵌進腳本：只放英數字的動作名稱
   const actions = JSON.stringify(deepLinkActions.filter((action) => /^[a-z0-9]+$/i.test(action)))
@@ -582,9 +585,12 @@ export function buildCardDocument(
     '<base target="_blank">',
     `<script>${FRAME_BRIDGE_SCRIPT.replace('__NONCE__', nonce).replace('__DEEP_LINK_ACTIONS__', actions)}</script>`,
     `<style>${FRAME_BASE_STYLE}</style>`,
+    ...(layerStrategy !== 'none' ? [`<style>${CARD_LAYER_STYLE}</style>`] : []),
     '</head>',
     `<body class="card card${ord + 1}">`,
     faceHtml,
+    // 放在卡片內容之後：模板的樣式已載入，判斷才準；畫面第一次畫出來前就標好
+    ...(layerStrategy !== 'none' ? [`<script>${cardLayerScript(layerStrategy)}</script>`] : []),
     '</body></html>',
   ].join('\n')
 }
