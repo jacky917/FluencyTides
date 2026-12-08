@@ -1,7 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as CollapsiblePrimitive from '@radix-ui/react-collapsible'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, FolderCheck, FolderPlus, FolderTree, Loader2, Plus, RefreshCw, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Folder,
+  FolderCheck,
+  FolderPlus,
+  FolderTree,
+  Layers,
+  Loader2,
+  Plus,
+  RefreshCw,
+  X,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import {
   DEFAULT_MOTION,
@@ -12,6 +25,7 @@ import {
   type OutlineMotion,
 } from '@/features/outline'
 import { FluencyTidesAPI } from '../../api/client'
+import { useDeckTreeLook } from '../../hooks/useDeckTreeLook'
 import { useRevealSelected } from '../../hooks/useRevealSelected'
 import { describeApiError, failureTitle, isBackendError } from '../../lib/apiError'
 import {
@@ -23,6 +37,7 @@ import {
   type DeckNode,
 } from '../../lib/deckTree'
 import { FIELD_ERROR, TINT_HOVER, TINT_PRESSED } from '../../lib/interactionStyles'
+import { parentDeck, resolveDeckTreeLook, tileLevelFor, type DeckTreeLook } from '../../lib/deckTreeLooks'
 import type { OutlineStyleId } from '../../lib/outlineStyles'
 import { cn } from '../../lib/utils'
 import type { CreateDeckResponse } from '../../types/api'
@@ -88,7 +103,27 @@ const ROW_BOX = 'flex min-w-0 flex-1 items-center rounded-lg border bg-backgroun
 const ROW_SELECTED = 'bg-tint font-medium text-tint-foreground shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
 
 /** 「卡片」樣式中選取的牌組的框。The frame of the selected deck in the cards style. */
-const ROW_BOX_SELECTED = 'border-tint-border bg-tint shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
+const ROW_BOX_SELECTED = 'border-tint-border bg-tint text-tint-foreground shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
+
+/**
+ * 「分組清單」「樹狀連接線」「緊湊清單」的列：整列是一個可以上底色的區塊（縮排放在列裡面，選取的底色才橫跨整列），
+ * 名稱按鈕本身不上底色。見 `lib/deckTreeLooks.ts`。
+ * Rows of the grouped, tree-line and compact looks; the whole row carries the colours.
+ */
+const LOOK_ROW: Partial<Record<DeckTreeLook, { row: string; selected: string }>> = {
+  groups: { row: 'min-h-11 pr-1 hover:bg-accent', selected: 'bg-tint text-tint-foreground hover:bg-tint' },
+  lines: { row: 'relative rounded-md pr-1 hover:bg-accent', selected: 'bg-tint text-tint-foreground hover:bg-tint' },
+  compact: { row: 'rounded-lg pr-1 hover:bg-accent', selected: 'bg-blue-600 text-white hover:bg-blue-600' },
+}
+
+/** 「分組清單」每個最上層牌組的群組框。The group frame of the grouped look. */
+const GROUP_BOX = 'overflow-hidden rounded-xl border bg-muted/30'
+
+/** 「樹狀連接線」每一層往右縮的距離（px），連接線畫在這段空間裡。The indent of the tree-line look. */
+const LINES_INDENT_PX = 26
+
+/** 有資料夾圖示的外觀。Looks that draw a folder icon. */
+const hasFolderIcon = (look: DeckTreeLook) => look === 'lines' || look === 'compact'
 
 /** 牌組樹的一項（共用大綱的項目）。A deck tree item of the shared outline. */
 type DeckItem = OutlineItem<DeckNode>
@@ -215,6 +250,15 @@ export function DeckTreePanel({
   const panelRef = useRef<HTMLDivElement>(null)
   useRevealSelected(panelRef, data !== undefined, scrollable)
 
+  // 外觀（偏好設定）；「跟著大綱樣式」時看大綱樣式有沒有框
+  const { look: lookSetting } = useDeckTreeLook()
+  const look = resolveDeckTreeLook(lookSetting, style.boxed)
+  // 「一層一層進入」目前顯示的那一層：從選取的牌組所在的那一層開始，從別處換了選取時跟著換過去
+  const [tileLevel, setTileLevel] = useState<string | null>(() => parentDeck(selected))
+  useEffect(() => {
+    setTileLevel((level) => tileLevelFor(level, selected))
+  }, [selected])
+
   const [adding, setAdding] = useState<AddingTarget | null>(null)
   // 有牌組正在建立時鎖住所有「＋」：換到別的輸入列會把建立中的那一列卸載，它的結果（成功後要選取、
   // 失敗的訊息）就沒有地方顯示了
@@ -251,11 +295,14 @@ export function DeckTreePanel({
             variant="ghost"
             // 輸入列開著時（aria-pressed）和列上的新增按鈕一樣是淡藍底
             className={cn('h-10 min-w-10 gap-1.5 px-2.5', TINT_PRESSED)}
-            onClick={() => setAdding({ kind: 'top' })}
+            // 「一層一層進入」時新增在目前這一層
+            onClick={() =>
+              setAdding(look === 'tiles' && tileLevel !== null ? { kind: 'child', parent: tileLevel } : { kind: 'top' })
+            }
             disabled={data === undefined || creating}
-            aria-label="新增最上層牌組"
-            aria-pressed={adding?.kind === 'top'}
-            title="新增最上層牌組"
+            aria-label={look === 'tiles' && tileLevel !== null ? `在「${tileLevel}」底下新增牌組` : '新增最上層牌組'}
+            aria-pressed={adding?.kind === 'top' || (look === 'tiles' && adding?.kind === 'child')}
+            title={look === 'tiles' && tileLevel !== null ? '在這一層新增牌組' : '新增最上層牌組'}
           >
             <Plus className="h-4 w-4" />
             <span className="hidden @[15rem]:inline">新增</span>
@@ -283,6 +330,20 @@ export function DeckTreePanel({
         </div>
       ) : isError ? (
         <ErrorNote title="無法載入牌組" error={error} />
+      ) : look === 'tiles' ? (
+        <DeckTiles
+          roots={items}
+          level={tileLevel}
+          onLevel={(level) => {
+            setTileLevel(level)
+            setAdding(null)
+          }}
+          selected={selected}
+          onSelect={onSelect}
+          adding={adding}
+          onAdding={setAdding}
+          onCreated={handleCreated}
+        />
       ) : (
         <OutlineTree
           items={items}
@@ -290,24 +351,18 @@ export function DeckTreePanel({
           // 正在某個節點底下新增時，被收合的子牌組也展開，看得到新牌組會排在哪裡
           isOpen={(fullName) => isOpen(fullName) || (adding?.kind === 'child' && adding.parent === fullName)}
           motion={style.motion}
-          listProps={{ role: 'tree', 'aria-label': '牌組' }}
+          listProps={{ role: 'tree', 'aria-label': '牌組', className: cn(look === 'groups' && 'space-y-2') }}
           groupRole="group"
+          // 連接線：子牌組那一層往右縮，左邊的直線從上層的箭頭正下方往下畫
+          groupClassName={cn(look === 'lines' && 'ml-4 border-l border-slate-400/40 pl-2.5')}
           leading={
             <>
-              <li role="treeitem" aria-selected={selected === null} className={cn(style.boxed && 'py-1')}>
-                {style.boxed ? (
-                  <div className="flex items-stretch gap-1">
-                    <span className={CHEVRON_SLOT} />
-                    <div className={cn(ROW_BOX, selected === null ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
-                      <DeckButton label="全部牌組" active={selected === null} boxed onClick={() => onSelect(null)} />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center">
-                    <span className={CHEVRON_SLOT} />
-                    <DeckButton label="全部牌組" active={selected === null} onClick={() => onSelect(null)} />
-                  </div>
-                )}
+              <li
+                role="treeitem"
+                aria-selected={selected === null}
+                className={cn(look === 'boxes' && 'py-1', look === 'groups' && GROUP_BOX)}
+              >
+                <AllDecksRow look={look} active={selected === null} onSelect={() => onSelect(null)} />
               </li>
               <li role="none">
                 <InputReveal open={adding?.kind === 'top'}>
@@ -327,6 +382,8 @@ export function DeckTreePanel({
             role: 'treeitem',
             'aria-selected': selected === item.node.fullName,
             'aria-expanded': state.hasChildren ? state.open : undefined,
+            // 分組清單：每個最上層牌組連同它的子牌組是一個群組框
+            className: cn(look === 'groups' && state.depth === 0 && GROUP_BOX),
           })}
           renderItem={(item, state) => (
             <DeckRow
@@ -335,6 +392,7 @@ export function DeckTreePanel({
               hasChildren={state.hasChildren}
               open={state.open}
               style={style}
+              look={look}
               selected={selected}
               onToggle={(name, open) => onToggled((prev) => ({ ...prev, [name]: open }))}
               onSelect={onSelect}
@@ -359,6 +417,8 @@ interface DeckRowProps {
   /** 子牌組展開著。Whether its children are shown. */
   open: boolean
   style: Readonly<DeckTreeStyle>
+  /** 外觀（`lib/deckTreeLooks.ts`；「一層一層進入」不用這個元件）。The look. */
+  look: Exclude<DeckTreeLook, 'tiles'>
   selected: string | null
   onToggle: (fullName: string, open: boolean) => void
   onSelect: (deck: string) => void
@@ -385,6 +445,7 @@ function DeckRow({
   hasChildren,
   open,
   style,
+  look,
   selected,
   onToggle,
   onSelect,
@@ -396,9 +457,16 @@ function DeckRow({
   const addingChild = adding?.kind === 'child' && adding.parent === node.fullName
   const addingSelf = adding?.kind === 'self' && adding.node === node.fullName
   const active = selected === node.fullName
-  // 有框時縮排放在最外層（箭頭和框一起往右），沒框時照原本放在箭頭上
-  const indent = { marginLeft: depth * style.indentPx }
+  const boxed = look === 'boxes'
+  const rowLook = LOOK_ROW[look]
+  // 縮排：有框時放在最外層（箭頭和框一起往右）；分組、緊湊放在列裡面（選取的底色橫跨整列）；連接線由子牌組那一層
+  // 的清單往右縮；沒框時照原本放在箭頭上
+  const indentPx = depth * style.indentPx
   const childCount = node.children.length
+  // 子牌組數：原本的樣子照大綱樣式的設定，其他外觀都顯示
+  const showCount = (look === 'plain' ? style.showChildCount : true) && childCount > 0
+  // 緊湊清單選取時是藍底白字，列上的淡色字也換成白色
+  const onSolid = look === 'compact' && active
 
   const chevron = hasChildren ? (
     <button
@@ -407,16 +475,17 @@ function DeckRow({
         CHEVRON_SLOT,
         'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10',
         // 有框時箭頭在框外，和框一樣高
-        style.boxed && 'h-auto self-stretch rounded-md text-muted-foreground pointer-coarse:h-auto',
+        boxed && 'h-auto self-stretch rounded-md text-muted-foreground pointer-coarse:h-auto',
+        onSolid && 'hover:bg-white/15',
       )}
-      style={style.boxed ? undefined : indent}
+      style={look === 'plain' ? { marginLeft: indentPx } : undefined}
       aria-label={open ? `收合 ${node.name}` : `展開 ${node.name}`}
       onClick={() => onToggle(node.fullName, !open)}
     >
       <OutlineChevron open={open} motion={style.motion} className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
     </button>
   ) : (
-    <span className={CHEVRON_SLOT} style={style.boxed ? undefined : indent} />
+    <span className={CHEVRON_SLOT} style={look === 'plain' ? { marginLeft: indentPx } : undefined} />
   )
   const content = (
     <>
@@ -424,22 +493,34 @@ function DeckRow({
         label={node.name}
         active={active}
         category={!node.exists}
-        boxed={style.boxed}
+        inherit={look !== 'plain'}
+        className={cn(boxed && 'px-3', look === 'groups' && depth === 0 && 'font-semibold')}
+        icon={hasFolderIcon(look) ? <DeckFolderIcon look={look} category={!node.exists} onSolid={onSolid} /> : undefined}
         onClick={() => onSelect(node.fullName)}
       />
-      {style.showChildCount && childCount > 0 && (
-        <span
-          className="ml-1 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-          title={`${childCount} 個子牌組`}
-        >
-          {childCount}
-          <span className="sr-only"> 個子牌組</span>
-        </span>
-      )}
+      {showCount &&
+        (hasFolderIcon(look) ? (
+          // 沒有框的外觀用淡色數字，不畫圓角底
+          <span
+            className={cn('ml-1 shrink-0 text-xs tabular-nums', onSolid ? 'text-white/80' : 'text-muted-foreground')}
+            title={`${childCount} 個子牌組`}
+          >
+            {childCount}
+            <span className="sr-only"> 個子牌組</span>
+          </span>
+        ) : (
+          <span
+            className="ml-1 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+            title={`${childCount} 個子牌組`}
+          >
+            {childCount}
+            <span className="sr-only"> 個子牌組</span>
+          </span>
+        ))}
       {!node.exists && (
         <button
           type="button"
-          className={cn(ROW_BUTTON, (addingSelf || active) && 'flex')}
+          className={cn(ROW_BUTTON, (addingSelf || active) && 'flex', onSolid && 'text-white/80')}
           disabled={locked}
           aria-label={`在 Anki 建立「${node.name}」這一層`}
           aria-pressed={addingSelf}
@@ -451,7 +532,7 @@ function DeckRow({
       )}
       <button
         type="button"
-        className={cn(ROW_BUTTON, (addingChild || active) && 'flex')}
+        className={cn(ROW_BUTTON, (addingChild || active) && 'flex', onSolid && 'text-white/80')}
         disabled={locked}
         aria-label={`在「${node.name}」底下新增牌組`}
         aria-pressed={addingChild}
@@ -466,15 +547,37 @@ function DeckRow({
     </>
   )
 
+  // 新增輸入列的縮排：連接線時輸入列在這個節點的 <li> 裡，上層的縮排已經由清單算過，只要再往右一層
+  const inputDepth = (childLevel: boolean) => (look === 'lines' ? (childLevel ? 1 : 0) : depth + (childLevel ? 1 : 0))
+  const inputIndent = look === 'lines' ? LINES_INDENT_PX : style.indentPx
+
   return (
     <>
-      {style.boxed ? (
-        // 有框時縮排放在最外層（箭頭和框一起往右），分類節點（Anki 裡沒有）的框是虛線，和知識圖譜一樣
-        <div className="group my-1 flex items-stretch gap-1" style={indent}>
+      {boxed ? (
+        // 分類節點（Anki 裡沒有）的框是虛線，和知識圖譜一樣
+        <div className="group my-1 flex items-stretch gap-1" style={{ marginLeft: indentPx }}>
           {chevron}
           <div className={cn(ROW_BOX, !node.exists && 'border-dashed', active ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
             {content}
           </div>
+        </div>
+      ) : rowLook ? (
+        <div
+          className={cn(
+            'group flex items-center',
+            rowLook.row,
+            active && rowLook.selected,
+            // 分組清單：同一組裡的列用細線分開
+            look === 'groups' && depth > 0 && 'border-t',
+            // 連接線：子牌組的列從左邊的直線拉一小段橫線過來
+            look === 'lines' &&
+              depth > 0 &&
+              'before:absolute before:-left-2.5 before:top-1/2 before:w-2 before:border-t before:border-slate-400/40',
+          )}
+          style={look === 'lines' ? undefined : { paddingLeft: indentPx }}
+        >
+          {chevron}
+          {content}
         </div>
       ) : (
         <div className="group flex items-center">
@@ -484,8 +587,8 @@ function DeckRow({
       )}
       <InputReveal open={addingSelf}>
         <DeckNameInput
-          depth={depth}
-          indentPx={style.indentPx}
+          depth={inputDepth(false)}
+          indentPx={inputIndent}
           // 補建這一層：建在它的上層底下，預填它這一層的名稱，按 Enter 就是建立它自己
           parent={deckAncestors(node.fullName).at(-2) ?? null}
           initial={node.name}
@@ -496,8 +599,8 @@ function DeckRow({
       {/* 在子層最前面新增：放在子牌組清單外面，沒有子牌組的節點也不必先掛上清單（掛上時不會播展開動畫） */}
       <InputReveal open={addingChild}>
         <DeckNameInput
-          depth={depth + 1}
-          indentPx={style.indentPx}
+          depth={inputDepth(true)}
+          indentPx={inputIndent}
           parent={node.fullName}
           initial=""
           onCreated={onCreated}
@@ -703,14 +806,22 @@ function DeckButton({
   label,
   active,
   category = false,
-  boxed = false,
+  inherit = false,
+  icon,
+  className,
   onClick,
 }: {
   label: string
   active: boolean
   category?: boolean
-  /** 在「卡片」樣式的框裡：底色與滑過由框負責，這裡只換字色。Inside a cards-style frame. */
-  boxed?: boolean
+  /**
+   * 底色、滑過與字色由外面那一列（或框）負責，這裡只加粗選取的牌組（原本的樣子以外的外觀都是）。
+   * The row around it draws the colours; this only bolds the selection.
+   */
+  inherit?: boolean
+  /** 名稱前的圖示（資料夾）。An icon before the name. */
+  icon?: ReactNode
+  className?: string
   onClick: () => void
 }) {
   return (
@@ -721,19 +832,247 @@ function DeckButton({
       className={cn(
         // 觸控時加高到 40px，和列上的按鈕一樣好點。底色不加過渡：選取的牌組旁邊會多出「＋」，取消選取時「＋」
         // 立刻消失、名稱撐回原寬，底色要是慢慢淡出，會有一瞬間蓋到「＋」原本的位置
-        'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left pointer-coarse:py-2.5',
-        boxed
-          ? cn('px-3', active && 'font-medium text-tint-foreground')
+        'flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left pointer-coarse:py-2.5',
+        inherit
+          ? active && 'font-medium'
           : active
             ? ROW_SELECTED
             : 'hover:bg-accent hover:text-accent-foreground',
         category && 'italic',
+        // 分類節點淡色；選取時跟著列的字色
         category && !active && 'text-muted-foreground',
+        className,
       )}
       title={category ? `${label}（${CATEGORY_HINT}）` : label}
     >
-      {label}
+      {icon}
+      <span className="min-w-0 truncate">{label}</span>
       {category && <span className="sr-only">（{CATEGORY_HINT}）</span>}
     </button>
+  )
+}
+
+/**
+ * 「樹狀連接線」「緊湊清單」名稱前的資料夾圖示：緊湊清單是藍色（選取時白色），分類節點淡色。
+ * The folder icon of the tree-line and compact looks.
+ * @returns 圖示 JSX。The icon.
+ */
+function DeckFolderIcon({ look, category, onSolid }: { look: DeckTreeLook; category: boolean; onSolid: boolean }) {
+  return (
+    <Folder
+      aria-hidden
+      className={cn(
+        'h-4 w-4 shrink-0',
+        onSolid ? 'text-white' : category ? 'text-muted-foreground' : look === 'compact' ? 'text-blue-400' : 'text-muted-foreground',
+      )}
+    />
+  )
+}
+
+/**
+ * 「全部牌組」那一列，畫法跟著外觀（「一層一層進入」不用這個）。The "all decks" row.
+ * @returns 列 JSX。The row.
+ */
+function AllDecksRow({ look, active, onSelect }: { look: DeckTreeLook; active: boolean; onSelect: () => void }) {
+  const rowLook = LOOK_ROW[look]
+  const icon = hasFolderIcon(look) ? (
+    <Layers aria-hidden className={cn('h-4 w-4 shrink-0', look === 'compact' && active ? 'text-white' : 'text-muted-foreground')} />
+  ) : undefined
+  if (look === 'boxes') {
+    return (
+      <div className="flex items-stretch gap-1">
+        <span className={CHEVRON_SLOT} />
+        <div className={cn(ROW_BOX, active ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
+          <DeckButton label="全部牌組" active={active} inherit className="px-3" onClick={onSelect} />
+        </div>
+      </div>
+    )
+  }
+  if (rowLook) {
+    return (
+      <div className={cn('flex items-center', rowLook.row, active && rowLook.selected)}>
+        <span className={CHEVRON_SLOT} />
+        <DeckButton
+          label="全部牌組"
+          active={active}
+          inherit
+          className={cn(look === 'groups' && 'font-semibold')}
+          icon={icon}
+          onClick={onSelect}
+        />
+      </div>
+    )
+  }
+  return (
+    <div className="flex items-center">
+      <span className={CHEVRON_SLOT} />
+      <DeckButton label="全部牌組" active={active} onClick={onSelect} />
+    </div>
+  )
+}
+
+/** 在樹裡找某個牌組。Finds a deck in the tree. */
+function findDeckItem(items: readonly DeckItem[], fullName: string): DeckItem | null {
+  for (const item of items) {
+    if (item.node.fullName === fullName) return item
+    if (fullName.startsWith(item.node.fullName + '::')) return findDeckItem(item.children, fullName)
+  }
+  return null
+}
+
+/** {@link DeckTiles} 的 props。Props of {@link DeckTiles}. */
+interface DeckTilesProps {
+  roots: readonly DeckItem[]
+  /** 顯示哪一層的子牌組；null 為最上層。The level whose decks are shown, or null for the top. */
+  level: string | null
+  onLevel: (level: string | null) => void
+  selected: string | null
+  onSelect: (deck: string | null) => void
+  adding: AddingTarget | null
+  onAdding: (next: AddingTarget | null) => void
+  onCreated: (result: CreateDeckResponse, listReloaded: boolean) => void
+}
+
+/**
+ * 「一層一層進入」（`lib/deckTreeLooks.ts`）：一次只看一層，牌組畫成兩欄的磚塊。點磚塊選取那個牌組，
+ * 點磚塊下方的「N 個子牌組 ›」進下一層；上方是回上一層的按鈕與路徑，再下面一列可以選這一層本身（整個牌組）。
+ * 標題列的「＋」在目前這一層新增牌組，輸入列出現在磚塊上方。分類節點（Anki 裡沒有）是虛線磚塊；要補建它
+ * 請換成其他外觀。
+ * The drill-down look: one level at a time as tiles.
+ * @returns 磚塊 JSX。The tiles.
+ */
+function DeckTiles({ roots, level, onLevel, selected, onSelect, adding, onAdding, onCreated }: DeckTilesProps) {
+  const current = level === null ? null : findDeckItem(roots, level)
+  // 這一層不見了（例如牌組被刪掉），退回最上層
+  const shown = level !== null && current === null ? null : level
+  const decks = shown === null ? roots : (current?.children ?? [])
+  const crumbs = shown === null ? [] : deckAncestors(shown)
+  const addingHere =
+    (shown === null && adding?.kind === 'top') || (shown !== null && adding?.kind === 'child' && adding.parent === shown)
+
+  return (
+    <div className="space-y-2">
+      {shown !== null && (
+        <nav aria-label="牌組路徑" className="flex min-w-0 items-center gap-1 text-sm">
+          <button
+            type="button"
+            className={cn(ICON_BUTTON, 'flex')}
+            aria-label="回上一層"
+            title="回上一層"
+            onClick={() => onLevel(parentDeck(shown))}
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <span className="flex min-w-0 flex-wrap items-center gap-1">
+            <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => onLevel(null)}>
+              全部牌組
+            </button>
+            {crumbs.map((name, index) => (
+              <span key={name} className="flex min-w-0 items-center gap-1">
+                <span className="text-muted-foreground">›</span>
+                {index === crumbs.length - 1 ? (
+                  <span className="break-all font-medium">{name.split('::').at(-1)}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="break-all text-muted-foreground hover:text-foreground"
+                    onClick={() => onLevel(name)}
+                  >
+                    {name.split('::').at(-1)}
+                  </button>
+                )}
+              </span>
+            ))}
+          </span>
+        </nav>
+      )}
+      {/* 選這一層本身：最上層時是「全部牌組」 */}
+      <button
+        type="button"
+        aria-current={selected === shown || undefined}
+        onClick={() => onSelect(shown)}
+        className={cn(
+          'flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors',
+          selected === shown ? 'border-tint-border bg-tint font-medium text-tint-foreground' : 'hover:bg-accent',
+        )}
+      >
+        <Layers aria-hidden className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          {shown === null ? '全部牌組' : `${shown.split('::').at(-1)}（整個牌組）`}
+        </span>
+      </button>
+      <InputReveal open={addingHere}>
+        <DeckNameInput
+          depth={0}
+          indentPx={0}
+          parent={shown}
+          initial=""
+          onCreated={onCreated}
+          onCancel={() => onAdding(null)}
+        />
+      </InputReveal>
+      {decks.length === 0 ? (
+        <p className="px-1 py-2 text-muted-foreground">這一層沒有子牌組。</p>
+      ) : (
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2" aria-label="牌組">
+          {decks.map((item) => {
+            const { node } = item
+            const active = selected === node.fullName
+            const category = !node.exists
+            return (
+              <li
+                key={node.fullName}
+                className={cn(
+                  'flex flex-col overflow-hidden rounded-xl border transition-colors',
+                  category ? 'border-dashed' : 'bg-muted/30',
+                  active && 'border-tint-border bg-tint',
+                )}
+              >
+                <button
+                  type="button"
+                  aria-current={active || undefined}
+                  onClick={() => onSelect(node.fullName)}
+                  className={cn('flex flex-1 flex-col items-start gap-2 p-3 text-left', !active && 'hover:bg-accent')}
+                  title={category ? `${node.name}（${CATEGORY_HINT}）` : node.name}
+                >
+                  <span
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-lg',
+                      active ? 'bg-blue-400/25 text-tint-foreground' : 'bg-muted text-muted-foreground',
+                    )}
+                  >
+                    <Folder aria-hidden className="h-[18px] w-[18px]" />
+                  </span>
+                  <span
+                    className={cn(
+                      'line-clamp-2 font-medium [overflow-wrap:anywhere]',
+                      active && 'text-tint-foreground',
+                      category && 'italic',
+                      category && !active && 'text-muted-foreground',
+                    )}
+                  >
+                    {node.name}
+                    {category && <span className="sr-only">（{CATEGORY_HINT}）</span>}
+                  </span>
+                </button>
+                {item.children.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => onLevel(node.fullName)}
+                    className="flex items-center justify-between gap-1 border-t px-3 py-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:py-2.5"
+                    aria-label={`進入 ${node.name}（${item.children.length} 個子牌組）`}
+                  >
+                    {item.children.length} 個子牌組
+                    <ChevronRight aria-hidden className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <span className="px-3 pb-3 text-xs text-muted-foreground">{category ? '分類' : '沒有子牌組'}</span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
   )
 }

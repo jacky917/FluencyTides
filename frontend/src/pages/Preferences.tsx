@@ -1,6 +1,6 @@
 /**
  * 偏好設定頁面：網頁顯示方面的個人設定，存在這個瀏覽器（localStorage），不影響後端。
- * 包含外觀主題、側欄選單要顯示哪些頁面、大綱樣式（牌組樹與清單）、卡面外框、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與
+ * 包含外觀主題、側欄選單要顯示哪些頁面、大綱樣式（牌組樹與清單）、牌組樹外觀、卡面外框、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與
  * 自動播放的等待時間）；後端的工具與模型設定在「Tool Settings」。
  *
  * Preferences: per-browser display settings (localStorage). Backend tool
@@ -16,6 +16,7 @@ import { ThemeSwitch } from '../components/shared/ThemeSwitch'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
 import { useCardLayerStrategy } from '../hooks/useCardLayerStrategy'
+import { useDeckTreeLook } from '../hooks/useDeckTreeLook'
 import { useFaceSettings } from '../hooks/useFaceSettings'
 import { useHiddenNav } from '../hooks/useHiddenNav'
 import { useOutlineStyleSettings } from '../hooks/useOutlineStyles'
@@ -29,6 +30,7 @@ import {
   type FacePreference,
 } from '../lib/faceTransitions'
 import { CARD_LAYER_STRATEGIES, type CardLayerStrategy } from '../lib/cardLayers'
+import { DECK_TREE_LOOKS, type DeckTreeLookSetting } from '../lib/deckTreeLooks'
 import { HIDEABLE_NAV_ITEMS } from '../lib/navMenu'
 import {
   DEFAULT_OUTLINE_STYLE_SETTINGS,
@@ -53,6 +55,7 @@ export default function Preferences() {
       <AppearanceSettings />
       <SidebarMenuSettings />
       <OutlineStyleSettings />
+      <DeckTreeLookSettings />
       <CardLayerSettings />
       <CardAnimationSettings />
       <StoryFlowchartSettings />
@@ -236,6 +239,42 @@ function OutlineStyleSettings() {
             ))}
           </tbody>
         </table>
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * 牌組樹外觀（`lib/deckTreeLooks.ts`）：卡片頁與知識圖譜的牌組樹怎麼畫，預設跟著大綱樣式。
+ * The deck tree look of the card and graph pages.
+ * @returns 設定區塊 JSX。Section JSX.
+ */
+function DeckTreeLookSettings() {
+  const { look, setLook } = useDeckTreeLook()
+  const current = DECK_TREE_LOOKS.find((option) => option.id === look)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg">牌組樹外觀</CardTitle>
+        <CardDescription>
+          {'卡片頁與知識圖譜左邊（手機上點開「牌組」）的牌組樹怎麼畫。預設跟著上面的大綱樣式；選了其他外觀時，' +
+            '兩個頁面的手機與電腦都用這一種。'}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <select
+          className={SCOPE_SELECT_CLASS}
+          aria-label="牌組樹外觀"
+          value={look}
+          onChange={(event) => setLook(event.target.value as DeckTreeLookSetting)}
+        >
+          {DECK_TREE_LOOKS.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        {current && <p className="text-sm text-muted-foreground">{current.description}。</p>}
       </CardContent>
     </Card>
   )
