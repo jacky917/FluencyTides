@@ -37,7 +37,7 @@ import {
   type DeckNode,
 } from '../../lib/deckTree'
 import { FIELD_ERROR, TINT_HOVER, TINT_PRESSED } from '../../lib/interactionStyles'
-import { parentDeck, resolveDeckTreeLook, tileLevelFor, type DeckTreeLook } from '../../lib/deckTreeLooks'
+import { parentDeck, tileLevelFor, type DeckTreeLook } from '../../lib/deckTreeLooks'
 import type { OutlineStyleId } from '../../lib/outlineStyles'
 import { cn } from '../../lib/utils'
 import type { CreateDeckResponse } from '../../types/api'
@@ -62,8 +62,6 @@ export interface DeckTreeStyle {
   motion: OutlineMotion
   /** 每一層的縮排（px）。Indentation per level. */
   indentPx: number
-  /** 每一列畫成有框的卡片。Whether each row is drawn as a framed card. */
-  boxed: boolean
   /** 列尾顯示子牌組數。Whether rows show their number of child decks. */
   showChildCount: boolean
 }
@@ -72,14 +70,12 @@ export interface DeckTreeStyle {
 export const DEFAULT_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = Object.freeze({
   motion: DEFAULT_MOTION,
   indentPx: 12,
-  boxed: false,
   showChildCount: false,
 })
 
-/** 「卡片」樣式：每一列是有框的卡片，列尾有子牌組數（`outline_shared_component` D8）。The cards style. */
+/** 「卡片」樣式：縮排大一點，列尾有子牌組數（`outline_shared_component` D8）。The cards style. */
 export const CARDS_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = defineStyle(DEFAULT_DECK_TREE_STYLE, {
   indentPx: 16,
-  boxed: true,
   showChildCount: true,
 })
 
@@ -90,20 +86,10 @@ export const DECK_TREE_STYLES: Readonly<Record<OutlineStyleId, Readonly<DeckTree
 })
 
 /**
- * 「卡片」樣式的列框（和知識圖譜的主題卡片一樣：展開箭頭在框外、框裡是名稱與列尾的數字和按鈕）。
- * The row frame of the cards style, matching the graph's topic cards.
- */
-const ROW_BOX = 'flex min-w-0 flex-1 items-center rounded-lg border bg-background pr-1 transition-colors'
-
-/**
  * 選取的牌組：淡藍底、淡藍字、加粗，左緣一條淡藍線（實色的 `bg-primary` 在暗色主題是整塊白，太刺眼）。
- * 「卡片」樣式改由整個框換成淡藍（{@link ROW_BOX_SELECTED}），名稱只換字色。
  * The selected deck: a light blue tint with a bar on the left, instead of solid primary.
  */
 const ROW_SELECTED = 'bg-tint font-medium text-tint-foreground shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
-
-/** 「卡片」樣式中選取的牌組的框。The frame of the selected deck in the cards style. */
-const ROW_BOX_SELECTED = 'border-tint-border bg-tint text-tint-foreground shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
 
 /**
  * 「分組清單」「樹狀連接線」「緊湊清單」的列：整列是一個可以上底色的區塊（縮排放在列裡面，選取的底色才橫跨整列），
@@ -250,9 +236,8 @@ export function DeckTreePanel({
   const panelRef = useRef<HTMLDivElement>(null)
   useRevealSelected(panelRef, data !== undefined, scrollable)
 
-  // 外觀（偏好設定）；「跟著大綱樣式」時看大綱樣式有沒有框
-  const { look: lookSetting } = useDeckTreeLook()
-  const look = resolveDeckTreeLook(lookSetting, style.boxed)
+  // 外觀（偏好設定）
+  const { look } = useDeckTreeLook()
   // 「一層一層進入」目前顯示的那一層：從選取的牌組所在的那一層開始，從別處換了選取時跟著換過去
   const [tileLevel, setTileLevel] = useState<string | null>(() => parentDeck(selected))
   useEffect(() => {
@@ -360,7 +345,7 @@ export function DeckTreePanel({
               <li
                 role="treeitem"
                 aria-selected={selected === null}
-                className={cn(look === 'boxes' && 'py-1', look === 'groups' && GROUP_BOX)}
+                className={cn(look === 'groups' && GROUP_BOX)}
               >
                 <AllDecksRow look={look} active={selected === null} onSelect={() => onSelect(null)} />
               </li>
@@ -457,10 +442,8 @@ function DeckRow({
   const addingChild = adding?.kind === 'child' && adding.parent === node.fullName
   const addingSelf = adding?.kind === 'self' && adding.node === node.fullName
   const active = selected === node.fullName
-  const boxed = look === 'boxes'
   const rowLook = LOOK_ROW[look]
-  // 縮排：有框時放在最外層（箭頭和框一起往右）；分組、緊湊放在列裡面（選取的底色橫跨整列）；連接線由子牌組那一層
-  // 的清單往右縮；沒框時照原本放在箭頭上
+  // 縮排：分組、緊湊放在列裡面（選取的底色橫跨整列）；連接線由子牌組那一層的清單往右縮；原本的樣子放在箭頭上
   const indentPx = depth * style.indentPx
   const childCount = node.children.length
   // 子牌組數：原本的樣子照大綱樣式的設定，其他外觀都顯示
@@ -474,8 +457,6 @@ function DeckRow({
       className={cn(
         CHEVRON_SLOT,
         'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10',
-        // 有框時箭頭在框外，和框一樣高
-        boxed && 'h-auto self-stretch rounded-md text-muted-foreground pointer-coarse:h-auto',
         onSolid && 'hover:bg-white/15',
       )}
       style={look === 'plain' ? { marginLeft: indentPx } : undefined}
@@ -494,13 +475,13 @@ function DeckRow({
         active={active}
         category={!node.exists}
         inherit={look !== 'plain'}
-        className={cn(boxed && 'px-3', look === 'groups' && depth === 0 && 'font-semibold')}
+        className={cn(look === 'groups' && depth === 0 && 'font-semibold')}
         icon={hasFolderIcon(look) ? <DeckFolderIcon look={look} category={!node.exists} onSolid={onSolid} /> : undefined}
         onClick={() => onSelect(node.fullName)}
       />
       {showCount &&
         (hasFolderIcon(look) ? (
-          // 沒有框的外觀用淡色數字，不畫圓角底
+          // 有資料夾圖示的外觀用淡色數字，不畫圓角底
           <span
             className={cn('ml-1 shrink-0 text-xs tabular-nums', onSolid ? 'text-white/80' : 'text-muted-foreground')}
             title={`${childCount} 個子牌組`}
@@ -553,15 +534,7 @@ function DeckRow({
 
   return (
     <>
-      {boxed ? (
-        // 分類節點（Anki 裡沒有）的框是虛線，和知識圖譜一樣
-        <div className="group my-1 flex items-stretch gap-1" style={{ marginLeft: indentPx }}>
-          {chevron}
-          <div className={cn(ROW_BOX, !node.exists && 'border-dashed', active ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
-            {content}
-          </div>
-        </div>
-      ) : rowLook ? (
+      {rowLook ? (
         <div
           className={cn(
             'group flex items-center',
@@ -815,7 +788,7 @@ function DeckButton({
   active: boolean
   category?: boolean
   /**
-   * 底色、滑過與字色由外面那一列（或框）負責，這裡只加粗選取的牌組（原本的樣子以外的外觀都是）。
+   * 底色、滑過與字色由外面那一列負責，這裡只加粗選取的牌組（原本的樣子以外的外觀都是）。
    * The row around it draws the colours; this only bolds the selection.
    */
   inherit?: boolean
@@ -878,16 +851,6 @@ function AllDecksRow({ look, active, onSelect }: { look: DeckTreeLook; active: b
   const icon = hasFolderIcon(look) ? (
     <Layers aria-hidden className={cn('h-4 w-4 shrink-0', look === 'compact' && active ? 'text-white' : 'text-muted-foreground')} />
   ) : undefined
-  if (look === 'boxes') {
-    return (
-      <div className="flex items-stretch gap-1">
-        <span className={CHEVRON_SLOT} />
-        <div className={cn(ROW_BOX, active ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
-          <DeckButton label="全部牌組" active={active} inherit className="px-3" onClick={onSelect} />
-        </div>
-      </div>
-    )
-  }
   if (rowLook) {
     return (
       <div className={cn('flex items-center', rowLook.row, active && rowLook.selected)}>

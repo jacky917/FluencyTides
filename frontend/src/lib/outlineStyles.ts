@@ -22,7 +22,7 @@ export const OUTLINE_STYLES = [
   {
     id: 'cards',
     label: '卡片',
-    description: '每一列是一張卡片：卡片列尾有學習狀態、牌組顯示子牌組數，三語牌組照主題層級排',
+    description: '清單每一列是一張卡片：卡片列尾有學習狀態；牌組樹顯示子牌組數；三語牌組照主題層級排',
   },
 ] as const satisfies readonly CatalogueEntry[]
 

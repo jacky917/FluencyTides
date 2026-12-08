@@ -30,7 +30,7 @@ import {
   type FacePreference,
 } from '../lib/faceTransitions'
 import { CARD_LAYER_STRATEGIES, type CardLayerStrategy } from '../lib/cardLayers'
-import { DECK_TREE_LOOKS, type DeckTreeLookSetting } from '../lib/deckTreeLooks'
+import { DECK_TREE_LOOKS, type DeckTreeLook } from '../lib/deckTreeLooks'
 import { HIDEABLE_NAV_ITEMS } from '../lib/navMenu'
 import {
   DEFAULT_OUTLINE_STYLE_SETTINGS,
@@ -55,7 +55,7 @@ export default function Preferences() {
       <AppearanceSettings />
       <SidebarMenuSettings />
       <OutlineStyleSettings />
-      <DeckTreeLookSettings />
+      <DeckTreeLooks />
       <CardLayerSettings />
       <CardAnimationSettings />
       <StoryFlowchartSettings />
@@ -245,11 +245,11 @@ function OutlineStyleSettings() {
 }
 
 /**
- * 牌組樹外觀（`lib/deckTreeLooks.ts`）：卡片頁與知識圖譜的牌組樹怎麼畫，預設跟著大綱樣式。
+ * 牌組樹外觀（`lib/deckTreeLooks.ts`）：卡片頁與知識圖譜的牌組樹怎麼畫，預設是原本的樣子。
  * The deck tree look of the card and graph pages.
  * @returns 設定區塊 JSX。Section JSX.
  */
-function DeckTreeLookSettings() {
+function DeckTreeLooks() {
   const { look, setLook } = useDeckTreeLook()
   const current = DECK_TREE_LOOKS.find((option) => option.id === look)
   return (
@@ -257,8 +257,7 @@ function DeckTreeLookSettings() {
       <CardHeader>
         <CardTitle className="text-lg">牌組樹外觀</CardTitle>
         <CardDescription>
-          {'卡片頁與知識圖譜左邊（手機上點開「牌組」）的牌組樹怎麼畫。預設跟著上面的大綱樣式；選了其他外觀時，' +
-            '兩個頁面的手機與電腦都用這一種。'}
+          卡片頁與知識圖譜左邊（手機上點開「牌組」）的牌組樹怎麼畫，兩個頁面的手機與電腦都用這一種。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -266,7 +265,7 @@ function DeckTreeLookSettings() {
           className={SCOPE_SELECT_CLASS}
           aria-label="牌組樹外觀"
           value={look}
-          onChange={(event) => setLook(event.target.value as DeckTreeLookSetting)}
+          onChange={(event) => setLook(event.target.value as DeckTreeLook)}
         >
           {DECK_TREE_LOOKS.map((option) => (
             <option key={option.id} value={option.id}>

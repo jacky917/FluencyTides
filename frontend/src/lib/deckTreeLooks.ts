@@ -1,9 +1,8 @@
 /**
  * 牌組樹的外觀（2026-12-08 草圖 `docs/wip/mockups/deck_tree_styles_mockup.html`）：卡片頁與知識圖譜的牌組樹
- * 怎麼畫。預設跟著「大綱樣式」（預設→沒有框，卡片→一列一個框），也可以固定選一種；存在這個瀏覽器。
- * 與 React 無關，方便測試。
+ * 怎麼畫，預設是原本的樣子；存在這個瀏覽器。與 React 無關，方便測試。
  *
- * The deck tree look: follows the outline style by default, or one fixed look. React-free.
+ * The deck tree look, the original one by default. React-free.
  */
 
 /** 目錄的一項：代號、標題與說明（設定頁顯示）。A catalogue entry. */
@@ -15,44 +14,29 @@ interface CatalogueEntry {
 
 /** 所有外觀，依設定頁的顯示順序。The looks, in display order. */
 export const DECK_TREE_LOOKS = [
-  { id: 'outline', label: '跟著大綱樣式', description: '大綱樣式選「預設」時沒有框，選「卡片」時一列一個框' },
-  { id: 'plain', label: '預設', description: '原本的樣子，沒有框' },
-  { id: 'boxes', label: '一列一個框', description: '每個牌組一個有邊框的框，展開箭頭在框外' },
+  { id: 'plain', label: '預設', description: '原本的樣子' },
   { id: 'groups', label: '分組清單', description: '像 iOS 設定：每個最上層牌組一個圓角群組，子牌組是群組裡的列' },
-  { id: 'lines', label: '樹狀連接線', description: '沒有框，用直線把子牌組連到上層，每列有資料夾圖示' },
+  { id: 'lines', label: '樹狀連接線', description: '用直線把子牌組連到上層，每列有資料夾圖示' },
   { id: 'tiles', label: '一層一層進入', description: '像「檔案」App：一次看一層，牌組是大磚塊，點「›」進下一層' },
-  { id: 'compact', label: '緊湊清單', description: '沒有框、有資料夾圖示，選取的牌組整列藍底白字' },
+  { id: 'compact', label: '緊湊清單', description: '有資料夾圖示，選取的牌組整列藍底白字' },
 ] as const satisfies readonly CatalogueEntry[]
 
-/** 設定的值（含「跟著大綱樣式」）。The setting's values. */
-export type DeckTreeLookSetting = (typeof DECK_TREE_LOOKS)[number]['id']
+/** 外觀的代號。A look's id. */
+export type DeckTreeLook = (typeof DECK_TREE_LOOKS)[number]['id']
 
-/** 實際畫出來的外觀（「跟著大綱樣式」換算之後）。A look actually drawn. */
-export type DeckTreeLook = Exclude<DeckTreeLookSetting, 'outline'>
-
-/** 預設：跟著大綱樣式。The default. */
-export const DEFAULT_DECK_TREE_LOOK: DeckTreeLookSetting = 'outline'
+/** 預設：原本的樣子。The default. */
+export const DEFAULT_DECK_TREE_LOOK: DeckTreeLook = 'plain'
 
 /**
- * 存下來的值整理成設定：不認得的一律當預設。Normalizes a stored value.
+ * 存下來的值整理成外觀：不認得的（包括已經拿掉的「跟著大綱樣式」「一列一個框」）一律當預設。
+ * Normalizes a stored value; unknown ones, removed looks included, become the default.
  * @param raw - 存下來的值。The stored value.
- * @returns 設定。The setting.
- */
-export function parseDeckTreeLook(raw: unknown): DeckTreeLookSetting {
-  return DECK_TREE_LOOKS.some((option: CatalogueEntry) => option.id === raw)
-    ? (raw as DeckTreeLookSetting)
-    : DEFAULT_DECK_TREE_LOOK
-}
-
-/**
- * 設定換算成實際的外觀。Resolves the setting into a look.
- * @param setting - 設定。The setting.
- * @param boxed - 大綱樣式的牌組樹有沒有框（「卡片」樣式）。Whether the outline style draws boxes.
  * @returns 外觀。The look.
  */
-export function resolveDeckTreeLook(setting: DeckTreeLookSetting, boxed: boolean): DeckTreeLook {
-  if (setting !== 'outline') return setting
-  return boxed ? 'boxes' : 'plain'
+export function parseDeckTreeLook(raw: unknown): DeckTreeLook {
+  return DECK_TREE_LOOKS.some((option: CatalogueEntry) => option.id === raw)
+    ? (raw as DeckTreeLook)
+    : DEFAULT_DECK_TREE_LOOK
 }
 
 /** 牌組名稱的分隔符號（與 `deckTree.ts` 相同）。The deck name separator. */

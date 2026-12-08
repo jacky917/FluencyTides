@@ -1,5 +1,5 @@
 import { useLocalStorage } from './useStoredState'
-import { DEFAULT_DECK_TREE_LOOK, parseDeckTreeLook, type DeckTreeLookSetting } from '../lib/deckTreeLooks'
+import { DEFAULT_DECK_TREE_LOOK, parseDeckTreeLook, type DeckTreeLook } from '../lib/deckTreeLooks'
 
 /** 存牌組樹外觀的 localStorage 鍵。The localStorage key. */
 const DECK_TREE_LOOK_KEY = 'pref_deck_tree_look'
@@ -12,6 +12,6 @@ export function useDeckTreeLook() {
   // 存下來的值還沒驗證過，讀出一律經過 parse
   const [stored, setStored] = useLocalStorage<unknown>(DECK_TREE_LOOK_KEY, DEFAULT_DECK_TREE_LOOK)
   const look = parseDeckTreeLook(stored)
-  const setLook = (next: DeckTreeLookSetting) => setStored(next)
+  const setLook = (next: DeckTreeLook) => setStored(next)
   return { look, setLook }
 }

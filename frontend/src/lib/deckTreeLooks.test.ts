@@ -4,7 +4,6 @@ import {
   DEFAULT_DECK_TREE_LOOK,
   parentDeck,
   parseDeckTreeLook,
-  resolveDeckTreeLook,
   tileLevelFor,
 } from './deckTreeLooks'
 
@@ -13,23 +12,9 @@ describe('parseDeckTreeLook', () => {
     for (const { id } of DECK_TREE_LOOKS) expect(parseDeckTreeLook(id)).toBe(id)
   })
 
-  it('falls back to following the outline style for anything else', () => {
-    expect(DEFAULT_DECK_TREE_LOOK).toBe('outline')
-    for (const raw of [null, undefined, '', 'GROUPS', 2, {}]) expect(parseDeckTreeLook(raw)).toBe('outline')
-  })
-})
-
-describe('resolveDeckTreeLook', () => {
-  it('follows the outline style by default', () => {
-    expect(resolveDeckTreeLook('outline', false)).toBe('plain')
-    expect(resolveDeckTreeLook('outline', true)).toBe('boxes')
-  })
-
-  it('uses a fixed look whatever the outline style', () => {
-    for (const look of ['plain', 'boxes', 'groups', 'lines', 'tiles', 'compact'] as const) {
-      expect(resolveDeckTreeLook(look, false)).toBe(look)
-      expect(resolveDeckTreeLook(look, true)).toBe(look)
-    }
+  it('falls back to the original look for anything else, removed looks included', () => {
+    expect(DEFAULT_DECK_TREE_LOOK).toBe('plain')
+    for (const raw of [null, undefined, '', 'GROUPS', 2, {}, 'outline', 'boxes']) expect(parseDeckTreeLook(raw)).toBe('plain')
   })
 })
 
