@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import * as CollapsiblePrimitive from '@radix-ui/react-collapsible'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -251,7 +251,7 @@ export function DeckTreePanel({
 
   // 外觀（偏好設定，手機與電腦分開）
   const look = useDeckTreeLook().looks[device]
-  // 手機：縮排小一點、節點按鈕只在選取的那列，長名稱多一點空間；面板貼齊螢幕兩邊（外面的容器配合拿掉左右留白）
+  // 手機：縮排小一點、節點按鈕只在選取的那列、面板裡的左右留白窄一點，長名稱多一點空間
   const phone = device === 'mobile'
   const rowStyle = phone ? { ...style, indentPx: PHONE_INDENT_PX } : style
   // 「一層一層進入」目前顯示的那一層：從選取的牌組所在的那一層開始，從別處換了選取時跟著換過去
@@ -283,7 +283,7 @@ export function DeckTreePanel({
       ref={panelRef}
       scrollable={scrollable}
       // 面板夠寬時「新增」按鈕帶文字（container query 看面板自己的寬度：電腦上牌組欄可以拖得很窄）
-      className={cn('@container', phone && 'rounded-none border-x-0 shadow-none')}
+      className="@container"
       title={
         <>
           <FolderTree className="h-4 w-4" />
@@ -321,7 +321,10 @@ export function DeckTreePanel({
           </Button>
         </div>
       }
-      contentClassName={cn('text-sm', phone && 'px-2')}
+      // 手機上左右留白對齊上面收起來的「牌組」那一列裡的圖示與文字（`StackedPicker` 的 px-4；面板外面多了
+      // 2px 的內距，這裡少 2px），標題列與牌組也對齊
+      headerClassName={cn(phone && 'px-3.5')}
+      contentClassName={cn('text-sm', phone && 'px-3.5')}
     >
       {isPending ? (
         <div className="space-y-2">
@@ -490,13 +493,16 @@ function DeckRow({
       <OutlineChevron open={open} motion={style.motion} className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
     </button>
   ) : (
-    <span className={CHEVRON_SLOT} style={look === 'plain' ? { marginLeft: indentPx } : undefined} />
+    <SelectSpacer style={look === 'plain' ? { marginLeft: indentPx } : undefined} onSelect={() => onSelect(node.fullName)} />
   )
   const content = (
     <>
       <DeckButton
         label={node.name}
         active={active}
+        // 列上的按鈕一直顯示時（選取的牌組、輸入列開著）名稱只放一行、放不下就截斷：選取時不會因為多了按鈕
+        // 換成兩行、整列忽然變高
+        singleLine={active || addingChild || addingSelf}
         category={!node.exists}
         inherit={look !== 'plain'}
         className={cn(look === 'groups' && depth === 0 && 'font-semibold')}
@@ -803,6 +809,7 @@ function DeckButton({
   active,
   category = false,
   inherit = false,
+  singleLine = false,
   icon,
   className,
   onClick,
@@ -815,6 +822,8 @@ function DeckButton({
    * The row around it draws the colours; this only bolds the selection.
    */
   inherit?: boolean
+  /** 名稱只放一行、放不下就截斷（平常最多兩行）。Keep the name on one line. */
+  singleLine?: boolean
   /** 名稱前的圖示（資料夾）。An icon before the name. */
   icon?: ReactNode
   className?: string
@@ -843,7 +852,7 @@ function DeckButton({
     >
       {icon}
       {/* 放不下時換到第二行，最多兩行（同一層的牌組常常只差在名稱結尾），再長才截斷 */}
-      <span className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]">
+      <span className={cn('min-w-0', singleLine ? 'truncate' : 'line-clamp-2 [overflow-wrap:anywhere]')}>
         <DeckLabel label={label} />
       </span>
       {category && <span className="sr-only">（{CATEGORY_HINT}）</span>}
@@ -866,6 +875,16 @@ function DeckFolderIcon({ look, category, onSolid }: { look: DeckTreeLook; categ
       )}
     />
   )
+}
+
+/**
+ * 沒有子牌組的列在展開箭頭位置的空位：點了也是選取這個牌組（整列左邊都點得到）。名稱按鈕才是給鍵盤與
+ * 讀屏用的那個，這裡不能聚焦、不念。
+ * The spacer in place of the chevron; clicking it selects the deck, like the name.
+ * @returns 空位 JSX。The spacer.
+ */
+function SelectSpacer({ style, onSelect }: { style?: CSSProperties; onSelect: () => void }) {
+  return <span aria-hidden className={cn(CHEVRON_SLOT, 'cursor-pointer self-stretch')} style={style} onClick={onSelect} />
 }
 
 /** 名稱結尾的短括號（「(001-100)」「（上）」）：換行時整段一起換到下一行。A short trailing bracket. */
@@ -898,7 +917,7 @@ function AllDecksRow({ look, active, onSelect }: { look: DeckTreeLook; active: b
   if (rowLook) {
     return (
       <div className={cn('flex items-center', rowLook.row, active && rowLook.selected)}>
-        <span className={CHEVRON_SLOT} />
+        <SelectSpacer onSelect={onSelect} />
         <DeckButton
           label="全部牌組"
           active={active}
@@ -912,7 +931,7 @@ function AllDecksRow({ look, active, onSelect }: { look: DeckTreeLook; active: b
   }
   return (
     <div className="flex items-center">
-      <span className={CHEVRON_SLOT} />
+      <SelectSpacer onSelect={onSelect} />
       <DeckButton label="全部牌組" active={active} onClick={onSelect} />
     </div>
   )

@@ -1038,8 +1038,7 @@ export default function KnowledgeGraph() {
               <SheetTitle>選擇牌組</SheetTitle>
               <SheetDescription className="truncate">{selectedDeck === ALL_DECKS ? '全部牌組' : selectedDeck}</SheetDescription>
             </SheetHeader>
-            {/* 牌組樹在手機上自己拿掉左右外框，這裡不留左右邊，貼齊抽屜兩邊 */}
-            <div className="min-h-0 flex-1 pb-3">
+            <div className="min-h-0 flex-1 px-3 pb-3">
               <DeckTreePanel
                 scrollable
                 device={outlineDevice(layoutMode)}
