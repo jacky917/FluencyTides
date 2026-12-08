@@ -23,12 +23,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '../ui/card'
 import { Skeleton } from '../ui/skeleton'
 import { ErrorNote } from '../shared/ErrorNote'
 import { ShowInStoryButton } from '../story/ShowInStoryButton'
-import { STACKED_VIEWER_MAX_WIDTH, STICKY_HEADER, panelScrollClass } from '../shared/panelStyles'
+import { GLASS_STICKY_BAR, STACKED_VIEWER_MAX_WIDTH, STICKY_HEADER, panelScrollClass } from '../shared/panelStyles'
 
 /** {@link CardViewPanel} 的 props。Props of {@link CardViewPanel}. */
 interface CardViewPanelProps {
   /** 與清單並排：填滿高度、自己捲動（隱藏捲軸、彈性回饋）。Sits beside the list and scrolls itself. */
   sideBySide: boolean
+  /**
+   * 正面／背面那一列單獨黏在頂端、做成半透明毛玻璃，標題與牌組資訊照常捲走（手機全螢幕看卡畫面用）。
+   * 需要 `sideBySide`（面板自己捲動）。Sticks the face toggle row to the top as frosted glass.
+   */
+  glassToolbar?: boolean
   className?: string
   /** 筆記欄位視窗是否打開（由呼叫端保存）。Whether the note fields dialog is open. */
   fieldsOpen: boolean
@@ -95,6 +100,7 @@ const statusSignature = ({ failedMedia, notices, frameErrors }: CardFrameStatus)
  */
 export function CardViewPanel({
   sideBySide,
+  glassToolbar = false,
   className,
   fieldsOpen,
   onFieldsOpen,
@@ -228,81 +234,100 @@ export function CardViewPanel({
     )
   }
 
-  const header = (
-    <CardHeader className={cn('px-4 pb-3 space-y-2', sideBySide && STICKY_HEADER)}>
-      {(trailLength > 0 || onBackToList) && (
-        <div className="-ml-2 flex flex-wrap items-center gap-1">
-          {onBackToList && (
-            <Button size="sm" variant="ghost" className="h-7 px-2 pointer-coarse:h-9" onClick={onBackToList}>
-              <ArrowUp className="h-4 w-4" />
-              回到清單
-            </Button>
-          )}
-          {trailLength > 0 && (
-            <Button size="sm" variant="ghost" className="h-7 px-2 pointer-coarse:h-9" onClick={onBack}>
-              <ArrowLeft className="h-4 w-4" />
-              返回上一張卡片{trailLength > 1 && `（${trailLength}）`}
-            </Button>
-          )}
-        </div>
+  const trail = (trailLength > 0 || onBackToList) && (
+    <div className="-ml-2 flex flex-wrap items-center gap-1">
+      {onBackToList && (
+        <Button size="sm" variant="ghost" className="h-7 px-2 pointer-coarse:h-9" onClick={onBackToList}>
+          <ArrowUp className="h-4 w-4" />
+          回到清單
+        </Button>
       )}
-      {/* 讀取中也排出同樣的三行與按鈕（骨架佔位、按鈕停用），讀完時版面不會先塌再撐開；
-          每行各自一行，太長就截斷（滑鼠移上去看全文） */}
+      {trailLength > 0 && (
+        <Button size="sm" variant="ghost" className="h-7 px-2 pointer-coarse:h-9" onClick={onBack}>
+          <ArrowLeft className="h-4 w-4" />
+          返回上一張卡片{trailLength > 1 && `（${trailLength}）`}
+        </Button>
+      )}
+    </div>
+  )
+  // 標題、牌組與編號。讀取中也排出同樣的三行（骨架佔位），讀完時版面不會先塌再撐開；
+  // 每行各自一行，太長就截斷（滑鼠移上去看全文）
+  const info = (
+    // 和按鈕排在同一列時至少留 10rem 給文字（直排時 basis 會變成高度，不能加）
+    <div className={cn('min-w-0 space-y-1', !glassToolbar && 'flex-1 basis-40')}>
+      <CardTitle className="truncate text-base" title={card?.model_name}>
+        {card ? card.model_name : <TextSkeleton className="h-4 w-40 align-top" />}
+      </CardTitle>
+      {card ? (
+        <p className="truncate text-xs text-muted-foreground" title={card.deck_name}>
+          {relativeDeckPath(card.deck_name, deck) || card.deck_name}
+        </p>
+      ) : (
+        <p className="truncate text-xs" aria-hidden="true">
+          <TextSkeleton className="h-3 w-56 max-w-full align-middle" />
+        </p>
+      )}
+      <p className="truncate text-xs text-muted-foreground">
+        Card {cardId} · Note{' '}
+        {card ? card.note_id : <TextSkeleton className="h-3 w-24 align-middle" />}
+      </p>
+    </div>
+  )
+  // 正面／背面與各個按鈕（讀取中停用）
+  const toolbar = (
+    <div className="flex flex-wrap gap-2">
+      <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="卡面">
+        {(['question', 'answer'] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => onSide(value)}
+            disabled={!card}
+            aria-pressed={side === value}
+            className={cn(
+              'rounded px-3 py-1 text-sm disabled:pointer-events-none disabled:opacity-50',
+              side === value ? 'bg-primary text-primary-foreground' : 'hover:bg-accent',
+            )}
+          >
+            {value === 'question' ? '正面' : '背面'}
+          </button>
+        ))}
+      </div>
+      <Button size="sm" variant="outline" disabled={!card} onClick={() => openFields()}>
+        筆記欄位
+      </Button>
+      {fillable && card && (
+        <Button size="sm" variant="outline" onClick={() => openPersonFill({ noteId: card.note_id })}>
+          <Sparkles className="h-4 w-4" />
+          AI 整理
+        </Button>
+      )}
+      {isPerson && card && (
+        <Button size="sm" variant="outline" onClick={() => setTopicsNote(card.note_id)}>
+          <MessageCircle className="h-4 w-4" />
+          AI 分析與話題
+        </Button>
+      )}
+      <ShowInStoryButton noteId={card?.note_id} modelName={card?.model_name} />
+    </div>
+  )
+  const header = glassToolbar ? (
+    // 按鈕列要黏住整段捲動，不能包在頁首裡（黏住的元素離不開它的父元素），所以放在頁首後面、直接在捲動區裡
+    <>
+      <CardHeader className="px-4 pb-2 space-y-2">
+        {trail}
+        {info}
+      </CardHeader>
+      {/* 外框按鈕平常有不透明的底色，在毛玻璃上會變成一塊塊實心，改成透明（正面／背面的切換不受影響） */}
+      <div className={cn('px-4 py-2 [&>div>button]:bg-transparent', GLASS_STICKY_BAR)}>{toolbar}</div>
+    </>
+  ) : (
+    <CardHeader className={cn('px-4 pb-3 space-y-2', sideBySide && STICKY_HEADER)}>
+      {trail}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        {/* 至少留 10rem 給文字，再窄就讓按鈕換到下一行 */}
-        <div className="min-w-0 flex-1 basis-40 space-y-1">
-          <CardTitle className="truncate text-base" title={card?.model_name}>
-            {card ? card.model_name : <TextSkeleton className="h-4 w-40 align-top" />}
-          </CardTitle>
-          {card ? (
-            <p className="truncate text-xs text-muted-foreground" title={card.deck_name}>
-              {relativeDeckPath(card.deck_name, deck) || card.deck_name}
-            </p>
-          ) : (
-            <p className="truncate text-xs" aria-hidden="true">
-              <TextSkeleton className="h-3 w-56 max-w-full align-middle" />
-            </p>
-          )}
-          <p className="truncate text-xs text-muted-foreground">
-            Card {cardId} · Note{' '}
-            {card ? card.note_id : <TextSkeleton className="h-3 w-24 align-middle" />}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="卡面">
-            {(['question', 'answer'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => onSide(value)}
-                disabled={!card}
-                aria-pressed={side === value}
-                className={cn(
-                  'rounded px-3 py-1 text-sm disabled:pointer-events-none disabled:opacity-50',
-                  side === value ? 'bg-primary text-primary-foreground' : 'hover:bg-accent',
-                )}
-              >
-                {value === 'question' ? '正面' : '背面'}
-              </button>
-            ))}
-          </div>
-          <Button size="sm" variant="outline" disabled={!card} onClick={() => openFields()}>
-            筆記欄位
-          </Button>
-          {fillable && card && (
-            <Button size="sm" variant="outline" onClick={() => openPersonFill({ noteId: card.note_id })}>
-              <Sparkles className="h-4 w-4" />
-              AI 整理
-            </Button>
-          )}
-          {isPerson && card && (
-            <Button size="sm" variant="outline" onClick={() => setTopicsNote(card.note_id)}>
-              <MessageCircle className="h-4 w-4" />
-              AI 分析與話題
-            </Button>
-          )}
-          <ShowInStoryButton noteId={card?.note_id} modelName={card?.model_name} />
-        </div>
+        {/* 文字太窄時按鈕換到下一行 */}
+        {info}
+        {toolbar}
       </div>
     </CardHeader>
   )

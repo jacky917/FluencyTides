@@ -206,6 +206,8 @@ export default function Cards() {
                   {/* sideBySide 借用它「填滿高度、自己捲動」的排法（不是真的和清單並排） */}
                   <CardViewPanel
                     sideBySide
+                    // 正面／背面那一列黏在頂端、半透明毛玻璃，卡面從它底下捲過去（像 AnkiMobile）
+                    glassToolbar
                     className="rounded-none border-0"
                     fieldsOpen={fieldsOpen}
                     onFieldsOpen={setFieldsOpen}
