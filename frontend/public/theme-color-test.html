@@ -7,6 +7,7 @@
     <title>頂端顏色測試 4</title>
     <!--
       暫時的測試頁（第四輪）：第三輪「隱藏標題列一瞬間」有效但會閃。這輪找不閃或幾乎不閃的做法。測完就刪掉。
+      V 是 L 加一層佔位，解決內容往上跳。
       Temporary page, round 4: ways to make iOS resample the sticky header with less (or no) flicker.
     -->
     <style>
@@ -15,6 +16,8 @@
       html, body { margin: 0; background: rgb(var(--bg)); color: var(--fg); font: 17px/1.5 -apple-system, sans-serif; }
       header { position: sticky; top: 0; z-index: 20; height: 48px; display: flex; align-items: center; padding: 0 16px;
         border-bottom: 1px solid #64748b; background: rgb(var(--bg) / 0.95); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+      /* 佔位：標題列隱藏時頂替它的位置，下面的內容才不會往上跳 */
+      .bar-spacer { display: none; height: 49px; background: rgb(var(--bg)); border-bottom: 1px solid #64748b; }
       html.opaque header { background: rgb(var(--bg)); backdrop-filter: none; -webkit-backdrop-filter: none; }
       main { padding: 16px; }
       button { display: block; width: 100%; margin: 10px 0; padding: 14px; font-size: 17px; text-align: left;
@@ -25,6 +28,7 @@
   </head>
   <body>
     <header>FluencyTides（模擬正式站的標題列）</header>
+    <div class="bar-spacer" aria-hidden="true"></div>
     <main>
       <h1>頂端顏色測試 4</h1>
       <p>每個按鈕都切換一次亮／暗。<strong>每個按鈕請連按 3 次</strong>，看第 2、3 次最上面狀態列後面那一塊有沒有立刻跟著換色，以及標題列有沒有閃。</p>
@@ -33,6 +37,7 @@
       <button data-way="S">S 切換後，標題列設成看不見（visibility）兩個畫格</button>
       <button data-way="T">T 切換後，標題列隱藏一個畫格（上一輪的 L 是兩個畫格）</button>
       <button data-way="U">U 切換後，標題列透明度設成 0 兩個畫格</button>
+      <button data-way="V">V 和上一輪的 L 一樣隱藏兩個畫格，但放一層佔位（內容不跳）</button>
       <div id="log"></div>
       <div class="filler"></div>
     </main>
@@ -64,6 +69,16 @@
         S: function () { root.classList.remove('opaque'); swap(); flash('visibility', 'hidden', 2) },
         T: function () { root.classList.remove('opaque'); swap(); flash('display', 'none', 1) },
         U: function () { root.classList.remove('opaque'); swap(); flash('opacity', '0', 2) },
+        V: function () {
+          root.classList.remove('opaque'); swap()
+          var spacer = document.querySelector('.bar-spacer')
+          spacer.style.display = 'block'
+          header.style.display = 'none'
+          frames(2, function () {
+            header.style.display = ''
+            spacer.style.display = ''
+          })
+        },
       }
       document.querySelectorAll('button[data-way]').forEach(function (button) {
         button.addEventListener('click', function () {
