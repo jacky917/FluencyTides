@@ -127,11 +127,14 @@ const deckId = (node: DeckNode): string => node.fullName
  */
 
 /**
- * 展開箭頭的寬度；沒有子牌組的節點、新增牌組的輸入列留同樣寬的空位，名稱才對齊。滑鼠時也有 28px 寬，
- * 箭頭不會貼在最左邊、比較好點。
- * The width of the expand chevron, also used by the spacers that keep names aligned; 28px with a mouse.
+ * 展開箭頭的寬度；沒有子牌組的節點、新增牌組的輸入列留同樣寬的空位，名稱才對齊。滑鼠時 32px、觸控時
+ * 44px 寬，高度是整列（見 {@link DeckRow}），箭頭不會貼在最左邊、比較好點。
+ * The width of the expand chevron, also used by the spacers that keep names aligned; 32px, or 44px on touch.
  */
-const CHEVRON_SLOT = 'inline-block w-7 shrink-0 pointer-coarse:w-8'
+const CHEVRON_SLOT = 'inline-block w-8 shrink-0 pointer-coarse:w-11'
+
+/** 手機上每一層的縮排（px），比電腦小，長名稱多一點空間。Indentation per level on phones. */
+const PHONE_INDENT_PX = 10
 
 /** 分類節點（Anki 裡沒有這個牌組）的說明。The explanation of a category node. */
 const CATEGORY_HINT = 'Anki 裡沒有這個牌組，只是分類'
@@ -152,6 +155,12 @@ const ICON_BUTTON =
  * pressed state (input row open) use the light blue tint; the selection adds a left bar.
  */
 const ROW_BUTTON = cn(ICON_BUTTON, 'ml-1 hidden group-hover:flex group-focus-within:flex max-md:flex pointer-coarse:flex', TINT_PRESSED)
+
+/**
+ * 手機上的節點按鈕：只在選取的牌組（或輸入列開著的那列）出現，其他列把寬度留給名稱。要在別的牌組底下
+ * 新增時先選它。Row buttons on phones: only on the selected row, leaving the width to names.
+ */
+const PHONE_ROW_BUTTON = cn(ICON_BUTTON, 'ml-1 hidden', TINT_PRESSED)
 
 /**
  * 新增牌組輸入列的展開與收起（`index.css` 的 `deck-input-in`／`deck-input-out`）：展開時長高到稍微超過
@@ -242,6 +251,9 @@ export function DeckTreePanel({
 
   // 外觀（偏好設定，手機與電腦分開）
   const look = useDeckTreeLook().looks[device]
+  // 手機：縮排小一點、節點按鈕只在選取的那列，長名稱多一點空間；面板貼齊螢幕兩邊（外面的容器配合拿掉左右留白）
+  const phone = device === 'mobile'
+  const rowStyle = phone ? { ...style, indentPx: PHONE_INDENT_PX } : style
   // 「一層一層進入」目前顯示的那一層：從選取的牌組所在的那一層開始，從別處換了選取時跟著換過去
   const [tileLevel, setTileLevel] = useState<string | null>(() => parentDeck(selected))
   useEffect(() => {
@@ -271,7 +283,7 @@ export function DeckTreePanel({
       ref={panelRef}
       scrollable={scrollable}
       // 面板夠寬時「新增」按鈕帶文字（container query 看面板自己的寬度：電腦上牌組欄可以拖得很窄）
-      className="@container"
+      className={cn('@container', phone && 'rounded-none border-x-0 shadow-none')}
       title={
         <>
           <FolderTree className="h-4 w-4" />
@@ -309,7 +321,7 @@ export function DeckTreePanel({
           </Button>
         </div>
       }
-      contentClassName="text-sm"
+      contentClassName={cn('text-sm', phone && 'px-2')}
     >
       {isPending ? (
         <div className="space-y-2">
@@ -357,7 +369,7 @@ export function DeckTreePanel({
                 <InputReveal open={adding?.kind === 'top'}>
                   <DeckNameInput
                     depth={0}
-                    indentPx={style.indentPx}
+                    indentPx={rowStyle.indentPx}
                     parent={null}
                     initial=""
                     onCreated={handleCreated}
@@ -380,8 +392,9 @@ export function DeckTreePanel({
               depth={state.depth}
               hasChildren={state.hasChildren}
               open={state.open}
-              style={style}
+              style={rowStyle}
               look={look}
+              phone={phone}
               selected={selected}
               onToggle={(name, open) => onToggled((prev) => ({ ...prev, [name]: open }))}
               onSelect={onSelect}
@@ -408,6 +421,8 @@ interface DeckRowProps {
   style: Readonly<DeckTreeStyle>
   /** 外觀（`lib/deckTreeLooks.ts`；「一層一層進入」不用這個元件）。The look. */
   look: Exclude<DeckTreeLook, 'tiles'>
+  /** 手機上：節點按鈕只在選取的那列、子牌組數不畫底色。On phones: buttons only on the selected row. */
+  phone: boolean
   selected: string | null
   onToggle: (fullName: string, open: boolean) => void
   onSelect: (deck: string) => void
@@ -435,6 +450,7 @@ function DeckRow({
   open,
   style,
   look,
+  phone,
   selected,
   onToggle,
   onSelect,
@@ -452,6 +468,9 @@ function DeckRow({
   const childCount = node.children.length
   // 子牌組數：原本的樣子照大綱樣式的設定，其他外觀都顯示
   const showCount = (look === 'plain' ? style.showChildCount : true) && childCount > 0
+  // 子牌組數不畫圓角底：有資料夾圖示的外觀，與手機上（省寬度）
+  const plainCount = hasFolderIcon(look) || phone
+  const rowButton = phone ? PHONE_ROW_BUTTON : ROW_BUTTON
   // 緊湊清單選取時是藍底白字，列上的淡色字也換成白色
   const onSolid = look === 'compact' && active
 
@@ -460,7 +479,8 @@ function DeckRow({
       type="button"
       className={cn(
         CHEVRON_SLOT,
-        'flex h-7 items-center justify-center rounded-md hover:bg-accent pointer-coarse:h-10',
+        // 高度是整列（名稱換到第二行時也是），整個左邊都點得到
+        'flex min-h-7 self-stretch items-center justify-center rounded-md hover:bg-accent pointer-coarse:min-h-10',
         onSolid && 'hover:bg-white/15',
       )}
       style={look === 'plain' ? { marginLeft: indentPx } : undefined}
@@ -484,8 +504,7 @@ function DeckRow({
         onClick={() => onSelect(node.fullName)}
       />
       {showCount &&
-        (hasFolderIcon(look) ? (
-          // 有資料夾圖示的外觀用淡色數字，不畫圓角底
+        (plainCount ? (
           <span
             className={cn('ml-1 shrink-0 text-xs tabular-nums', onSolid ? 'text-white/80' : 'text-muted-foreground')}
             title={`${childCount} 個子牌組`}
@@ -505,7 +524,7 @@ function DeckRow({
       {!node.exists && (
         <button
           type="button"
-          className={cn(ROW_BUTTON, (addingSelf || active) && 'flex', onSolid && 'text-white/80')}
+          className={cn(rowButton, (addingSelf || active) && 'flex', onSolid && 'text-white/80')}
           disabled={locked}
           aria-label={`在 Anki 建立「${node.name}」這一層`}
           aria-pressed={addingSelf}
@@ -517,7 +536,7 @@ function DeckRow({
       )}
       <button
         type="button"
-        className={cn(ROW_BUTTON, (addingChild || active) && 'flex', onSolid && 'text-white/80')}
+        className={cn(rowButton, (addingChild || active) && 'flex', onSolid && 'text-white/80')}
         disabled={locked}
         aria-label={`在「${node.name}」底下新增牌組`}
         aria-pressed={addingChild}
@@ -823,7 +842,10 @@ function DeckButton({
       title={category ? `${label}（${CATEGORY_HINT}）` : label}
     >
       {icon}
-      <span className="min-w-0 truncate">{label}</span>
+      {/* 放不下時換到第二行，最多兩行（同一層的牌組常常只差在名稱結尾），再長才截斷 */}
+      <span className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]">
+        <DeckLabel label={label} />
+      </span>
       {category && <span className="sr-only">（{CATEGORY_HINT}）</span>}
     </button>
   )
@@ -843,6 +865,24 @@ function DeckFolderIcon({ look, category, onSolid }: { look: DeckTreeLook; categ
         onSolid ? 'text-white' : category ? 'text-muted-foreground' : look === 'compact' ? 'text-blue-400' : 'text-muted-foreground',
       )}
     />
+  )
+}
+
+/** 名稱結尾的短括號（「(001-100)」「（上）」）：換行時整段一起換到下一行。A short trailing bracket. */
+const TRAILING_BRACKET = /^(.*\S)\s+(\([^()]{1,12}\)|（[^（）]{1,12}）)$/
+
+/**
+ * 牌組名稱：結尾的短括號不拆開，換行時「(001-100)」整段到第二行，不會斷成「(001-」和「100)」。
+ * A deck name whose short trailing bracket wraps as one piece.
+ * @returns 名稱 JSX。The name.
+ */
+function DeckLabel({ label }: { label: string }) {
+  const match = TRAILING_BRACKET.exec(label)
+  if (!match) return <>{label}</>
+  return (
+    <>
+      {match[1]} <span className="whitespace-nowrap">{match[2]}</span>
+    </>
   )
 }
 
