@@ -7,7 +7,7 @@
 
 export { MIN_TEXT_PX, TopicTreeGraph, topicTooltip, treeColors } from './render/TopicTreeGraph'
 export type { TopicTreeGraphProps } from './render/TopicTreeGraph'
-export { DEFAULT_TOPIC_LIST_STYLE, TopicTreeList } from './render/TopicTreeList'
+export { CARDS_TOPIC_LIST_STYLE, DEFAULT_TOPIC_LIST_STYLE, TopicTreeList } from './render/TopicTreeList'
 export type { TopicListStyle, TopicTreeListProps } from './render/TopicTreeList'
 export { buildOutline, topicNodeId } from './core/outline'
 export type { Outline, TopicOutlineItem } from './core/outline'

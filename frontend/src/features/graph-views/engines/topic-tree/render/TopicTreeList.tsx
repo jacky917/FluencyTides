@@ -28,6 +28,7 @@ import {
   DEFAULT_MOTION,
   OutlineChevron,
   OutlineTree,
+  defineStyle,
   expandableIds,
   useScrollMemory,
   type OutlineMotion,
@@ -55,6 +56,8 @@ export interface TopicListStyle {
   promptLines: number
   /** 列框的圓角（px）。The row radius. */
   radiusPx: number
+  /** 卡片列尾畫學習狀態色點（顏色取自圖主題的 `status-*`）。Whether card rows show a study status dot. */
+  showStatus: boolean
 }
 
 /** 預設樣式：原本的樣子。The default style: the original look. */
@@ -66,7 +69,18 @@ export const DEFAULT_TOPIC_LIST_STYLE: Readonly<TopicListStyle> = Object.freeze(
   promptPx: 13,
   promptLines: 2,
   radiusPx: 8,
+  showStatus: false,
 })
+
+/** 「卡片」樣式：列與列分開一點、圓角大一點，列尾有學習狀態色點（`outline_shared_component` D8）。The cards style. */
+export const CARDS_TOPIC_LIST_STYLE: Readonly<TopicListStyle> = defineStyle(DEFAULT_TOPIC_LIST_STYLE, {
+  rowGapPx: 8,
+  radiusPx: 12,
+  showStatus: true,
+})
+
+/** 學習狀態的文字（和網站 `lib/studyStatus.ts` 相同；引擎不 import 網站）。The study status labels. */
+const STATUS_LABELS: Readonly<Record<string, string>> = { new: '新卡', learning: '學習中', review: '複習', suspended: '暫停' }
 
 /** {@link TopicTreeList} 的 props。Props of {@link TopicTreeList}. */
 export interface TopicTreeListProps {
@@ -197,6 +211,7 @@ export function TopicTreeList({
       fontFamily: font,
     }
     const title = node.label ?? node.id
+    const statusLabel = style.showStatus && node.status ? STATUS_LABELS[node.status] : undefined
     const action = node.note_id
       ? `${title}：點一下看卡片，長按或右鍵看詳情`
       : enterDeck(node)
@@ -236,6 +251,16 @@ export function TopicTreeList({
               </span>
             )}
           </span>
+          {statusLabel && (
+            <span className="flex shrink-0 items-center" title={statusLabel}>
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: theme.colors[`status-${node.status}`] }}
+                aria-hidden
+              />
+              <span className="sr-only">{statusLabel}</span>
+            </span>
+          )}
         </button>
         {badge && (
           <button

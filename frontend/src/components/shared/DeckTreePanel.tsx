@@ -3,7 +3,14 @@ import * as CollapsiblePrimitive from '@radix-ui/react-collapsible'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, FolderCheck, FolderPlus, FolderTree, Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { DEFAULT_MOTION, OutlineChevron, OutlineTree, type OutlineItem, type OutlineMotion } from '@/features/outline'
+import {
+  DEFAULT_MOTION,
+  OutlineChevron,
+  OutlineTree,
+  defineStyle,
+  type OutlineItem,
+  type OutlineMotion,
+} from '@/features/outline'
 import { FluencyTidesAPI } from '../../api/client'
 import { useRevealSelected } from '../../hooks/useRevealSelected'
 import { describeApiError, failureTitle, isBackendError } from '../../lib/apiError'
@@ -39,10 +46,29 @@ export interface DeckTreeStyle {
   motion: OutlineMotion
   /** 每一層的縮排（px）。Indentation per level. */
   indentPx: number
+  /** 每一列畫成有框的卡片。Whether each row is drawn as a framed card. */
+  boxed: boolean
+  /** 列尾顯示子牌組數。Whether rows show their number of child decks. */
+  showChildCount: boolean
 }
 
 /** 預設樣式：原本的樣子。The default style: the original look. */
-export const DEFAULT_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = Object.freeze({ motion: DEFAULT_MOTION, indentPx: 12 })
+export const DEFAULT_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = Object.freeze({
+  motion: DEFAULT_MOTION,
+  indentPx: 12,
+  boxed: false,
+  showChildCount: false,
+})
+
+/** 「卡片」樣式：每一列是有框的卡片，列尾有子牌組數（`outline_shared_component` D8）。The cards style. */
+export const CARDS_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = defineStyle(DEFAULT_DECK_TREE_STYLE, {
+  indentPx: 16,
+  boxed: true,
+  showChildCount: true,
+})
+
+/** 「卡片」樣式的列框。The row frame of the cards style. */
+const ROW_BOX = 'rounded-lg border bg-background p-0.5 pr-1'
 
 /** 牌組樹的一項（共用大綱的項目）。A deck tree item of the shared outline. */
 type DeckItem = OutlineItem<DeckNode>
@@ -248,8 +274,8 @@ export function DeckTreePanel({
           groupRole="group"
           leading={
             <>
-              <li role="treeitem" aria-selected={selected === null}>
-                <div className="flex items-center">
+              <li role="treeitem" aria-selected={selected === null} className={cn(style.boxed && 'py-0.5')}>
+                <div className={cn('flex items-center', style.boxed && ROW_BOX)}>
                   <span className={CHEVRON_SLOT} />
                   <DeckButton label="全部牌組" active={selected === null} onClick={() => onSelect(null)} />
                 </div>
@@ -341,25 +367,39 @@ function DeckRow({
   const addingChild = adding?.kind === 'child' && adding.parent === node.fullName
   const addingSelf = adding?.kind === 'self' && adding.node === node.fullName
   const active = selected === node.fullName
+  // 有框時縮排放在框外（框從縮排後開始），沒框時照原本放在箭頭上
   const indent = { marginLeft: depth * style.indentPx }
+  const childCount = node.children.length
 
   return (
     <>
-      <div className="group flex items-center">
+      <div
+        className={cn('group flex items-center', style.boxed && cn(ROW_BOX, 'my-0.5'))}
+        style={style.boxed ? indent : undefined}
+      >
         {hasChildren ? (
           <button
             type="button"
             className={cn(CHEVRON_SLOT, 'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10')}
-            style={indent}
+            style={style.boxed ? undefined : indent}
             aria-label={open ? `收合 ${node.name}` : `展開 ${node.name}`}
             onClick={() => onToggle(node.fullName, !open)}
           >
             <OutlineChevron open={open} motion={style.motion} className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
           </button>
         ) : (
-          <span className={CHEVRON_SLOT} style={indent} />
+          <span className={CHEVRON_SLOT} style={style.boxed ? undefined : indent} />
         )}
         <DeckButton label={node.name} active={active} category={!node.exists} onClick={() => onSelect(node.fullName)} />
+        {style.showChildCount && childCount > 0 && (
+          <span
+            className="ml-1 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+            title={`${childCount} 個子牌組`}
+          >
+            {childCount}
+            <span className="sr-only"> 個子牌組</span>
+          </span>
+        )}
         {!node.exists && (
           <button
             type="button"

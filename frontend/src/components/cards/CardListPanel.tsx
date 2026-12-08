@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Plus, Search } from 'lucide-react'
-import { DEFAULT_MOTION, OutlineTree, type OutlineItem, type OutlineMotion } from '@/features/outline'
+import { DEFAULT_MOTION, OutlineTree, defineStyle, type OutlineItem, type OutlineMotion } from '@/features/outline'
 import { FluencyTidesAPI } from '../../api/client'
 import { useDeckStatus } from '../../hooks/useDeckStatus'
 import { useRevealSelected } from '../../hooks/useRevealSelected'
@@ -21,16 +21,38 @@ import type { CardSummary } from '../../types/api'
 import { DeckCrumbs, DeckScopeSelects } from '../shared/DeckScopeBar'
 import { ErrorNote } from '../shared/ErrorNote'
 import { STICKY_HEADER, panelScrollClass } from '../shared/panelStyles'
+import { StudyStatusDot } from '../shared/StudyStatusDot'
+import { CardTopicTree } from './CardTopicTree'
 import { FieldSearchPanel } from './FieldSearchPanel'
 
 /** 卡片清單的樣式值（`outline_shared_component` D2）。The card list's style values. */
 export interface CardListStyle {
   /** 展開與收起的動畫。The motion. */
   motion: OutlineMotion
+  /** 每一層的縮排（px，主題樹時）。The indent per level, for the topic tree. */
+  indentPx: number
+  /** 列尾畫學習狀態色點。Whether rows show a study status dot. */
+  showStatus: boolean
+  /**
+   * 主題樹的卡片類型（三語卡）沒有搜尋條件時，照主題層級排（`outline_shared_component` D5）。
+   * Whether tree handlers without a search are listed as their topic tree.
+   */
+  topicTree: boolean
 }
 
 /** 預設樣式：原本的樣子（平面清單）。The default style: the original flat list. */
-export const DEFAULT_CARD_LIST_STYLE: Readonly<CardListStyle> = Object.freeze({ motion: DEFAULT_MOTION })
+export const DEFAULT_CARD_LIST_STYLE: Readonly<CardListStyle> = Object.freeze({
+  motion: DEFAULT_MOTION,
+  indentPx: 16,
+  showStatus: false,
+  topicTree: false,
+})
+
+/** 「卡片」樣式：學習狀態色點，三語牌組照主題層級排（`outline_shared_component` D5、D8）。The cards style. */
+export const CARDS_CARD_LIST_STYLE: Readonly<CardListStyle> = defineStyle(DEFAULT_CARD_LIST_STYLE, {
+  showStatus: true,
+  topicTree: true,
+})
 
 /** 清單的一項（共用大綱的項目）。A card list item of the shared outline. */
 type CardItem = OutlineItem<CardSummary>
@@ -118,6 +140,9 @@ export function CardListPanel({
   const cardType = cardTypes.find((h) => h.name === fieldSearch.handler)
   const noteTypes = browseNoteTypes(cardType?.note_types, noteType)
   const searchable = searchableHandlers(handlers).find((h) => h.name === cardType?.name)
+  // 卡片樣式下，主題樹的卡片類型沒有搜尋條件時照主題層級排（層數設定不適用：樹一次列出全部、在列內展開）
+  const treeHandler =
+    style.topicTree && !search && cardType?.capabilities.graph.layout === 'tree' ? cardType.name : null
 
   const { data, isPending, isError, error, isFetching } = useQuery({
     queryKey: ['cards', deck, search, page, noteTypes ?? null, depth],
@@ -125,7 +150,7 @@ export function CardListPanel({
       FluencyTidesAPI.browseCards({ deck: deck ?? undefined, q: search, page, pageSize: BROWSE_PAGE_SIZE, noteTypes, depth }),
     placeholderData: (previous) => previous,
     // 記住了卡片類型時，等卡片類型讀到（或讀取失敗）才查，免得先閃一次沒篩的清單
-    enabled: !fieldSearch.handler || handlers !== undefined || handlersFailed,
+    enabled: (!fieldSearch.handler || handlers !== undefined || handlersFailed) && treeHandler === null,
     // 搜尋語法錯誤（400）重試也沒用；只在連線中斷或 5xx 時重試一次
     retry: retryTransient,
   })
@@ -237,14 +262,26 @@ export function CardListPanel({
           ankiSearch
         )}
 
-        {data && (
+        {data && treeHandler === null && (
           <p className="text-xs text-muted-foreground">
             共 {data.total} 張{isFetching && '，更新中…'}
           </p>
         )}
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
-        {isPending ? (
+        {treeHandler !== null ? (
+          <CardTopicTree
+            key={`${treeHandler}|${deck ?? ''}|${noteTypes?.join(',') ?? ''}`}
+            handler={treeHandler}
+            deck={deck}
+            noteType={noteType && cardType?.note_types.includes(noteType) ? noteType : null}
+            selectedCardId={selectedCardId}
+            onSelect={onSelect}
+            onDeck={onDeck}
+            motion={style.motion}
+            indentPx={style.indentPx}
+          />
+        ) : isPending ? (
           <div className="space-y-2">
             {[0, 1, 2, 3].map((index) => (
               <Skeleton key={index} className="h-12 w-full" />
@@ -273,16 +310,8 @@ export function CardListPanel({
               renderItem={({ node: card }) => {
                 const subDeck = relativeDeckPath(card.deck_name, deck)
                 const preview = cardPreview(card.fields)
-                return (
-                  <button
-                    type="button"
-                    aria-current={selectedCardId === card.card_id || undefined}
-                    onClick={() => onSelect(card.card_id)}
-                    className={cn(
-                      'w-full rounded-md border px-3 py-2 text-left transition-colors',
-                      selectedCardId === card.card_id ? 'border-primary bg-primary/5' : 'hover:bg-accent',
-                    )}
-                  >
+                const text = (
+                  <>
                     {/* 完整文字，放不下兩行時才由 CSS 截斷；滑鼠移上去看全文 */}
                     <span className="line-clamp-2 font-medium [overflow-wrap:anywhere]" title={preview || undefined}>
                       {preview || '（沒有文字欄位）'}
@@ -291,6 +320,27 @@ export function CardListPanel({
                       {card.model_name}
                       {subDeck && ` · ${subDeck}`}
                     </span>
+                  </>
+                )
+                return (
+                  <button
+                    type="button"
+                    aria-current={selectedCardId === card.card_id || undefined}
+                    onClick={() => onSelect(card.card_id)}
+                    className={cn(
+                      'w-full rounded-md border px-3 py-2 text-left transition-colors',
+                      selectedCardId === card.card_id ? 'border-primary bg-primary/5' : 'hover:bg-accent',
+                      style.showStatus && 'flex items-center gap-2 rounded-lg',
+                    )}
+                  >
+                    {style.showStatus ? (
+                      <>
+                        <span className="min-w-0 flex-1">{text}</span>
+                        <StudyStatusDot status={card.status} />
+                      </>
+                    ) : (
+                      text
+                    )}
                   </button>
                 )
               }}
