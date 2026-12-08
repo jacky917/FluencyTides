@@ -5,6 +5,7 @@ import {
   THEME_COLORS,
   THEME_KEY,
   THEME_TRANSITION_HOLD_MS,
+  applyTheme,
   parseThemeChoice,
   resolveTheme,
   transitionTheme,
@@ -42,6 +43,51 @@ describe('resolveTheme', () => {
   it('follows the system when nothing was chosen', () => {
     expect(resolveTheme('system', true)).toBe('dark')
     expect(resolveTheme('system', false)).toBe('light')
+  })
+})
+
+describe('applyTheme', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  // 測試環境是 node：只做出 applyTheme 用到的部分
+  const setup = (metaContent: string | null) => {
+    const meta = metaContent === null ? null : { content: metaContent }
+    const root = { dataset: {} as Record<string, string> }
+    vi.stubGlobal('document', {
+      documentElement: root,
+      querySelector: () =>
+        meta && {
+          getAttribute: () => meta.content,
+          setAttribute: (_name: string, value: string) => {
+            meta.content = value
+          },
+        },
+    })
+    const history = { state: { idx: 3 }, replaceState: vi.fn() }
+    vi.stubGlobal('window', { history })
+    return { meta, root, history }
+  }
+
+  it('sets the theme and page colour, then nudges the browser with a no-op replaceState', () => {
+    const { meta, root, history } = setup(THEME_COLORS.light)
+    applyTheme('dark')
+    expect(root.dataset.theme).toBe('dark')
+    expect(meta?.content).toBe(THEME_COLORS.dark)
+    // 狀態原樣放回、不帶網址：歷史紀錄與網址都不變
+    expect(history.replaceState).toHaveBeenCalledWith({ idx: 3 }, '')
+  })
+
+  it('leaves history alone when the page colour is already right', () => {
+    const { history } = setup(THEME_COLORS.dark)
+    applyTheme('dark')
+    expect(history.replaceState).not.toHaveBeenCalled()
+  })
+
+  it('still sets the theme when the theme-color tag is missing', () => {
+    const { root, history } = setup(null)
+    applyTheme('dark')
+    expect(root.dataset.theme).toBe('dark')
+    expect(history.replaceState).not.toHaveBeenCalled()
   })
 })
 

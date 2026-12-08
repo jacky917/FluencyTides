@@ -71,13 +71,23 @@ export function systemPrefersDark(): boolean {
 
 /**
  * 把主題套到頁面：`<html data-theme>` 與 `<meta name="theme-color">`。重複套同一個主題沒有作用。
- * Applies a theme to the page: `html[data-theme]` and the theme-color meta tag.
+ *
+ * iOS 的 Chrome 只在導航時重新讀 theme-color：網頁中途改了它，頂端（狀態列後面）還是舊顏色，要等到下一次
+ * 上一頁／下一頁才跟上。所以顏色真的換了時，補一次網址與歷史狀態都不變的 `replaceState`，讓它當成同一頁的
+ * 導航重新取色（React Router 不聽 `replaceState`，畫面不受影響）。
+ *
+ * Applies a theme to the page: `html[data-theme]` and the theme-color meta tag. When the colour changes, a
+ * no-op `replaceState` makes Chrome on iOS, which only reads theme-color on navigation, pick it up.
  * @param theme - 主題。The theme.
  */
 export function applyTheme(theme: Theme): void {
   const root = document.documentElement
   if (root.dataset.theme !== theme) root.dataset.theme = theme
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[theme])
+  const meta = document.querySelector('meta[name="theme-color"]')
+  const color = THEME_COLORS[theme]
+  if (!meta || meta.getAttribute('content') === color) return
+  meta.setAttribute('content', color)
+  window.history.replaceState(window.history.state, '')
 }
 
 /** 降級過渡拿掉 `theme-transition` 的計時器；連續切換時只留最後一次的。The pending removal timer. */
