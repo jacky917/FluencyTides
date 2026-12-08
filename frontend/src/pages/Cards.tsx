@@ -24,16 +24,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { CardCreatePanel } from '../components/cards/CardCreatePanel'
-import { CardListPanel } from '../components/cards/CardListPanel'
+import { CARDS_CARD_LIST_STYLE, CardListPanel, DEFAULT_CARD_LIST_STYLE } from '../components/cards/CardListPanel'
 import { CardViewPanel } from '../components/cards/CardViewPanel'
 import { StackedDeckPicker } from '../components/cards/StackedDeckPicker'
-import { DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { CARDS_DECK_TREE_STYLE, DEFAULT_DECK_TREE_STYLE, DeckTreePanel } from '../components/shared/DeckTreePanel'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { useCardNavigation } from '../hooks/useCardNavigation'
+import { useOutlineStyle } from '../hooks/useOutlineStyles'
 import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { CARD_LAYOUT } from '../lib/pageLayouts'
+import type { SplitMode } from '../lib/splitLayout'
 import { EMPTY_FIELD_SEARCH, restoreFieldSearch, type FieldSearchState } from '../lib/fieldSearch'
 import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth } from '../lib/cardBrowse'
 
@@ -44,6 +46,9 @@ import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth } from '../li
 export default function Cards() {
   const nav = useCardNavigation()
   const panels = usePanelWidths(CARD_LAYOUT)
+  // 大綱樣式（outline_shared_component D6）：疊成一欄算手機；牌組樹與卡片清單一起換
+  const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
+  const cardsOutline = useOutlineStyle('cards', layoutMode) === 'cards'
 
   // 版面模式改變（例如收合選單、縮放視窗）會重新掛載面板；面板的狀態放在這裡才不會遺失
   // 牌組樹的展開狀態也記在 localStorage，下次回來維持原樣
@@ -102,6 +107,7 @@ export default function Cards() {
         />
       }
       panels={panels}
+      onModeChange={setLayoutMode}
       columns={[
         {
           id: 'deck',
@@ -112,6 +118,7 @@ export default function Cards() {
                 scrollable={sideBySide}
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
+                style={cardsOutline ? CARDS_DECK_TREE_STYLE : DEFAULT_DECK_TREE_STYLE}
                 selected={nav.deck}
                 onSelect={(deck) => {
                   nav.selectDeck(deck)
@@ -151,6 +158,7 @@ export default function Cards() {
               onSelect={nav.selectCard}
               creating={nav.creating}
               onToggleCreate={nav.toggleCreate}
+              style={cardsOutline ? CARDS_CARD_LIST_STYLE : DEFAULT_CARD_LIST_STYLE}
             />
           ),
         },

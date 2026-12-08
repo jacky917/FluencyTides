@@ -21,7 +21,14 @@ import { cn } from '../lib/utils'
 import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
 import { CardDetailModal } from '../components/CardDetailModal'
-import { TopicTreeGraph, TopicTreeList, isNarrowWidth, type TreeCamera } from '@/features/graph-views/engines/topic-tree'
+import {
+  CARDS_TOPIC_LIST_STYLE,
+  DEFAULT_TOPIC_LIST_STYLE,
+  TopicTreeGraph,
+  TopicTreeList,
+  isNarrowWidth,
+  type TreeCamera,
+} from '@/features/graph-views/engines/topic-tree'
 import type { GraphTheme } from '@/features/graph-views/core'
 import { useGraphTheme } from '../hooks/useGraphTheme'
 import { useStoryThemeList } from '../hooks/useStoryGame'
@@ -29,7 +36,8 @@ import { ConfirmDialog, type ConfirmDialogProps } from '../components/shared/Con
 import { DeckCrumbs, DeckScopeSelects, SCOPE_SELECT_CLASS } from '../components/shared/DeckScopeBar'
 import { DEPTH_OPTIONS } from '../lib/deckScope'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/ui/sheet'
-import { DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { CARDS_DECK_TREE_STYLE, DEFAULT_DECK_TREE_STYLE, DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { useOutlineStyle } from '../hooks/useOutlineStyles'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { Card } from '../components/ui/card'
@@ -277,6 +285,9 @@ export default function KnowledgeGraph() {
   // 切換取代目前的歷史（不是導覽）。手機的清單沒有層數設定，一次抓全部、用列內展開控制（不改使用者的層數設定）
   const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
   const stacked = layoutMode === 'stacked'
+  // 大綱樣式（outline_shared_component D6）：這一頁的牌組樹與主題大綱一起換
+  const cardsOutline = useOutlineStyle('graph', layoutMode) === 'cards'
+  const deckTreeStyle = cardsOutline ? CARDS_DECK_TREE_STYLE : DEFAULT_DECK_TREE_STYLE
   const [storedTreeView, setStoredTreeView] = useLocalStorage<TreeView | null>('kg_tree_view', null)
   const treeView: TreeView = readTreeView(searchParams) ?? storedTreeView ?? (stacked ? 'list' : 'graph')
   const treeList = treeGraph && treeView === 'list'
@@ -717,6 +728,7 @@ export default function KnowledgeGraph() {
                 key={viewScope}
                 graph={graphData}
                 theme={theme}
+                style={cardsOutline ? CARDS_TOPIC_LIST_STYLE : DEFAULT_TOPIC_LIST_STYLE}
                 fontScale={fontSizeMultiplier}
                 onEnter={setSelectedDeck}
                 onOpenCard={(noteId) => void openCardPage(noteId)}
@@ -1019,6 +1031,7 @@ export default function KnowledgeGraph() {
                 scrollable
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
+                style={deckTreeStyle}
                 selected={selectedDeck === ALL_DECKS ? null : selectedDeck}
                 onSelect={(deck) => {
                   setSelectedDeck(deck ?? ALL_DECKS)
@@ -1081,6 +1094,7 @@ export default function KnowledgeGraph() {
                 scrollable
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
+                style={deckTreeStyle}
                 selected={selectedDeck === ALL_DECKS ? null : selectedDeck}
                 onSelect={(deck) => setSelectedDeck(deck ?? ALL_DECKS)}
               />

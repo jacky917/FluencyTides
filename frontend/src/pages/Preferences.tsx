@@ -1,6 +1,6 @@
 /**
  * 偏好設定頁面：網頁顯示方面的個人設定，存在這個瀏覽器（localStorage），不影響後端。
- * 包含外觀主題、側欄選單要顯示哪些頁面、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與自動播放的
+ * 包含外觀主題、側欄選單要顯示哪些頁面、大綱樣式（牌組樹與清單）、卡片動畫（翻面與換卡）與劇情流程圖的聲音（語音、BGM 音量與自動播放的
  * 等待時間）；後端的工具與模型設定在「Tool Settings」。
  *
  * Preferences: per-browser display settings (localStorage). Backend tool
@@ -11,11 +11,13 @@ import { useState } from 'react'
 import { Check, RotateCcw } from 'lucide-react'
 import { FaceTransition } from '../components/FaceTransition'
 import { AutoPlaySettings, StoryVolumeRows } from '../components/story/StoryAudioSettings'
+import { SCOPE_SELECT_CLASS } from '../components/shared/DeckScopeBar'
 import { ThemeSwitch } from '../components/shared/ThemeSwitch'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
 import { useFaceSettings } from '../hooks/useFaceSettings'
 import { useHiddenNav } from '../hooks/useHiddenNav'
+import { useOutlineStyleSettings } from '../hooks/useOutlineStyles'
 import {
   DEFAULT_FACE_SETTINGS,
   FACE_SPEEDS,
@@ -26,6 +28,13 @@ import {
   type FacePreference,
 } from '../lib/faceTransitions'
 import { HIDEABLE_NAV_ITEMS } from '../lib/navMenu'
+import {
+  DEFAULT_OUTLINE_STYLE_SETTINGS,
+  OUTLINE_DEVICES,
+  OUTLINE_PAGES,
+  OUTLINE_STYLES,
+  type OutlineStyleId,
+} from '../lib/outlineStyles'
 import { cn } from '../lib/utils'
 
 /**
@@ -41,6 +50,7 @@ export default function Preferences() {
       </div>
       <AppearanceSettings />
       <SidebarMenuSettings />
+      <OutlineStyleSettings />
       <CardAnimationSettings />
       <StoryFlowchartSettings />
     </div>
@@ -151,6 +161,78 @@ function AppearanceSettings() {
       </CardHeader>
       <CardContent>
         <ThemeSwitch variant="full" />
+      </CardContent>
+    </Card>
+  )
+}
+
+/**
+ * 大綱樣式（`docs/wip/outline_shared_component_FEAT_2026-12-08.md` D6）：牌組樹、主題大綱、卡片清單的樣子，
+ * 每個頁面的手機與電腦各選一個，選了立刻生效。一個頁面選的樣式套到那個頁面所有的大綱。
+ * Outline styles: one per page and device, applied at once to every outline on that page.
+ * @returns 設定區塊 JSX。Section JSX.
+ */
+function OutlineStyleSettings() {
+  const { settings, setStyle, reset } = useOutlineStyleSettings()
+  const isDefault = OUTLINE_PAGES.every(({ id: page }) =>
+    OUTLINE_DEVICES.every(({ id: device }) => settings[page][device] === DEFAULT_OUTLINE_STYLE_SETTINGS[page][device]),
+  )
+  return (
+    <Card>
+      <CardHeader className="flex-row items-start justify-between gap-4 space-y-0">
+        <div className="space-y-1.5">
+          <CardTitle className="text-lg">大綱樣式</CardTitle>
+          <CardDescription>
+            牌組樹、主題大綱與卡片清單的樣子，每個頁面的手機（畫面疊成一欄）與電腦（並排）可以分開選。
+            {OUTLINE_STYLES.map((option) => `「${option.label}」：${option.description}。`).join('')}
+          </CardDescription>
+        </div>
+        <Button variant="ghost" size="sm" disabled={isDefault} onClick={reset}>
+          <RotateCcw className="h-4 w-4" />
+          恢復預設
+        </Button>
+      </CardHeader>
+      <CardContent>
+        <table className="w-full max-w-lg text-sm">
+          <thead>
+            <tr className="text-left text-xs text-muted-foreground">
+              <th scope="col" className="pb-2 font-medium">
+                頁面
+              </th>
+              {OUTLINE_DEVICES.map((device) => (
+                <th key={device.id} scope="col" className="pb-2 font-medium" title={device.description}>
+                  {device.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {OUTLINE_PAGES.map((page) => (
+              <tr key={page.id} className="border-t">
+                <th scope="row" className="py-2 pr-3 text-left align-middle font-normal">
+                  <span className="block font-medium">{page.label}</span>
+                  <span className="block text-xs text-muted-foreground">{page.description}</span>
+                </th>
+                {OUTLINE_DEVICES.map((device) => (
+                  <td key={device.id} className="py-2 pr-3 align-middle">
+                    <select
+                      className={SCOPE_SELECT_CLASS}
+                      aria-label={`${page.label}・${device.label}的大綱樣式`}
+                      value={settings[page.id][device.id]}
+                      onChange={(event) => setStyle(page.id, device.id, event.target.value as OutlineStyleId)}
+                    >
+                      {OUTLINE_STYLES.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </CardContent>
     </Card>
   )
