@@ -11,6 +11,7 @@ const card = (card_id: number, note_id: number, ord: number): CardSummary => ({
   deck_name: 'D',
   model_name: 'M',
   fields: {},
+  status: 'new',
 })
 
 describe('noteCardUrl', () => {

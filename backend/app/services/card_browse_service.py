@@ -49,6 +49,7 @@ from app.infrastructure.anki.client import AnkiActionError, AnkiClient
 from app.infrastructure.anki.search import deck_term, escape_search_value, note_type_term
 from app.schemas.anki import AnkiCardInfo
 from app.schemas.card_browse import CardPage, CardSummary, CardView
+from app.services.study_status import study_status
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +189,7 @@ def _summary(info: AnkiCardInfo) -> CardSummary:
         model_name=info.modelName,
         ord=info.ord,
         fields={name: field.value for name, field in ordered},
+        status=study_status(info.queue),
     )
 
 

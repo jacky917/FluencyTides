@@ -832,6 +832,9 @@ export interface GraphData {
 // 卡片瀏覽 (Card Browse)
 // ============================================================================
 
+/** 卡片的學習狀態（後端 `study_status`，由 Anki queue 判斷）。A card's study status. */
+export type StudyStatus = 'new' | 'learning' | 'review' | 'suspended';
+
 /** 清單中的一張卡（`GET /cards`）。A card in the browse list. */
 export interface CardSummary {
   card_id: number;
@@ -846,6 +849,8 @@ export interface CardSummary {
    * 排到前面）。Raw field values in note-type order.
    */
   fields: Record<string, string>;
+  /** 學習狀態。The study status. */
+  status: StudyStatus;
 }
 
 /** 一頁卡片。A page of cards. */

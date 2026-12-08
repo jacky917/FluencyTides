@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.core.exceptions import InvalidNoteQueryError
+from app.services.study_status import status_by_note
 from app.services.task_handlers.base import BaseHandler, clean_html, field_value
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ class RelationGraphMixin(BaseHandler):
             card_ids = [n.cards[0] for n in notes if n.cards]
             if card_ids:
                 cards_info = await card_service.anki_client.get_cards_info(card_ids)
-        status_by_note = _status_by_note(cards_info)
+        status_by_note_id = status_by_note(cards_info)
 
         nodes: dict[str, dict[str, object]] = {}
         links: list[dict[str, object]] = []
@@ -119,7 +120,7 @@ class RelationGraphMixin(BaseHandler):
                 "translation": clean_html(field_value(fields, self.GRAPH.subtitle)),
                 "pos": clean_html(field_value(fields, self.GRAPH.pos)),
                 "note_id": note.noteId,
-                "status": status_by_note.get(note.noteId, "new"),
+                "status": status_by_note_id.get(note.noteId, "new"),
             }
 
         # 2. 關聯連線；另一端沒有筆記節點的，補一個幽靈節點。沒有筆記時不查關聯：
@@ -161,38 +162,6 @@ class RelationGraphMixin(BaseHandler):
             "label_fields": [],
             "label_field": label_name,
         }
-
-
-def _status_by_note(cards_info: list[dict[str, object]]) -> dict[int, str]:
-    """Determine each note's study status from its card's queue.
-
-    依卡片的 queue 判斷學習狀態。
-
-    Args:
-        cards_info: the result of AnkiConnect ``cardsInfo``
-            AnkiConnect ``cardsInfo`` 的結果
-
-    Returns:
-        ``{note_id: "new" | "learning" | "review" | "suspended"}``
-        ``{note_id: "new" | "learning" | "review" | "suspended"}``
-    """
-    statuses: dict[int, str] = {}
-    for card in cards_info:
-        note_id = card.get("note")
-        queue = card.get("queue", 0)
-        if not isinstance(queue, int):
-            queue = 0
-        if queue in (1, 3):
-            status = "learning"
-        elif queue == 2:
-            status = "review"
-        elif queue < 0:
-            status = "suspended"
-        else:
-            status = "new"
-        if note_id is not None:
-            statuses[int(note_id)] = status
-    return statuses
 
 
 def _target_group(relation_type: str) -> int:

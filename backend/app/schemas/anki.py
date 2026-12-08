@@ -237,6 +237,9 @@ class AnkiCardInfo(BaseModel):
             Anki 渲染好的正面（``[sound:]`` 已換成 ``[anki:play:q:N]``）
         answer: the back as rendered by Anki (``[sound:]`` already replaced by ``[anki:play:a:N]``)
             Anki 渲染好的背面（``[sound:]`` 已換成 ``[anki:play:a:N]``）
+        queue: the Anki queue (``0`` new, ``1`` learning, ``2`` review, ``3`` relearning, negative suspended or
+            buried); ``0`` when missing
+            Anki 的 queue（``0`` 新卡、``1`` 學習中、``2`` 複習、``3`` 重新學習，負數為暫停或擱置）；缺少時為 ``0``
     """
     cardId: int
     note: int
@@ -246,6 +249,7 @@ class AnkiCardInfo(BaseModel):
     fields: dict[str, AnkiCardField]
     question: str
     answer: str
+    queue: int = 0
 
 
 # ============================================================================

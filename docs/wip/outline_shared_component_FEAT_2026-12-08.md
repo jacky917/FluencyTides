@@ -7,7 +7,7 @@
 | **狀態** | 🚧 實作中（2026-12-08 開始） |
 | **範圍** | 把現有的 `TopicTreeList` 搬到新模組 `src/features/outline/` 當基底（結構、展開動畫、狀態記憶、樣式）；`/graph` 的主題大綱、共用牌組樹 `DeckTreePanel`、卡片頁的卡片清單都改用它；新增「卡片」樣式；偏好設定頁加「大綱樣式」；手機上在卡片頁點卡片進到全螢幕的看卡畫面；卡片的學習狀態（後端多帶一個欄位） |
 | **不動** | **預設樣式的外觀與行為**（`/graph` 大綱、牌組樹、卡片清單都和現在一樣）；**電腦的版面**（各頁的欄位配置、面板寬度、卡片頁點卡片在右欄顯示）；主題樹的圖（canvas）；單字卡的力導向圖；卡片頁的條件列、搜尋、建卡表單；牌組操作（新增、重新整理等）的位置；徽章「n ›」的行為 |
-| **PR / 進度** | 尚未開始；建在 `feat/graph-mobile` 之上（`TopicTreeList` 只在那個分支） |
+| **PR / 進度** | 建在 `feat/graph-mobile` 之上（`TopicTreeList` 只在那個分支）；P1、P2、P3 已 commit，P4–P6 進行中 |
 | **關聯文件** | `graph_mobile_trilingual_FEAT_2026-12-08.md`（D7 狀態記憶、D8 大綱清單）；`cards_page_revamp_FEAT_2026-11-23.md`（卡片頁版面）；`lib/faceTransitions.ts`（偏好設定「每種情境各選一種」的做法） |
 
 ---
@@ -50,15 +50,15 @@
 - **選定**：新模組 `src/features/outline/`，同樣不准依賴網站（套同一種隔離規則，資料由 props 傳入、互動以 callback 回報）；graph-views 的規則多允許 import `@/features/outline`。
 - **放棄**：放進 `features/graph-views/core/outline/`。不用改規則，但網站的元件要從「圖檢視」底下拿基底，位置不對，之後搬走圖檢視模組也會被一起帶走。
 
-`buildOutline`／`visibleRows`／`expandableIds`、`treeListState`（展開與捲動的記憶）、`longPress` 搬進新模組，graph-views 改成引用它。
+`visibleRows`／`expandableIds`（泛型化）與捲動記憶（`useScrollMemory`）搬進新模組，graph-views 改成引用它。實作時調整：`buildOutline` 只認得主題樹資料，留在主題樹引擎；`longPress` 圖（canvas）也在用，留在 graph-views 的 core；`treeListState`（存在網站的 sessionStorage）屬於網站，留在 `lib/`。
 
 ### D2 基底＋子類：在現有的 `TopicTreeList` 上改，不重寫
 
 React 元件沒有繼承，「子類」的做法是**基底元件加上各自的資料與點擊規則**；「子樣式」是**樣式值的部分覆寫＋列內容的插槽**。
 
 ```text
-OutlineList（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改成參數）
- │  結構、展開動畫、全部展開、狀態與捲動記憶、長按／右鍵、鍵盤
+OutlineTree（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改成參數）
+ │  結構、展開動畫、捲動記憶、樣式合併（實作為 OutlineTree／OutlineExpand／OutlineChevron／useScrollMemory／defineStyle）
  ├─ TopicTreeList   /graph 的主題大綱：主題樹資料＋「點卡片跳卡片頁」
  ├─ DeckTreePanel   共用牌組樹：牌組資料＋選牌組＋牌組操作（操作的位置不變）
  └─ CardListPanel   卡片頁的卡片清單：卡片（三語牌組為主題樹）＋「點卡片看卡」
@@ -69,7 +69,7 @@ OutlineList（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改
 ```
 
 - **基底不是從零寫**：搬位置、把寫死的顏色與列內容改成參數、把攤平的畫法改成巢狀（為了動畫，D3）。
-- **樣式值**：`OutlineStyle` 物件，包含顏色、縮排、列高、圓角、字級、情境行數、狀態色點、動畫長度與曲線。子樣式用 `defineOutlineStyle(基底, 覆寫)` 深層合併，只寫要改的欄位，子樣式也能再當別人的基底。
+- **樣式值**：每個子類各有自己的樣式型別（`TopicListStyle`、`DeckTreeStyle`、`CardListStyle`），共同的是動畫 `motion`；包含顏色、縮排、列高、圓角、字級、情境行數、狀態色點等。子樣式用 `defineStyle(基底, 覆寫)` 深層合併，只寫要改的欄位，子樣式也能再當別人的基底。
 - **列的內容（插槽）**：列首（展開鈕）、列身、列尾（徽章或狀態）三塊，子樣式可以換掉其中任何一塊，沒換的用預設。
 - **預設樣式＝每個地方現在的樣子**：三個子類的預設外觀不同（主題大綱用圖主題的顏色、牌組樹與卡片清單用網站的樣式），所以每個子類有自己的預設樣式值與預設列內容，「卡片樣式」再覆寫它們。驗收時逐項對照現在的畫面（§7）。
 
@@ -80,7 +80,7 @@ OutlineList（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改
 - 動畫長度與曲線放在樣式的 `motion`；`prefers-reduced-motion` 時不動畫。
 - 沒展開過的子項目不畫；展開過的收起後留著，收起才有動畫。
 - 第一次畫面（例如從卡片按上一頁回來）不播動畫，直接以記下的展開狀態畫出來，再捲回原位。
-- `visibleRows` 不再用來畫列，保留給鍵盤上下移動焦點時算下一列。
+- `visibleRows` 不再用來畫列，保留在基底（之後若做鍵盤上下移動焦點可用）。第一版沒有做鍵盤上下移動：現在的三個地方都沒有，照「預設和現在一樣」不加。
 
 ### D4 互動由子類決定，基底只回報
 
@@ -110,7 +110,7 @@ OutlineList（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改
 
 - 只在卡片頁疊成一欄時生效。點卡片用 `navigate` 進到看卡畫面（網址帶 `card=`，瀏覽器歷史多一筆）。
 - **像打開 Anki 一樣佔滿整個螢幕**：看卡畫面蓋在整個網站上（`position: fixed`、`inset: 0`、高度 `100dvh`），網站外框（側欄、頂端列）與卡片頁的頁首、條件列、清單都不顯示；只留卡面需要的操作（翻面、播音等，照卡面面板現有的），卡面內部自己捲動。清單在底下保持掛著，所以返回時不用重畫、位置自然還在。
-- 不加返回按鈕以外的外框；返回靠右滑手勢與瀏覽器返回鍵（和 `/graph` 的做法一致），畫面角落留一個小的返回鈕給沒有手勢的瀏覽器。
+- 不另外加返回按鈕：返回靠右滑手勢與瀏覽器返回鍵（和 `/graph` 的做法一致，Q2 of `graph_mobile_trilingual`）。
 - 返回（右滑手勢、返回鍵）回到清單：展開狀態與捲動位置沿用 `/graph` 已有的記憶做法。
 - 從別處帶著 `card=` 直接進卡片頁（例如 `/graph` 點卡片跳過來）時，手機上一樣直接顯示看卡畫面，返回就回到原本的頁面。
 - 電腦（並排）完全照舊：右欄顯示，換卡用 `replace`，不多加歷史。
@@ -127,7 +127,7 @@ OutlineList（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改
 
 | 檔案 | 改動 |
 |---|---|
-| `src/features/outline/`（新） | `OutlineList`（巢狀畫法、展開區塊、全部展開、載入更多、鍵盤、長按）；`OutlineStyle`／`defineOutlineStyle`；由 graph-views 搬入 `buildOutline` 等純函式、`treeListState`、`longPress` |
+| `src/features/outline/`（新） | `OutlineTree`（巢狀畫法）、`OutlineExpand`（展開區塊與動畫）、`OutlineChevron`、`useScrollMemory`、`defineStyle`；由 graph-views 搬入 `visibleRows`／`expandableIds` |
 | `eslint.config.js` | 新模組套隔離規則；graph-views 允許 import `@/features/outline` |
 | `features/graph-views/engines/topic-tree/render/TopicTreeList.tsx` | 改成基底＋主題樹資料；預設樣式＝現在的外觀 |
 | `src/components/shared/DeckTreePanel.tsx` | 展開與列的結構改用基底；牌組操作留在它自己 |
@@ -141,13 +141,14 @@ OutlineList（基底＝現在的 TopicTreeList 搬出來、把寫死的部分改
 
 | 檔案 | 改動 |
 |---|---|
-| `app/services/card_browse_service.py`、`app/schemas/` | 卡片摘要多回傳 `status` |
-| `app/services/task_handlers/speaking_trilingual_handler.py` | 樹狀圖譜的卡片節點多帶 `status` |
+| `app/services/study_status.py`（新） | queue → 學習狀態的換算，關聯圖譜、主題樹、卡片清單共用（原本在 `relation_graph.py`） |
+| `app/services/card_browse_service.py`、`app/schemas/` | 卡片摘要多回傳 `status`（`AnkiCardInfo` 多讀 `queue`） |
+| `app/services/task_handlers/speaking_trilingual_handler.py`、`topic_tree.py` | 樹狀圖譜的卡片節點多帶 `status` |
 
 ### 測試
 
-- `OutlineList`：展開、收起、全部展開會回報狀態；沒展開過的子項目不畫；第一次畫面不播動畫；鍵盤上下移動焦點。
-- `defineOutlineStyle`：只覆寫指定的欄位，其餘沿用基底；巢狀物件深層合併。
+- 基底：`visibleRows`／`expandableIds` 的單元測試；展開動畫、沒展開過的子項目不畫、第一次畫面不播動畫以瀏覽器實測（P1）。
+- `defineStyle`：只覆寫指定的欄位，其餘沿用基底；巢狀物件深層合併。
 - 偏好設定：讀到壞掉或缺項的設定時補 `default`；依版面模式取到對應裝置的樣式。
 - 卡片清單：卡片樣式下三語牌組用主題樹、有搜尋時改平面；預設樣式照舊。
 - 卡片頁：電腦點卡片右欄顯示（網址 `replace`）；手機點卡片進看卡畫面（歷史多一筆），返回後展開狀態與捲動位置不變。
