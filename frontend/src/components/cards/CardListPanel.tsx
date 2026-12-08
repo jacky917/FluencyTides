@@ -7,10 +7,11 @@ import { useDeckStatus } from '../../hooks/useDeckStatus'
 import { useRevealSelected } from '../../hooks/useRevealSelected'
 import { retryTransient } from '../../lib/apiError'
 import { searchableHandlers, selectHandler, type FieldSearchState } from '../../lib/fieldSearch'
-import { BROWSE_PAGE_SIZE, browseNoteTypes } from '../../lib/cardBrowse'
+import { BROWSE_PAGE_SIZE, browseNoteTypes, topicTreeHandler } from '../../lib/cardBrowse'
 import { cardPreview } from '../../lib/cardFields'
 import { relativeDeckPath } from '../../lib/deckTree'
 import { TINT_PRESSED_OUTLINE } from '../../lib/interactionStyles'
+import type { OutlineStyleId } from '../../lib/outlineStyles'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { Card, CardContent, CardHeader } from '../ui/card'
@@ -52,6 +53,12 @@ export const DEFAULT_CARD_LIST_STYLE: Readonly<CardListStyle> = Object.freeze({
 export const CARDS_CARD_LIST_STYLE: Readonly<CardListStyle> = defineStyle(DEFAULT_CARD_LIST_STYLE, {
   showStatus: true,
   topicTree: true,
+})
+
+/** 每個大綱樣式代號對應的卡片清單樣式（新增代號時編譯器會要求補上）。The card list style of each style id. */
+export const CARD_LIST_STYLES: Readonly<Record<OutlineStyleId, Readonly<CardListStyle>>> = Object.freeze({
+  default: DEFAULT_CARD_LIST_STYLE,
+  cards: CARDS_CARD_LIST_STYLE,
 })
 
 /** 清單的一項（共用大綱的項目）。A card list item of the shared outline. */
@@ -104,7 +111,10 @@ interface CardListPanelProps {
  * → 牌組條件列（卡片類型、筆記類型、層數，與知識圖譜共用）→ 欄位搜尋（卡片類型開放時）→ Anki 語法 → 張數。
  * 清單每張顯示完整文字，放不下兩行時才由 CSS 截斷；「＋」在右欄打開建卡表單
  * （`docs/archive/card_list_create_FEAT_2026-10-30.md` D6）。
- * The card list panel with the shared scope bar, field search, Anki search and paging.
+ * 「卡片」樣式（`style`，`outline_shared_component` D5、D8）列尾畫學習狀態；三語牌組沒有搜尋條件時改用
+ * {@link CardTopicTree} 照主題層級排，主題樹讀不到時可改看平面清單。
+ * The card list panel with the shared scope bar, field search, Anki search and paging; the cards style adds
+ * study status dots and lists tree handlers as their topic tree.
  * @returns 面板 JSX。Panel JSX.
  */
 export function CardListPanel({
@@ -140,16 +150,19 @@ export function CardListPanel({
   const cardType = cardTypes.find((h) => h.name === fieldSearch.handler)
   const noteTypes = browseNoteTypes(cardType?.note_types, noteType)
   const searchable = searchableHandlers(handlers).find((h) => h.name === cardType?.name)
-  // 卡片樣式下，主題樹的卡片類型沒有搜尋條件時照主題層級排（層數設定不適用：樹一次列出全部、在列內展開）
-  const treeHandler =
-    style.topicTree && !search && cardType?.capabilities.graph.layout === 'tree' ? cardType.name : null
+  // 卡片樣式下，主題樹的卡片類型沒有搜尋條件時照主題層級排（層數設定不適用：樹一次列出全部、在列內展開）。
+  // 主題樹讀不到時使用者可以改看平面清單：記下是哪個範圍，換牌組或卡片類型後再試主題樹
+  const treeCandidate = topicTreeHandler(style.topicTree, search, cardType)
+  const treeKey = `${treeCandidate}|${deck ?? ''}|${noteTypes?.join(',') ?? ''}`
+  const [flatFallback, setFlatFallback] = useState<string | null>(null)
+  const treeHandler = flatFallback === treeKey ? null : treeCandidate
 
   const { data, isPending, isError, error, isFetching } = useQuery({
     queryKey: ['cards', deck, search, page, noteTypes ?? null, depth],
     queryFn: () =>
       FluencyTidesAPI.browseCards({ deck: deck ?? undefined, q: search, page, pageSize: BROWSE_PAGE_SIZE, noteTypes, depth }),
     placeholderData: (previous) => previous,
-    // 記住了卡片類型時，等卡片類型讀到（或讀取失敗）才查，免得先閃一次沒篩的清單
+    // 記住了卡片類型時，等卡片類型讀到（或讀取失敗）才查，免得先閃一次沒篩的清單；照主題樹排時不查平面清單
     enabled: (!fieldSearch.handler || handlers !== undefined || handlersFailed) && treeHandler === null,
     // 搜尋語法錯誤（400）重試也沒用；只在連線中斷或 5xx 時重試一次
     retry: retryTransient,
@@ -271,7 +284,7 @@ export function CardListPanel({
       <CardContent className="space-y-2 text-sm">
         {treeHandler !== null ? (
           <CardTopicTree
-            key={`${treeHandler}|${deck ?? ''}|${noteTypes?.join(',') ?? ''}`}
+            key={treeKey}
             handler={treeHandler}
             deck={deck}
             noteType={noteType && cardType?.note_types.includes(noteType) ? noteType : null}
@@ -280,6 +293,7 @@ export function CardListPanel({
             onDeck={onDeck}
             motion={style.motion}
             indentPx={style.indentPx}
+            onFallback={() => setFlatFallback(treeKey)}
           />
         ) : isPending ? (
           <div className="space-y-2">

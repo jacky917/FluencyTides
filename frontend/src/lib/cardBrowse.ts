@@ -58,28 +58,74 @@ export interface BrowseParams {
    */
   creating: boolean
   /**
-   * 手機上點卡片打開的全螢幕看卡畫面（`view=card`，`outline_shared_component` D7）。只在疊成一欄時有效；
-   * 不記進瀏覽位置，回到頁面時不會直接蓋住清單。
-   * Whether the card was opened in the phone's full-screen view; not remembered.
+   * 網址要求全螢幕看卡畫面（`view=card`，`outline_shared_component` D7）。這只是網址上的旗標：實際開不開
+   * 還要看版面與有沒有選卡，見 {@link showsFullCardView}。不記進瀏覽位置，回到頁面時不會直接蓋住清單。
+   * Whether the URL asks for the phone's full-screen view; see {@link showsFullCardView}. Not remembered.
    */
-  fullView: boolean
+  fullViewRequested: boolean
 }
 
-/** 全螢幕看卡畫面的網址參數與值。The URL parameter of the full-screen card view. */
+/** 全螢幕看卡畫面的網址參數名。The URL parameter of the full-screen card view. */
 export const CARD_VIEW_PARAM = 'view'
 /** `CARD_VIEW_PARAM` 的值。Its value. */
 export const CARD_VIEW_FULL = 'card'
 
 /**
  * 卡片頁的網址加上全螢幕看卡的標記（手機上從圖譜跳過來時）。Marks a card page URL for the full-screen view.
- * @param url - 卡片頁的網址（`/cards?...`）。The card page URL.
+ * @param url - 卡片頁的網址（`/cards?...`，可帶 `#`）。The card page URL.
  * @returns 加上標記的網址。The marked URL.
  */
 export function withCardFullView(url: string): string {
-  const [path, query = ''] = url.split('?')
-  const params = new URLSearchParams(query)
-  params.set(CARD_VIEW_PARAM, CARD_VIEW_FULL)
-  return `${path}?${params.toString()}`
+  // 用 URL 解析，`#` 與多出來的 `?` 都照規則處理；基底只是為了能解析相對網址
+  const parsed = new URL(url, 'http://localhost')
+  parsed.searchParams.set(CARD_VIEW_PARAM, CARD_VIEW_FULL)
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`
+}
+
+/** {@link showsFullCardView} 的參數。The inputs of {@link showsFullCardView}. */
+export interface FullCardViewState {
+  /** 版面疊成一欄（手機）。Whether the layout is stacked. */
+  stacked: boolean
+  /** 網址要求全螢幕（`view=card`）。Whether the URL asks for it. */
+  fullViewRequested: boolean
+  /** 選取的卡片。The selected card. */
+  cardId: number | null
+  /** 建卡畫面開著。Whether the create form is open. */
+  creating: boolean
+}
+
+/**
+ * 要不要顯示全螢幕看卡畫面（D7）：疊成一欄、網址要求、有選卡、建卡畫面沒開著時才顯示。版面模式還沒量到
+ * 時呼叫端傳 `stacked: false`，不顯示。電腦（並排）帶著 `view=card` 也不顯示。
+ * Whether to show the full-screen card view: stacked, requested, a card selected and not creating.
+ * @param state - 見 {@link FullCardViewState}。See {@link FullCardViewState}.
+ * @returns 顯示時為 true。True to show it.
+ */
+export function showsFullCardView({ stacked, fullViewRequested, cardId, creating }: FullCardViewState): boolean {
+  return stacked && fullViewRequested && cardId !== null && !creating
+}
+
+/** {@link topicTreeHandler} 看的卡片類型欄位。The card type fields {@link topicTreeHandler} reads. */
+export interface TopicTreeCardType {
+  name: string
+  capabilities: { graph: { layout?: string } }
+}
+
+/**
+ * 卡片清單要不要照主題樹排（`outline_shared_component` D5）：樣式要求、沒有搜尋條件（含欄位搜尋組成的
+ * 語句）、卡片類型的圖是樹狀時，回傳那個卡片類型（handler）的名稱。
+ * The handler whose topic tree lists the cards, or null for the flat list.
+ * @param topicTree - 樣式是否要求主題樹。Whether the style asks for it.
+ * @param search - 目前的 Anki 搜尋語句（欄位搜尋也會組成它）。The current search.
+ * @param cardType - 選取的卡片類型；沒有選時為 undefined。The selected card type.
+ * @returns handler 名稱，或 null（平面清單）。The handler name, or null.
+ */
+export function topicTreeHandler(
+  topicTree: boolean,
+  search: string,
+  cardType: TopicTreeCardType | undefined,
+): string | null {
+  return topicTree && search === '' && cardType?.capabilities.graph.layout === 'tree' ? cardType.name : null
 }
 
 /** 卡面的正面或背面。A card face. */
@@ -115,7 +161,7 @@ export function parseBrowseParams(params: URLSearchParams): BrowseParams {
     side: params.get('side') === 'answer' ? 'answer' : 'question',
     trail: parseTrail(params.get('trail')),
     creating: params.get('new') === '1',
-    fullView: params.get(CARD_VIEW_PARAM) === CARD_VIEW_FULL,
+    fullViewRequested: params.get(CARD_VIEW_PARAM) === CARD_VIEW_FULL,
   }
 }
 
@@ -183,7 +229,8 @@ export function isDashboardEntry(params: URLSearchParams): boolean {
 
 /**
  * 要記下來的瀏覽位置（下次從側邊欄回到這頁時恢復）：牌組、搜尋、頁碼、選取的卡片與正反面；
- * 跳轉紀錄與建卡畫面（`new`）只對這一輪瀏覽有意義，不記。參數依固定順序排列，同樣的位置得到同樣的字串。
+ * 跳轉紀錄與建卡畫面（`new`）只對這一輪瀏覽有意義，不記；全螢幕看卡（`view`）也不記，回到頁面時不會一進來
+ * 就蓋住清單。參數依固定順序排列，同樣的位置得到同樣的字串。
  * The browse position to remember, without the jump trail, in a stable order.
  * @param params - 目前的網址參數。The URL parameters.
  * @returns 參數字串（沒有位置時為空字串）。The query string, or ''.

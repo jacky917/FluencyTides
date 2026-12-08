@@ -2,25 +2,22 @@
  * 大綱共用的展開區塊（`docs/wip/outline_shared_component_FEAT_2026-12-08.md` D3）：子項目整塊用 CSS grid 的
  * `grid-template-rows: 0fr ↔ 1fr` 過渡高度並淡入淡出，不用量高度。
  *
- * - 沒展開過的內容不畫（深的樹不會一開始就畫幾百列）；展開過的收起後留著，收起才有動畫。
+ * - 收起著的內容不畫（深的樹不會一開始就畫幾百列）：收起時等動畫播完才拿掉，所以收起也看得到動畫。
+ *   看不見的列不在頁面上，「找選取的列」（`aria-current`）也就不會找到收起著的列。
  * - 一開始就是展開的（例如回到頁面時照記下的狀態）直接畫出來，不播動畫。
- * - 收起時內容設成 `inert`：鍵盤與螢幕報讀不會進到看不見的列。
+ * - 收起的動畫進行中內容設成 `inert`：鍵盤與螢幕報讀不會進到正在消失的列。
  * - 只在收起與動畫進行中裁掉超出的部分，平常不裁（焦點框不會被切掉）。
- * - 系統設定減少動態效果時不動畫（`motion-reduce`）。
+ * - 系統設定減少動態效果時不動畫（{@link useMotionDuration}）。
  *
  * The shared expand region of the outline: animates its height with a grid row transition.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { OutlineMotion } from './style'
+import { useMotionDuration } from './useReducedMotion'
 
-/** 動畫結束後多等一點才取消裁切（計時器與畫面更新不完全同步）。Extra wait before unclipping. */
-const CLIP_RELEASE_SLACK_MS = 50
-
-/** 系統是否設定減少動態效果。Whether the system asks for reduced motion. */
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-}
+/** 動畫結束後多等一點才取消裁切、拿掉內容（計時器與畫面更新不完全同步）。Extra wait after the motion. */
+const MOTION_SLACK_MS = 50
 
 /** {@link OutlineExpand} 的 props。Props of {@link OutlineExpand}. */
 export interface OutlineExpandProps {
@@ -40,7 +37,8 @@ export interface OutlineExpandProps {
  * @returns 區塊 JSX。The region JSX.
  */
 export function OutlineExpand({ open, motion, children, className }: OutlineExpandProps) {
-  // 展開過才畫內容；之後一直留著，收起才看得到動畫
+  const duration = useMotionDuration(motion)
+  // 展開著或收起動畫還沒播完時畫內容
   const [mounted, setMounted] = useState(open)
   // 動畫進行中（或收起著）時裁掉超出的部分
   const [clipping, setClipping] = useState(!open)
@@ -55,22 +53,18 @@ export function OutlineExpand({ open, motion, children, className }: OutlineExpa
       first.current = false
       return
     }
-    if (!open) {
-      setClipping(true)
-      return
-    }
-    // 展開：動畫播完才不裁。用計時器而不是 transitionend：減少動態效果時沒有過渡，不會有那個事件
-    const duration = prefersReducedMotion() ? 0 : motion.durationMs
-    if (duration <= 0) {
-      setClipping(false)
-      return
-    }
+    // 收起：動畫播完才拿掉內容；展開：動畫播完才不裁。用計時器而不是 transitionend：不動畫時沒有那個事件
+    const settle = open ? () => setClipping(false) : () => setMounted(false)
     setClipping(true)
-    const timer = window.setTimeout(() => setClipping(false), duration + CLIP_RELEASE_SLACK_MS)
+    if (duration <= 0) {
+      settle()
+      return
+    }
+    const timer = window.setTimeout(settle, duration + MOTION_SLACK_MS)
     return () => window.clearTimeout(timer)
-  }, [open, motion.durationMs])
+  }, [open, duration])
 
-  // 收起時內容不能聚焦（React 18 不認得 inert 屬性，直接設在元素上）
+  // 收起時（動畫進行中）內容不能聚焦（React 18 不認得 inert 屬性，直接設在元素上）
   useEffect(() => {
     if (outer.current) outer.current.inert = !open
   }, [open])
@@ -78,14 +72,13 @@ export function OutlineExpand({ open, motion, children, className }: OutlineExpa
   return (
     <div
       ref={outer}
-      className="motion-reduce:transition-none"
       style={{
         display: 'grid',
         gridTemplateRows: open ? '1fr' : '0fr',
         opacity: open ? 1 : 0,
         transition:
-          motion.durationMs > 0
-            ? `grid-template-rows ${motion.durationMs}ms ${motion.easing}, opacity ${motion.durationMs}ms ${motion.easing}`
+          duration > 0
+            ? `grid-template-rows ${duration}ms ${motion.easing}, opacity ${duration}ms ${motion.easing}`
             : undefined,
       }}
     >

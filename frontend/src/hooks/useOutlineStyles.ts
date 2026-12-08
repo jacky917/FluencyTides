@@ -18,14 +18,14 @@ const OUTLINE_STYLES_KEY = 'pref_outline_styles'
  * @returns 設定值與設定某一格的函式。The settings and a setter for one cell.
  */
 export function useOutlineStyleSettings() {
-  const [stored, setStored] = useLocalStorage<OutlineStyleSettings>(
-    OUTLINE_STYLES_KEY,
-    DEFAULT_OUTLINE_STYLE_SETTINGS as OutlineStyleSettings,
-  )
+  // 存下來的值還沒驗證過（可能被改壞、或是舊版本的），型別照實寫 unknown，讀出一律經過 sanitize
+  const [stored, setStored] = useLocalStorage<unknown>(OUTLINE_STYLES_KEY, DEFAULT_OUTLINE_STYLE_SETTINGS)
   const settings = sanitizeOutlineStyleSettings(stored)
-  const setStyle = (page: OutlinePage, device: OutlineDevice, style: OutlineStyleId) =>
-    setStored({ ...settings, [page]: { ...settings[page], [device]: style } })
-  const reset = () => setStored(DEFAULT_OUTLINE_STYLE_SETTINGS as OutlineStyleSettings)
+  const setStyle = (page: OutlinePage, device: OutlineDevice, style: OutlineStyleId) => {
+    const next: OutlineStyleSettings = { ...settings, [page]: { ...settings[page], [device]: style } }
+    setStored(next)
+  }
+  const reset = () => setStored(DEFAULT_OUTLINE_STYLE_SETTINGS)
   return { settings, setStyle, reset }
 }
 

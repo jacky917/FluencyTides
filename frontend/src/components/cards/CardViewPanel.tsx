@@ -54,6 +54,11 @@ interface CardViewPanelProps {
    * Scrolls back to this card in the list when stacked; the button shows only when given.
    */
   onBackToList?: () => void
+  /**
+   * 讀不到卡片時在錯誤訊息下方顯示「回到清單」（手機全螢幕看卡畫面沒有其他出口）；省略則不顯示。
+   * Shown under the error as「回到清單」when the card cannot be loaded; for views with no other way out.
+   */
+  onLeaveOnError?: () => void
   /** 筆記被刪除後。Called after the note is deleted. */
   onDeleted: () => void
 }
@@ -103,6 +108,7 @@ export function CardViewPanel({
   onBrowse,
   onBack,
   onBackToList,
+  onLeaveOnError,
   onDeleted,
 }: CardViewPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null)
@@ -313,7 +319,15 @@ export function CardViewPanel({
         contentClassName="px-3 pb-3"
       >
         {isError ? (
-          <ErrorNote title="無法載入卡片" error={error} />
+          <div className="space-y-2">
+            <ErrorNote title="無法載入卡片" error={error} />
+            {onLeaveOnError && (
+              <Button size="sm" variant="outline" onClick={onLeaveOnError}>
+                <ArrowUp className="h-4 w-4" />
+                回到清單
+              </Button>
+            )}
+          </div>
         ) : shown === null ? (
           <Skeleton className="h-60 w-full" />
         ) : (

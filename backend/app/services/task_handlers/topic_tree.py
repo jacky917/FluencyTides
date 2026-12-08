@@ -50,15 +50,15 @@ class TreeCard:
             可用的標題（``trilingual_title.usable_title``），沒有時為 ``None``
         prompt: the prompt text, HTML removed
             情境提示（已去掉 HTML）
-        status: the study status of the note's first card
-            筆記第一張卡的學習狀態
+        status: the study status of the note's first card; ``None`` when unknown
+            筆記第一張卡的學習狀態；未知時為 ``None``
     """
 
     note_id: int
     deck: str
     title: str | None
     prompt: str
-    status: StudyStatus = "new"
+    status: StudyStatus | None
 
     @property
     def label(self) -> str:

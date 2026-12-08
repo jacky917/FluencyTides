@@ -57,6 +57,12 @@ export default tseslint.config(
  * import strings (no resolution), so one config per directory depth is
  * generated; each carries the full option set because flat config replaces
  * rule options rather than merging them.
+ *
+ * @param {string} feature - 模組資料夾名（`src/features/<feature>`）。The module folder.
+ * @param {string[]} allowed - 可以 import 的模組（含自己）。只認 `@/features/<模組>` 別名：相對路徑一爬出
+ *   模組資料夾就擋，即使目標模組在清單內，跨模組請用別名。Modules it may import, by `@/features/` alias only.
+ * @param {number} [maxDepth] - 產生規則的最深資料夾層數。The deepest folder level to cover.
+ * @returns {import('eslint').Linter.Config[]} 每個深度一份設定。One config per depth.
  */
 function featureIsolation(feature, allowed, maxDepth = 8) {
   const message = `${feature} 模組不得依賴網站（API、頁面、hooks、元件、lib、types、路由）；資料由 props 傳入、互動以 callback 回報。`

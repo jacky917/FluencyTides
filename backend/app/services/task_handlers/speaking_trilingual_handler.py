@@ -51,6 +51,7 @@ from app.core.exceptions import (
 from app.infrastructure.anki.json_modifier import AnkiJsonFieldManager
 from app.infrastructure.anki.search import note_types_query
 from app.services import speaking_trilingual_generate as generate_service
+from app.services.study_status import status_by_note
 from app.services.task_handlers.base import BaseHandler, clean_html, field_value
 from app.services.task_handlers.capabilities import (
     CreateCapability,
@@ -483,7 +484,6 @@ class SpeakingTrilingualHandler(BaseHandler):
             InvalidNoteQueryError: if ``label_field`` is given, or ``note_type`` is not this handler's
                 若帶了 ``label_field``，或 ``note_type`` 不歸這個 handler
         """
-        from app.services.study_status import status_by_note
         from app.services.task_handlers.topic_tree import TreeCard, build_graph
 
         if label_field is not None:
@@ -494,15 +494,17 @@ class SpeakingTrilingualHandler(BaseHandler):
         notes = await card_service.anki_client.get_notes_info(note_ids) if note_ids else []
         first_cards = [note.cards[0] for note in notes if note.cards]
         cards_info = await card_service.anki_client.get_cards_info(first_cards) if first_cards else []
-        deck_of = {info["note"]: info["deckName"] for info in cards_info if isinstance(info, dict)}
-        status_of = status_by_note([info for info in cards_info if isinstance(info, dict)])
+        # 搜尋與讀取之間被刪的卡回傳空物件，沒有 note，略過；學習狀態取自同一次 cardsInfo，不多打 Anki
+        infos = [info for info in cards_info if isinstance(info, dict) and "note" in info]
+        deck_of = {info["note"]: info["deckName"] for info in infos}
+        status_of = status_by_note(infos)
         tree_cards = [
             TreeCard(
                 note_id=note.noteId,
                 deck=str(deck_of[note.noteId]),
                 title=usable_title(clean_html(field_value(note.fields, TITLE_FIELD))),
                 prompt=clean_html(field_value(note.fields, "Prompt")).strip(),
-                status=status_of.get(note.noteId, "new"),
+                status=status_of.get(note.noteId),
             )
             for note in notes
             if note.noteId in deck_of

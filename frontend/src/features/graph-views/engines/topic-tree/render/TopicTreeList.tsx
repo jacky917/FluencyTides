@@ -3,12 +3,12 @@
  * 手機上比圖好讀好點。建在共用的大綱基底上（`@/features/outline`，`outline_shared_component` D2）：巢狀畫法、
  * 展開動畫、捲動記憶來自基底，這裡只加主題樹的資料、列與點擊規則。
  *
- * 每列三個區域（D4，和圖一樣）：左側 ▸ 在列內展開／收起（只是畫面狀態，不換牌組）；列身點一下＝卡片頁、
+ * 每列三個區域（graph_mobile D4，和圖一樣）：左側 ▸ 在列內展開／收起（只是畫面狀態，不換牌組）；列身點一下＝卡片頁、
  * 長按或右鍵＝卡片詳情（分類牌組沒有卡，點列身＝進入）；右側數字徽章「3 ›」＝進入子牌組。根節點是主題卡時
  * 在最上面多一列。
  *
  * 展開狀態與捲動位置由呼叫端記（`initialOpen`／`onOpenChange`、`initialScrollTop`／`onScrollChange`），換牌組時
- * 呼叫端用 `key` 重新掛載這個元件，從那個牌組記下的狀態開始（D7）。顏色取自圖主題，背景圖不套到清單；
+ * 呼叫端用 `key` 重新掛載這個元件，從那個牌組記下的狀態開始（graph_mobile D7）。顏色取自圖主題，背景圖不套到清單；
  * 尺寸與動畫取自 `style`（預設 {@link DEFAULT_TOPIC_LIST_STYLE}＝原本的樣子）。
  *
  * The outline list of a topic tree, built on the shared outline base: one row per card with an in-row toggle,
@@ -37,6 +37,7 @@ import type { GraphTheme } from '../../../core/theme'
 import { useLongPress } from '../../../core/useLongPress'
 import { badgeText, enterDeck, tapAction } from '../core/layout'
 import { buildOutline, topicNodeId, type TopicOutlineItem } from '../core/outline'
+import { TOPIC_STATUS_LABELS, isTopicStudyStatus } from '../core/status'
 import type { TopicTreeData, TopicTreeNode } from '../core/types'
 import { treeColors } from './TopicTreeGraph'
 
@@ -79,9 +80,6 @@ export const CARDS_TOPIC_LIST_STYLE: Readonly<TopicListStyle> = defineStyle(DEFA
   showStatus: true,
 })
 
-/** 學習狀態的文字（和網站 `lib/studyStatus.ts` 相同；引擎不 import 網站）。The study status labels. */
-const STATUS_LABELS: Readonly<Record<string, string>> = { new: '新卡', learning: '學習中', review: '複習', suspended: '暫停' }
-
 /** {@link TopicTreeList} 的 props。Props of {@link TopicTreeList}. */
 export interface TopicTreeListProps {
   /** 樹狀圖譜（和圖同一份）。The tree graph. */
@@ -112,7 +110,7 @@ export interface TopicTreeListProps {
   onScrollChange?: (scrollTop: number) => void
 }
 
-/** 列首展開鈕的寬度（px）；沒有子項目的列留同寬的空白，框才對齊。The toggle width. */
+/** 列首展開鈕的寬度（px）。The toggle width. */
 const TOGGLE_WIDTH_PX = 32
 
 /**
@@ -153,7 +151,7 @@ export function TopicTreeList({
     changeOpen(next)
   }
 
-  // 捲動位置（D7）：資料畫出來後回到記下的位置；捲動停下來時回報，卸載（例如跳到卡片頁）時再回報一次
+  // 捲動位置（graph_mobile D7）：見 useScrollMemory
   const scroll = useScrollMemory(initialScrollTop, onScrollChange)
 
   // 長按與右鍵：同一時間只會按住一列，記下按的是哪張卡（分類牌組為 null，長按不算、放開照常進入）
@@ -211,7 +209,10 @@ export function TopicTreeList({
       fontFamily: font,
     }
     const title = node.label ?? node.id
-    const statusLabel = style.showStatus && node.status ? STATUS_LABELS[node.status] : undefined
+    // 學習狀態：認得的狀態、而且主題有那個顏色才畫（不然色點透明，螢幕閱讀器卻讀得到）
+    const status = style.showStatus && isTopicStudyStatus(node.status) ? node.status : null
+    const statusColor = status ? theme.colors[`status-${status}`] : undefined
+    const statusLabel = status && statusColor ? TOPIC_STATUS_LABELS[status] : undefined
     const action = node.note_id
       ? `${title}：點一下看卡片，長按或右鍵看詳情`
       : enterDeck(node)
@@ -255,7 +256,7 @@ export function TopicTreeList({
             <span className="flex shrink-0 items-center" title={statusLabel}>
               <span
                 className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: theme.colors[`status-${node.status}`] }}
+                style={{ backgroundColor: statusColor }}
                 aria-hidden
               />
               <span className="sr-only">{statusLabel}</span>

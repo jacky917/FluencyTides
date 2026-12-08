@@ -9,12 +9,13 @@ The deck layout follows the plan's example (``docs/wip/trilingual_topic_tree_FEA
 
 import pytest
 
+from app.services.study_status import StudyStatus
 from app.services.task_handlers.topic_tree import PROMPT_LABEL_LENGTH, TreeCard, build_graph
 
 ROOT = "口說三語"
 
 
-def card(nid: int, deck: str, title: str | None, prompt: str = "p", status: str = "new") -> TreeCard:
+def card(nid: int, deck: str, title: str | None, prompt: str = "p", status: StudyStatus | None = "new") -> TreeCard:
     return TreeCard(note_id=nid, deck=deck, title=title, prompt=prompt, status=status)
 
 
@@ -200,6 +201,18 @@ def test_handler_nodes_carry_the_study_status():
     nodes = _by_id(_read(service, f"{ROOT}::婉拒加班"))
 
     assert [nodes[key]["status"] for key in ("root", "n:2", "n:3")] == ["review", "learning", "new"]
+
+
+def test_handler_skips_cards_deleted_between_search_and_read():
+    """搜尋與讀取之間被刪的卡，cardsInfo 回空物件：略過那則筆記，其餘照常。"""
+    notes = [_note(1, "婉拒加班"), _note(2, "婉拒主管")]
+    service = _card_service(notes, {1: ROOT})
+    service.anki_client.get_cards_info.return_value = [{"note": 1, "deckName": ROOT, "queue": 2}, {}]
+
+    nodes = _by_id(_read(service, ROOT))
+
+    assert "n:2" not in nodes
+    assert nodes["n:1"]["status"] == "review"
 
 
 def test_build_graph_puts_the_status_on_card_nodes_only():

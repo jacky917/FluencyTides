@@ -27,10 +27,10 @@ export interface TopicTreeNode {
   /** 卡片的情境提示。The card's prompt. */
   prompt?: string
   /**
-   * 卡片的學習狀態：`new`、`learning`、`review`、`suspended`（和網站的 `GraphNode.status` 一樣是字串）。
-   * The card's study status.
+   * 卡片的學習狀態（API 給的原始值；用 `isTopicStudyStatus` 判斷後才用）。牌組節點沒有；Anki 的 queue 不明時為
+   * null。The card's raw study status: check it with `isTopicStudyStatus`; null when unknown.
    */
-  status?: string
+  status?: string | null
   /** 同一層有標題相同的卡，這張不擁有子牌組。Shares its title with an earlier card. */
   duplicate_title?: boolean
 }

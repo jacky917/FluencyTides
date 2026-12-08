@@ -12,6 +12,7 @@ import { ChevronRight } from 'lucide-react'
 import { OutlineExpand } from './OutlineExpand'
 import type { OutlineMotion } from './style'
 import type { OutlineItem } from './tree'
+import { useMotionDuration } from './useReducedMotion'
 
 /** 畫一項時的狀態。The state of an item being drawn. */
 export interface OutlineItemState {
@@ -26,7 +27,7 @@ export interface OutlineItemState {
 /** {@link OutlineTree} 的 props。Props of {@link OutlineTree}. */
 export interface OutlineTreeProps<N> {
   items: readonly OutlineItem<N>[]
-  /** 取項目 id（React 的 key、展開狀態的鍵）。Gets an item's id. */
+  /** 取項目 id（React 的 key、展開狀態的鍵），整棵樹內不可重複。Gets an item's id, unique in the tree. */
   getId: (node: N) => string
   /** 某一項是否展開。Whether an item is open. */
   isOpen: (id: string) => boolean
@@ -100,17 +101,18 @@ export interface OutlineChevronProps {
 }
 
 /**
- * 展開鈕的箭頭：展開時轉 90 度，速度與展開區塊相同。The expand chevron, turning with the region's motion.
+ * 展開鈕的箭頭：展開時轉 90 度，速度與展開區塊相同（減少動態效果時不轉動畫）。The expand chevron, turning with the region's motion.
  * @param props - 見 {@link OutlineChevronProps}。See {@link OutlineChevronProps}.
  * @returns 圖示 JSX。The icon JSX.
  */
 export function OutlineChevron({ open, motion, className }: OutlineChevronProps) {
+  const duration = useMotionDuration(motion)
   return (
     <ChevronRight
-      className={`motion-reduce:transition-none ${className ?? ''}`}
+      className={className}
       style={{
         transform: open ? 'rotate(90deg)' : undefined,
-        transition: motion.durationMs > 0 ? `transform ${motion.durationMs}ms ${motion.easing}` : undefined,
+        transition: duration > 0 ? `transform ${duration}ms ${motion.easing}` : undefined,
       }}
       aria-hidden
     />

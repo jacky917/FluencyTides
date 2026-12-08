@@ -120,7 +120,7 @@ class RelationGraphMixin(BaseHandler):
                 "translation": clean_html(field_value(fields, self.GRAPH.subtitle)),
                 "pos": clean_html(field_value(fields, self.GRAPH.pos)),
                 "note_id": note.noteId,
-                "status": status_by_note_id.get(note.noteId, "new"),
+                "status": status_by_note_id.get(note.noteId),
             }
 
         # 2. 關聯連線；另一端沒有筆記節點的，補一個幽靈節點。沒有筆記時不查關聯：

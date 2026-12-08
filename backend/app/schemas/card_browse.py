@@ -30,8 +30,8 @@ class CardSummary(BaseModel):
             卡片模板序號（0 起算）
         fields: field name mapped to raw value, in the note type's field order
             欄位名 → 原始值，依筆記類型的欄位順序
-        status: the study status, from the card's queue
-            學習狀態，由卡片的 queue 判斷
+        status: the study status, from the card's queue; ``None`` when the queue is unknown
+            學習狀態，由卡片的 queue 判斷；queue 不明時為 ``None``
     """
 
     card_id: int
@@ -40,7 +40,7 @@ class CardSummary(BaseModel):
     model_name: str
     ord: int
     fields: dict[str, str]
-    status: StudyStatus
+    status: StudyStatus | None
 
 
 class CardPage(BaseModel):

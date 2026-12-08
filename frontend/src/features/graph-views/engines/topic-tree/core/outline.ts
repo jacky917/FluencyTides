@@ -42,17 +42,14 @@ export function buildOutline(nodes: TopicTreeNode[], links: TopicTreeLink[], roo
     children.set(source, [...(children.get(source) ?? []), target])
   }
   const seen = new Set<string>([rootId])
-  const build = (id: string): TopicOutlineItem[] =>
-    (children.get(id) ?? [])
-      .filter((kid) => {
-        if (seen.has(kid)) return false
-        seen.add(kid)
-        return true
-      })
-      .map((kid) => ({ node: byId.get(kid)!, children: [] as TopicOutlineItem[] }))
-      .map((item) => {
-        item.children = build(item.node.id)
-        return item
-      })
+  const build = (id: string): TopicOutlineItem[] => {
+    // 先把這一層全部標成看過，再往下走：同一個節點出現在多處時，留最上層的那一處
+    const kids = (children.get(id) ?? []).filter((kid) => {
+      if (seen.has(kid)) return false
+      seen.add(kid)
+      return true
+    })
+    return kids.map((kid) => ({ node: byId.get(kid)!, children: build(kid) }))
+  }
   return { root, items: build(rootId) }
 }

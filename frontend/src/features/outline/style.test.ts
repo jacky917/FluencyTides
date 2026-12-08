@@ -37,5 +37,14 @@ describe('defineStyle', () => {
     expect(top.motion).toEqual({ durationMs: 0, easing: 'ease-out' })
     expect(top.colors.badge).toBe('red')
     expect(Object.isFrozen(top)).toBe(true)
+    expect(Object.isFrozen(top.motion)).toBe(true)
+    expect(Object.isFrozen(top.sizes)).toBe(true)
+  })
+
+  it('does not freeze the objects it was given', () => {
+    const sizes = [9]
+    defineStyle(base, { sizes })
+    expect(Object.isFrozen(sizes)).toBe(false)
+    expect(Object.isFrozen(base.colors)).toBe(false)
   })
 })

@@ -34,4 +34,6 @@ export {
   treeCamera,
 } from './core/layout'
 export type { TapAction, TreeCamera, TreeFraming, TreePosition, TreeSpacing } from './core/layout'
+export { TOPIC_STATUS_LABELS, isTopicStudyStatus } from './core/status'
+export type { TopicStudyStatus } from './core/status'
 export type { TopicTreeData, TopicTreeLink, TopicTreeNode } from './core/types'

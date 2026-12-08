@@ -17,22 +17,24 @@
  * 切換版面模式會重新掛載面板，所以面板的狀態（牌組展開、搜尋草稿、筆記欄位視窗）放在這一層；
  * 建卡表單的草稿本來就存在 sessionStorage，重新掛載也還在。
  *
- * 手機（疊成一欄）上從清單點卡片，卡面改在全螢幕的看卡畫面顯示，像打開 Anki 一樣蓋住整個網站
- * （`docs/wip/outline_shared_component_FEAT_2026-12-08.md` D7）：新增一筆歷史，右滑或返回鍵回到清單；清單在底下
- * 一直掛著，展開狀態與捲動位置不變。不另外加返回按鈕。電腦照舊在右欄顯示。
+ * 手機（疊成一欄）上從清單或 `/graph` 點卡片（網址帶 `view=card`），卡面改在全螢幕的看卡畫面顯示，像打開
+ * Anki 一樣蓋住整個網站（`docs/wip/outline_shared_component_FEAT_2026-12-08.md` D7）：新增一筆歷史，右滑或
+ * 返回鍵回到清單；清單在底下一直掛著，展開狀態與捲動位置不變。不另外加返回按鈕，只有讀不到卡片時給
+ * 「回到清單」。電腦照舊在右欄顯示。
  *
  * This page only provides the panels; the shared SplitLayout arranges them,
- * and navigation and panel widths live in their own hooks.
+ * and navigation and panel widths live in their own hooks. On a phone a card opens in a full-screen view
+ * over the whole site (`view=card`), left by going back.
  */
 
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { CardCreatePanel } from '../components/cards/CardCreatePanel'
-import { CARDS_CARD_LIST_STYLE, CardListPanel, DEFAULT_CARD_LIST_STYLE } from '../components/cards/CardListPanel'
+import { CARD_LIST_STYLES, CardListPanel } from '../components/cards/CardListPanel'
 import { CardViewPanel } from '../components/cards/CardViewPanel'
 import { StackedDeckPicker } from '../components/cards/StackedDeckPicker'
-import { CARDS_DECK_TREE_STYLE, DEFAULT_DECK_TREE_STYLE, DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { DECK_TREE_STYLES, DeckTreePanel } from '../components/shared/DeckTreePanel'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { useCardNavigation } from '../hooks/useCardNavigation'
@@ -42,7 +44,7 @@ import { usePanelWidths } from '../hooks/usePanelWidths'
 import { CARD_LAYOUT } from '../lib/pageLayouts'
 import type { SplitMode } from '../lib/splitLayout'
 import { EMPTY_FIELD_SEARCH, restoreFieldSearch, type FieldSearchState } from '../lib/fieldSearch'
-import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth } from '../lib/cardBrowse'
+import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth, showsFullCardView } from '../lib/cardBrowse'
 
 /**
  * 卡片頁面。Card page.
@@ -53,10 +55,15 @@ export default function Cards() {
   const panels = usePanelWidths(CARD_LAYOUT)
   // 大綱樣式（outline_shared_component D6）：疊成一欄算手機；牌組樹與卡片清單一起換
   const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
-  const cardsOutline = useOutlineStyle('cards', layoutMode) === 'cards'
-  // 手機的全螢幕看卡畫面（D7）：疊成一欄、從清單點卡片（網址帶 view=card）時才用；建卡畫面開著時不用
+  const outlineStyle = useOutlineStyle('cards', layoutMode)
+  // 手機的全螢幕看卡畫面（D7）：疊成一欄、網址帶 view=card（從清單或 /graph 點卡片）時才用；建卡畫面開著時不用
   const stacked = layoutMode === 'stacked'
-  const fullView = stacked && nav.fullView && nav.cardId !== null && !nav.creating
+  const fullView = showsFullCardView({
+    stacked,
+    fullViewRequested: nav.fullViewRequested,
+    cardId: nav.cardId,
+    creating: nav.creating,
+  })
   // 看卡畫面開著時底下的頁面不捲動（觸控捲到卡面盡頭時不會帶動清單）。關掉時回到打開前的捲動位置：
   // 瀏覽器在返回時恢復捲動，那時頁面還鎖著捲不動，會停在頂端
   useEffect(() => {
@@ -139,7 +146,7 @@ export default function Cards() {
                 scrollable={sideBySide}
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
-                style={cardsOutline ? CARDS_DECK_TREE_STYLE : DEFAULT_DECK_TREE_STYLE}
+                style={DECK_TREE_STYLES[outlineStyle]}
                 selected={nav.deck}
                 onSelect={(deck) => {
                   nav.selectDeck(deck)
@@ -179,7 +186,7 @@ export default function Cards() {
               onSelect={(cardId) => nav.selectCard(cardId, stacked)}
               creating={nav.creating}
               onToggleCreate={nav.toggleCreate}
-              style={cardsOutline ? CARDS_CARD_LIST_STYLE : DEFAULT_CARD_LIST_STYLE}
+              style={CARD_LIST_STYLES[outlineStyle]}
             />
           ),
         },
@@ -191,6 +198,7 @@ export default function Cards() {
               // 蓋住整個網站（側欄、頂端列、頁首），高度為可見視窗；對話框（z-50 以上）與提示仍在它上面
               createPortal(
                 <div className="fixed inset-0 z-40 h-[100dvh] overscroll-contain bg-background" data-card-full-view>
+                  {/* sideBySide 借用它「填滿高度、自己捲動」的排法（不是真的和清單並排） */}
                   <CardViewPanel
                     sideBySide
                     className="rounded-none border-0"
@@ -206,6 +214,8 @@ export default function Cards() {
                     onBrowse={nav.openNotes}
                     onBack={nav.goBack}
                     onDeleted={nav.clearCard}
+                    // 平常靠返回鍵或右滑離開；讀不到卡片時（例如從連結直接打開、沒有上一頁）給一個出口
+                    onLeaveOnError={nav.clearCard}
                   />
                 </div>,
                 document.body,

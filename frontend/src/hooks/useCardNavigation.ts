@@ -260,7 +260,10 @@ export function useCardNavigation() {
     submitSearch: (q: string) =>
       update({ q, page: null, card: null, trail: null, new: null, [CARD_VIEW_PARAM]: null }),
     setPage: (page: number) => update({ page: page > 1 ? String(page) : null }),
-    // 點目前這張卡片不算換卡，保留正反面。fullView：手機上打開全螢幕看卡畫面（新增一筆歷史，返回就回到清單）
+    // 點目前這張卡片不算換卡，保留正反面
+    // fullView：網址多帶 view=card，Cards 頁據此蓋上全螢幕看卡畫面；返回上一筆（沒有 view）就回到清單
+    // view 的規則：選牌組、搜尋、從清單選卡（電腦）、清掉卡片都會拿掉它（離開看卡畫面）；卡面上的跳轉
+    // （openNotes、goBack、showCreated）保留它，在看卡畫面裡一步步跳、返回時也一步步退回（D7）
     selectCard: (id: number, fullView = false) => {
       const changes = { card: String(id), trail: null, new: null, [CARD_VIEW_PARAM]: fullView ? CARD_VIEW_FULL : null }
       return id === cardId ? update(changes) : switchCard(changes)

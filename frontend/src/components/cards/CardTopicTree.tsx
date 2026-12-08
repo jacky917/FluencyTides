@@ -19,6 +19,8 @@ import { noteCardsQuery } from '../../lib/cardJump'
 import { graphQueryKey, graphViewScope } from '../../lib/graphQuery'
 import { readListOpen, writeListOpen } from '../../lib/treeListState'
 import { cn } from '../../lib/utils'
+import type { CardPage } from '../../types/api'
+import { Button } from '../ui/button'
 import { Skeleton } from '../ui/skeleton'
 import { ErrorNote } from '../shared/ErrorNote'
 import { StudyStatusDot } from '../shared/StudyStatusDot'
@@ -29,7 +31,7 @@ import { StudyStatusDot } from '../shared/StudyStatusDot'
  */
 const ALL_DECKS = 'All Decks'
 
-/** 列首展開鈕的寬度（px）；沒有子項目的列留同寬的空白。The toggle width. */
+/** 列首展開鈕的寬度（px）。The toggle width. */
 const TOGGLE_WIDTH_PX = 32
 
 /** {@link CardTopicTree} 的 props。Props of {@link CardTopicTree}. */
@@ -50,13 +52,16 @@ export interface CardTopicTreeProps {
   motion: OutlineMotion
   /** 每一層的縮排（px）。The indent per level. */
   indentPx: number
+  /** 主題樹讀不到時改看平面清單。Switches to the flat list when the tree cannot be loaded. */
+  onFallback: () => void
 }
 
 /**
  * 卡片清單的主題樹（`docs/wip/outline_shared_component_FEAT_2026-12-08.md` D5，「卡片」樣式）：三語牌組沒有搜尋
- * 條件時，卡片照主題層級排，卡片底下掛著子主題，和 `/graph` 是同一棵樹（同一個查詢、同一份展開狀態）。
- * 點卡片＝在卡片頁看這張卡（先以 note id 查出 card id，和 `/graph` 跳卡片頁相同）；數字徽章「n ›」與分類牌組
- * ＝進入那個牌組。每張卡列尾有學習狀態色點。
+ * 條件時，卡片照主題層級排，卡片底下掛著子主題，和 `/graph` 是同一棵樹（和 `/graph` 手機清單同一個查詢、
+ * 同一份展開狀態）。點卡片＝在卡片頁看這張卡（先以 note id 查出 card id，和 `/graph` 跳卡片頁相同）；數字徽章
+ * 「n ›」與分類牌組＝進入那個牌組。每張卡列尾有學習狀態色點。不做長按詳情（D4：卡面已有筆記欄位）。
+ * 讀不到樹時可改看平面清單；重新整理失敗時保留上次載入的樹。
  *
  * The card list as a topic tree for tree handlers: same data and open state as the graph page's list.
  * @param props - 見 {@link CardTopicTreeProps}。See {@link CardTopicTreeProps}.
@@ -71,6 +76,7 @@ export function CardTopicTree({
   onDeck,
   motion,
   indentPx,
+  onFallback,
 }: CardTopicTreeProps) {
   const graphDeck = deck ?? ALL_DECKS
   const { data, isPending, isError, error } = useQuery({
@@ -118,18 +124,19 @@ export function CardTopicTree({
   const openCard = async (noteId: number) => {
     if (busyNote !== null) return
     setBusyNote(noteId)
-    let cardId: number | null
+    let page: CardPage
     try {
-      cardId = pickNoteCard((await queryClient.fetchQuery(noteCardsQuery(noteId))).cards, [noteId])
+      page = await queryClient.fetchQuery(noteCardsQuery(noteId))
     } catch (err) {
-      if (!mounted.current) return
+      // 先記錄再看元件還在不在：查詢途中換了牌組，非後端的錯誤（程式 bug）也要留下紀錄
       if (!isBackendError(err)) console.error('[CardTopicTree] 查詢卡片失敗', { noteId, err })
-      toast.error('無法查詢卡片', { description: describeApiError(err).message })
+      if (mounted.current) toast.error('無法查詢卡片', { description: describeApiError(err).message })
       return
     } finally {
       if (mounted.current) setBusyNote(null)
     }
     if (!mounted.current) return
+    const cardId = pickNoteCard(page.cards, [noteId])
     if (cardId !== null) {
       onSelect(cardId)
       return
@@ -137,7 +144,7 @@ export function CardTopicTree({
     // 筆記沒有卡片：多半已在 Anki 刪除，樹是舊的。丟掉這次查到的空結果並重新抓
     queryClient.removeQueries({ queryKey: noteCardsQuery(noteId).queryKey })
     void queryClient.invalidateQueries({ queryKey: ['graph'] })
-    toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，已重新載入。' })
+    toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，正在重新載入。' })
   }
   const tap = (node: TopicTreeNode, onBadge: boolean, event: ReactMouseEvent) => {
     event.stopPropagation()
@@ -156,7 +163,17 @@ export function CardTopicTree({
       </div>
     )
   }
-  if (isError || !outline) return <ErrorNote title="無法載入主題樹" error={error} />
+  // 第一次就讀不到：給「改看平面清單」。之後重新整理失敗時保留上次載入的樹（下面另外提示）
+  if (!outline) {
+    return (
+      <div className="space-y-2">
+        <ErrorNote title="無法載入主題樹" error={error} />
+        <Button size="sm" variant="outline" onClick={onFallback}>
+          改看平面清單
+        </Button>
+      </div>
+    )
+  }
 
   /** 一列的框（卡片或分類牌組）。The box of a row. */
   const rowBox = (node: TopicTreeNode, isRoot = false) => {
@@ -234,6 +251,7 @@ export function CardTopicTree({
   return (
     // data-card-list：卡片頁的「回到清單」靠它找到選取的卡片
     <div className="space-y-1.5" data-card-list>
+      {isError && <ErrorNote title="更新失敗，以下為上次載入的主題樹" error={error} />}
       {expandable.length > 0 && (
         <div className="flex justify-end">
           <button

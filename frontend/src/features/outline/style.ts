@@ -10,9 +10,9 @@
 /** 展開與收起的動畫。The expand and collapse motion. */
 export interface OutlineMotion {
   /** 動畫長度（毫秒）；0 為不動畫。The duration in ms; 0 means none. */
-  durationMs: number
+  readonly durationMs: number
   /** CSS 的 timing function。The CSS easing. */
-  easing: string
+  readonly easing: string
 }
 
 /**
@@ -21,9 +21,13 @@ export interface OutlineMotion {
  */
 export const DEFAULT_MOTION: Readonly<OutlineMotion> = Object.freeze({ durationMs: 200, easing: 'ease-out' })
 
-/** 每一層都可以省略的部分覆寫。A recursive partial override. */
+/** 每一層都可以省略的部分覆寫（陣列與函式整個換掉）。A recursive partial override. */
 export type StyleOverride<T> = {
-  [K in keyof T]?: T[K] extends readonly unknown[] ? T[K] : T[K] extends object ? StyleOverride<T[K]> : T[K]
+  [K in keyof T]?: T[K] extends readonly unknown[] | ((...args: never[]) => unknown)
+    ? T[K]
+    : T[K] extends object
+      ? StyleOverride<T[K]>
+      : T[K]
 }
 
 /** 是不是要往下合併的物件（陣列、函式整個換掉）。Whether a value is a plain object to merge into. */
@@ -32,9 +36,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * 複製一份凍結的值：物件與陣列逐層複製後凍結，其餘（數字、字串、函式）照用。複製是為了不凍結到呼叫端
+ * 的物件（基底沒被覆寫的子物件、覆寫給的陣列）。
+ * A frozen deep copy of plain objects and arrays; other values are kept.
+ */
+function frozenCopy(value: unknown): unknown {
+  if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy))
+  if (!isPlainObject(value)) return value
+  return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, frozenCopy(nested)])))
+}
+
+/**
  * 由基底與覆寫做出新樣式：物件逐層合併，其餘（數字、字串、陣列、函式）直接換掉；`undefined` 的欄位沿用基底。
- * 不改動基底，結果是新的凍結物件，可以再當別的樣式的基底。
- * Builds a style from a base and an override, merging objects level by level; the result is frozen.
+ * 不改動基底；結果是逐層複製、整個凍結的新物件（包含沿用基底的子物件與覆寫給的陣列），可以再當別的樣式的基底。
+ * Builds a style from a base and an override, merging objects level by level; the whole result is frozen.
  * @param base - 基底樣式。The base style.
  * @param override - 只寫要改的欄位。Only the fields that change.
  * @returns 新樣式。The new style.
@@ -45,7 +60,7 @@ export function defineStyle<T extends object>(base: T, override: StyleOverride<T
     if (!isPlainObject(left) || !isPlainObject(right)) return right
     const out: Record<string, unknown> = { ...left }
     for (const [key, value] of Object.entries(right)) out[key] = merge(left[key], value)
-    return Object.freeze(out)
+    return out
   }
-  return merge(base, override) as Readonly<T>
+  return frozenCopy(merge(base, override)) as Readonly<T>
 }

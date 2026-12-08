@@ -23,6 +23,7 @@ import {
   type DeckNode,
 } from '../../lib/deckTree'
 import { FIELD_ERROR, TINT_HOVER, TINT_PRESSED } from '../../lib/interactionStyles'
+import type { OutlineStyleId } from '../../lib/outlineStyles'
 import { cn } from '../../lib/utils'
 import type { CreateDeckResponse } from '../../types/api'
 import { Button } from '../ui/button'
@@ -65,6 +66,12 @@ export const CARDS_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = defineStyle(DEFAUL
   indentPx: 16,
   boxed: true,
   showChildCount: true,
+})
+
+/** 每個大綱樣式代號對應的牌組樹樣式（新增代號時編譯器會要求補上）。The deck tree style of each style id. */
+export const DECK_TREE_STYLES: Readonly<Record<OutlineStyleId, Readonly<DeckTreeStyle>>> = Object.freeze({
+  default: DEFAULT_DECK_TREE_STYLE,
+  cards: CARDS_DECK_TREE_STYLE,
 })
 
 /** 「卡片」樣式的列框。The row frame of the cards style. */

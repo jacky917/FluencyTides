@@ -11,6 +11,8 @@ import {
   positiveInt,
   pushTrail,
   searchToRemember,
+  showsFullCardView,
+  topicTreeHandler,
   withCardFullView,
 } from './cardBrowse'
 
@@ -24,7 +26,7 @@ describe('parseBrowseParams', () => {
       side: 'question',
       trail: [],
       creating: false,
-      fullView: false,
+      fullViewRequested: false,
     })
   })
 
@@ -52,7 +54,7 @@ describe('parseBrowseParams', () => {
       side: 'question',
       trail: [],
       creating: false,
-      fullView: false,
+      fullViewRequested: false,
     })
   })
 
@@ -159,13 +161,43 @@ describe('browseNoteTypes', () => {
 describe('full-screen card view flag', () => {
   it('is read from view=card and not remembered', () => {
     const params = new URLSearchParams('deck=D&card=5&view=card')
-    expect(parseBrowseParams(params).fullView).toBe(true)
-    expect(parseBrowseParams(new URLSearchParams('card=5&view=other')).fullView).toBe(false)
+    expect(parseBrowseParams(params).fullViewRequested).toBe(true)
+    expect(parseBrowseParams(new URLSearchParams('card=5&view=other')).fullViewRequested).toBe(false)
     expect(searchToRemember(params)).toBe('deck=D&card=5')
   })
 
   it('is added to a card page URL', () => {
     expect(withCardFullView('/cards?q=nid%3A1&card=2')).toBe('/cards?q=nid%3A1&card=2&view=card')
     expect(withCardFullView('/cards')).toBe('/cards?view=card')
+    expect(withCardFullView('/cards?card=2#top')).toBe('/cards?card=2&view=card#top')
+  })
+
+  it('is shown only when stacked, requested, with a card and not creating', () => {
+    const shown = { stacked: true, fullViewRequested: true, cardId: 5, creating: false }
+    expect(showsFullCardView(shown)).toBe(true)
+    // 電腦（並排，或版面還沒量到）帶著 view=card 也不蓋
+    expect(showsFullCardView({ ...shown, stacked: false })).toBe(false)
+    expect(showsFullCardView({ ...shown, fullViewRequested: false })).toBe(false)
+    expect(showsFullCardView({ ...shown, cardId: null })).toBe(false)
+    // 建卡畫面開著時不被看卡畫面蓋住
+    expect(showsFullCardView({ ...shown, creating: true })).toBe(false)
+  })
+})
+
+describe('topicTreeHandler', () => {
+  const tree = { name: 'speaking_trilingual', capabilities: { graph: { layout: 'tree' } } }
+  const force = { name: 'vocabulary', capabilities: { graph: { layout: 'force' } } }
+
+  it('lists a tree handler as its topic tree when the style asks and there is no search', () => {
+    expect(topicTreeHandler(true, '', tree)).toBe('speaking_trilingual')
+  })
+
+  it('keeps the flat list for the default style, a search, other handlers or no card type', () => {
+    expect(topicTreeHandler(false, '', tree)).toBeNull()
+    // 欄位搜尋也會組成搜尋語句：有條件時一律平面清單
+    expect(topicTreeHandler(true, 'Title:*婉拒*', tree)).toBeNull()
+    expect(topicTreeHandler(true, '', force)).toBeNull()
+    expect(topicTreeHandler(true, '', { name: 'old', capabilities: { graph: {} } })).toBeNull()
+    expect(topicTreeHandler(true, '', undefined)).toBeNull()
   })
 })

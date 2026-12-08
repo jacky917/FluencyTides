@@ -18,6 +18,7 @@ import { findNoteCardUrl, noteCardsQuery, prefetchNoteCards } from '../lib/cardJ
 import { withCardFullView } from '../lib/cardBrowse'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
+import { isStudyStatus } from '../lib/studyStatus'
 import { cn } from '../lib/utils'
 import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
@@ -28,6 +29,7 @@ import {
   TopicTreeGraph,
   TopicTreeList,
   isNarrowWidth,
+  type TopicListStyle,
   type TreeCamera,
 } from '@/features/graph-views/engines/topic-tree'
 import type { GraphTheme } from '@/features/graph-views/core'
@@ -37,8 +39,9 @@ import { ConfirmDialog, type ConfirmDialogProps } from '../components/shared/Con
 import { DeckCrumbs, DeckScopeSelects, SCOPE_SELECT_CLASS } from '../components/shared/DeckScopeBar'
 import { DEPTH_OPTIONS } from '../lib/deckScope'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/ui/sheet'
-import { CARDS_DECK_TREE_STYLE, DEFAULT_DECK_TREE_STYLE, DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { DECK_TREE_STYLES, DeckTreePanel } from '../components/shared/DeckTreePanel'
 import { useOutlineStyle } from '../hooks/useOutlineStyles'
+import type { OutlineStyleId } from '../lib/outlineStyles'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { Card } from '../components/ui/card'
@@ -77,6 +80,15 @@ const FONT_SIZES = [
  * The stored value for all decks; `getHandlerGraph` treats it as no filter too.
  */
 const ALL_DECKS = 'All Decks'
+
+/**
+ * 每個大綱樣式代號對應的主題大綱樣式（引擎不認得網站的樣式代號，所以對照表放在這裡；新增代號時編譯器會
+ * 要求補上）。The topic outline style of each style id.
+ */
+const TOPIC_LIST_STYLES: Readonly<Record<OutlineStyleId, Readonly<TopicListStyle>>> = Object.freeze({
+  default: DEFAULT_TOPIC_LIST_STYLE,
+  cards: CARDS_TOPIC_LIST_STYLE,
+})
 
 /**
  * 這個瀏覽器能不能讓元素全螢幕：iPhone 的 Safari 沒有 `Element.requestFullscreen`，內嵌視窗
@@ -189,9 +201,9 @@ export default function KnowledgeGraph() {
     try {
       url = await findNoteCardUrl(queryClient, noteId)
     } catch (err) {
-      if (stale()) return
+      // 先記錄再看是否過時：查詢途中換了牌組，非後端的錯誤（程式 bug）也要留下紀錄
       if (!isBackendError(err)) console.error('[KnowledgeGraph] 查詢卡片失敗', { noteId, err })
-      toast.error('無法查詢卡片', { description: describeApiError(err).message })
+      if (!stale()) toast.error('無法查詢卡片', { description: describeApiError(err).message })
       return
     } finally {
       setJumpingNote(null)
@@ -205,7 +217,7 @@ export default function KnowledgeGraph() {
     // 筆記沒有卡片：多半已在 Anki 刪除，圖譜是舊的。丟掉這次查到的空結果並重新抓圖譜
     queryClient.removeQueries({ queryKey: noteCardsQuery(noteId).queryKey })
     void queryClient.invalidateQueries({ queryKey: ['graph'] })
-    toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，已重新載入圖譜。' })
+    toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，正在重新載入圖譜。' })
   }
   // 圖的容器（graphArea）會在版面模式切換、或載入／錯誤／空資料狀態切換時重新掛載；
   // 「回到上次的縮放與中心點」與「Adjust Graph Physics」兩個 effect 依它重跑，才會套到新的圖上
@@ -288,8 +300,8 @@ export default function KnowledgeGraph() {
   const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
   const stacked = layoutMode === 'stacked'
   // 大綱樣式（outline_shared_component D6）：這一頁的牌組樹與主題大綱一起換
-  const cardsOutline = useOutlineStyle('graph', layoutMode) === 'cards'
-  const deckTreeStyle = cardsOutline ? CARDS_DECK_TREE_STYLE : DEFAULT_DECK_TREE_STYLE
+  const outlineStyle = useOutlineStyle('graph', layoutMode)
+  const deckTreeStyle = DECK_TREE_STYLES[outlineStyle]
   const [storedTreeView, setStoredTreeView] = useLocalStorage<TreeView | null>('kg_tree_view', null)
   const treeView: TreeView = readTreeView(searchParams) ?? storedTreeView ?? (stacked ? 'list' : 'graph')
   const treeList = treeGraph && treeView === 'list'
@@ -408,12 +420,10 @@ export default function KnowledgeGraph() {
 
   // 學習狀態的顏色取自主題（status-*；主題沒寫時繼承平台預設）。顏色在畫的時候才取（nodeColor／linkColor），
   // 不寫進圖資料：換主題時節點物件不重建，力導向排版與視角都不受影響
-  const getStatusColor = (status?: string, group?: number) => {
+  // 沒有狀態（標準圖譜）或 queue 不明（null）時用新卡色，也就是節點的預設色
+  const getStatusColor = (status?: string | null, group?: number) => {
     if (group === 4) return theme.colors['status-ghost'] // 幽靈節點（還沒建卡）
-    if (status === 'learning') return theme.colors['status-learning']
-    if (status === 'review') return theme.colors['status-review']
-    if (status === 'suspended') return theme.colors['status-suspended']
-    return theme.colors['status-new']
+    return theme.colors[`status-${isStudyStatus(status) ? status : 'new'}`]
   }
 
   // Format data for the graph
@@ -730,7 +740,7 @@ export default function KnowledgeGraph() {
                 key={viewScope}
                 graph={graphData}
                 theme={theme}
-                style={cardsOutline ? CARDS_TOPIC_LIST_STYLE : DEFAULT_TOPIC_LIST_STYLE}
+                style={TOPIC_LIST_STYLES[outlineStyle]}
                 fontScale={fontSizeMultiplier}
                 onEnter={setSelectedDeck}
                 onOpenCard={(noteId) => void openCardPage(noteId)}
