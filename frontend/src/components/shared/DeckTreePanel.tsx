@@ -1,8 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as CollapsiblePrimitive from '@radix-ui/react-collapsible'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronRight, FolderCheck, FolderPlus, FolderTree, Loader2, Plus, RefreshCw, X } from 'lucide-react'
+import { Check, FolderCheck, FolderPlus, FolderTree, Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { DEFAULT_MOTION, OutlineChevron, OutlineTree, type OutlineItem, type OutlineMotion } from '@/features/outline'
 import { FluencyTidesAPI } from '../../api/client'
 import { useRevealSelected } from '../../hooks/useRevealSelected'
 import { describeApiError, failureTitle, isBackendError } from '../../lib/apiError'
@@ -18,7 +19,6 @@ import { FIELD_ERROR, TINT_HOVER, TINT_PRESSED } from '../../lib/interactionStyl
 import { cn } from '../../lib/utils'
 import type { CreateDeckResponse } from '../../types/api'
 import { Button } from '../ui/button'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
 import { Input } from '../ui/input'
 import { Skeleton } from '../ui/skeleton'
 import { ErrorNote } from './ErrorNote'
@@ -33,8 +33,25 @@ const OTHER_SYNCED_KEYS = [['cards'], ['card-view'], ['tags'], ['graph']]
 /** 新增牌組的 mutation key：面板用它知道有沒有牌組正在建立。The key of the create-deck mutation. */
 const CREATE_DECK_KEY = ['create-deck']
 
-/** 每一層的縮排（px）。Indentation per level. */
-const INDENT = 12
+/** 牌組樹的樣式值（`outline_shared_component` D2）。The deck tree's style values. */
+export interface DeckTreeStyle {
+  /** 展開與收起的動畫。The motion. */
+  motion: OutlineMotion
+  /** 每一層的縮排（px）。Indentation per level. */
+  indentPx: number
+}
+
+/** 預設樣式：原本的樣子。The default style: the original look. */
+export const DEFAULT_DECK_TREE_STYLE: Readonly<DeckTreeStyle> = Object.freeze({ motion: DEFAULT_MOTION, indentPx: 12 })
+
+/** 牌組樹的一項（共用大綱的項目）。A deck tree item of the shared outline. */
+type DeckItem = OutlineItem<DeckNode>
+
+/** 牌組樹轉成共用大綱的項目。Converts the deck tree into outline items. */
+const toItems = (nodes: DeckNode[]): DeckItem[] => nodes.map((node) => ({ node, children: toItems(node.children) }))
+
+/** 牌組節點的 id（完整名稱）。A deck node's id, its full name. */
+const deckId = (node: DeckNode): string => node.fullName
 
 /*
  * 尺寸看輸入裝置（`pointer-coarse`，手機、平板，與卡片頁的欄位搜尋相同）：觸控時每一列與列上的按鈕都是
@@ -108,12 +125,15 @@ export function DeckTreePanel({
   onToggled,
   selected,
   onSelect,
+  style = DEFAULT_DECK_TREE_STYLE,
 }: {
   scrollable: boolean
   toggled: Record<string, boolean>
   onToggled: (update: (prev: Record<string, boolean>) => Record<string, boolean>) => void
   selected: string | null
   onSelect: (deck: string | null) => void
+  /** 樣式值；省略為原本的樣子。The style values. */
+  style?: Readonly<DeckTreeStyle>
 }) {
   const { data, isPending, isError, error, isFetching } = useQuery({
     queryKey: ['decks'],
@@ -141,10 +161,10 @@ export function DeckTreePanel({
     },
   })
   const busy = refresh.isPending || isFetching
-  const tree = useMemo(() => buildDeckTree((data ?? []).map((item) => item.deck_name)), [data])
+  const items = useMemo(() => toItems(buildDeckTree((data ?? []).map((item) => item.deck_name))), [data])
   // 使用者手動切換過的節點以手動為準；沒動過的，目前選取牌組的上層預設展開
   const ancestors = useMemo(() => new Set(selected ? deckAncestors(selected).slice(0, -1) : []), [selected])
-  const isOpen = (node: DeckNode) => toggled[node.fullName] ?? ancestors.has(node.fullName)
+  const isOpen = (fullName: string) => toggled[fullName] ?? ancestors.has(fullName)
   // 回到頁面時，把選取的牌組捲到看得到的地方
   const panelRef = useRef<HTMLDivElement>(null)
   useRevealSelected(panelRef, data !== undefined, scrollable)
@@ -218,31 +238,49 @@ export function DeckTreePanel({
       ) : isError ? (
         <ErrorNote title="無法載入牌組" error={error} />
       ) : (
-        <ul role="tree" aria-label="牌組">
-          <li role="treeitem" aria-selected={selected === null}>
-            <div className="flex items-center">
-              <span className={CHEVRON_SLOT} />
-              <DeckButton label="全部牌組" active={selected === null} onClick={() => onSelect(null)} />
-            </div>
-          </li>
-          <li role="none">
-            <InputReveal open={adding?.kind === 'top'}>
-              <DeckNameInput
-                depth={0}
-                parent={null}
-                initial=""
-                onCreated={handleCreated}
-                onCancel={() => setAdding(null)}
-              />
-            </InputReveal>
-          </li>
-          {tree.map((node) => (
-            <DeckItem
-              key={node.fullName}
-              node={node}
-              depth={0}
+        <OutlineTree
+          items={items}
+          getId={deckId}
+          // 正在某個節點底下新增時，被收合的子牌組也展開，看得到新牌組會排在哪裡
+          isOpen={(fullName) => isOpen(fullName) || (adding?.kind === 'child' && adding.parent === fullName)}
+          motion={style.motion}
+          listProps={{ role: 'tree', 'aria-label': '牌組' }}
+          groupRole="group"
+          leading={
+            <>
+              <li role="treeitem" aria-selected={selected === null}>
+                <div className="flex items-center">
+                  <span className={CHEVRON_SLOT} />
+                  <DeckButton label="全部牌組" active={selected === null} onClick={() => onSelect(null)} />
+                </div>
+              </li>
+              <li role="none">
+                <InputReveal open={adding?.kind === 'top'}>
+                  <DeckNameInput
+                    depth={0}
+                    indentPx={style.indentPx}
+                    parent={null}
+                    initial=""
+                    onCreated={handleCreated}
+                    onCancel={() => setAdding(null)}
+                  />
+                </InputReveal>
+              </li>
+            </>
+          }
+          itemProps={(item, state) => ({
+            role: 'treeitem',
+            'aria-selected': selected === item.node.fullName,
+            'aria-expanded': state.hasChildren ? state.open : undefined,
+          })}
+          renderItem={(item, state) => (
+            <DeckRow
+              node={item.node}
+              depth={state.depth}
+              hasChildren={state.hasChildren}
+              open={state.open}
+              style={style}
               selected={selected}
-              isOpen={isOpen}
               onToggle={(name, open) => onToggled((prev) => ({ ...prev, [name]: open }))}
               onSelect={onSelect}
               adding={adding}
@@ -250,19 +288,23 @@ export function DeckTreePanel({
               onAdding={setAdding}
               onCreated={handleCreated}
             />
-          ))}
-        </ul>
+          )}
+        />
       )}
     </Panel>
   )
 }
 
-/** {@link DeckItem} 的 props。Props of {@link DeckItem}. */
-interface DeckItemProps {
+/** {@link DeckRow} 的 props。Props of {@link DeckRow}. */
+interface DeckRowProps {
   node: DeckNode
   depth: number
+  /** 有子牌組。Whether it has child decks. */
+  hasChildren: boolean
+  /** 子牌組展開著。Whether its children are shown. */
+  open: boolean
+  style: Readonly<DeckTreeStyle>
   selected: string | null
-  isOpen: (node: DeckNode) => boolean
   onToggle: (fullName: string, open: boolean) => void
   onSelect: (deck: string) => void
   /** 目前開著的新增輸入列。The open input row, if any. */
@@ -276,123 +318,99 @@ interface DeckItemProps {
 }
 
 /**
- * 牌組樹的一個節點（遞迴）。子牌組以 Collapsible 展開收合，有高度動畫。節點旁有「＋」新增子牌組；
- * 分類節點（Anki 裡沒有這個牌組）另有「建立這一層」。
- * One deck tree node, recursively; children expand with a height animation.
+ * 牌組樹一個節點的列（子牌組由共用大綱的展開區塊畫，有高度動畫）。節點旁有「＋」新增子牌組；
+ * 分類節點（Anki 裡沒有這個牌組）另有「建立這一層」。兩種輸入列放在列的正下方、子牌組之前。
+ * One deck tree node's row; children are drawn by the shared outline's expand region.
  * A "+" adds a child deck, and a category node can be created in place.
- * @returns 節點 JSX。Node JSX.
+ * @returns 列 JSX。Row JSX.
  */
-function DeckItem({
+function DeckRow({
   node,
   depth,
+  hasChildren,
+  open,
+  style,
   selected,
-  isOpen,
   onToggle,
   onSelect,
   adding,
   locked,
   onAdding,
   onCreated,
-}: DeckItemProps) {
-  const hasChildren = node.children.length > 0
+}: DeckRowProps) {
   const addingChild = adding?.kind === 'child' && adding.parent === node.fullName
   const addingSelf = adding?.kind === 'self' && adding.node === node.fullName
-  // 正在這個節點底下新增時，被收合的子牌組也展開，看得到新牌組會排在哪裡
-  const open = isOpen(node) || addingChild
   const active = selected === node.fullName
+  const indent = { marginLeft: depth * style.indentPx }
 
   return (
-    <Collapsible asChild open={hasChildren && open} onOpenChange={(next) => onToggle(node.fullName, next)}>
-      <li role="treeitem" aria-selected={active} aria-expanded={hasChildren ? open : undefined}>
-        <div className="group flex items-center">
-          {hasChildren ? (
-            <CollapsibleTrigger asChild>
-              <button
-                type="button"
-                className={cn(CHEVRON_SLOT, 'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10')}
-                style={{ marginLeft: depth * INDENT }}
-                aria-label={open ? `收合 ${node.name}` : `展開 ${node.name}`}
-              >
-                <ChevronRight
-                  className={cn('h-3.5 w-3.5 transition-transform duration-200 pointer-coarse:h-4 pointer-coarse:w-4', open && 'rotate-90')}
-                />
-              </button>
-            </CollapsibleTrigger>
-          ) : (
-            <span className={CHEVRON_SLOT} style={{ marginLeft: depth * INDENT }} />
-          )}
-          <DeckButton label={node.name} active={active} category={!node.exists} onClick={() => onSelect(node.fullName)} />
-          {!node.exists && (
-            <button
-              type="button"
-              className={cn(ROW_BUTTON, (addingSelf || active) && 'flex')}
-              disabled={locked}
-              aria-label={`在 Anki 建立「${node.name}」這一層`}
-              aria-pressed={addingSelf}
-              title="建立這一層"
-              onClick={() => onAdding({ kind: 'self', node: node.fullName })}
-            >
-              <FolderCheck className="h-4 w-4" />
-            </button>
-          )}
+    <>
+      <div className="group flex items-center">
+        {hasChildren ? (
           <button
             type="button"
-            className={cn(ROW_BUTTON, (addingChild || active) && 'flex')}
-            disabled={locked}
-            aria-label={`在「${node.name}」底下新增牌組`}
-            aria-pressed={addingChild}
-            title="新增子牌組"
-            onClick={() => {
-              onToggle(node.fullName, true)
-              onAdding({ kind: 'child', parent: node.fullName })
-            }}
+            className={cn(CHEVRON_SLOT, 'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10')}
+            style={indent}
+            aria-label={open ? `收合 ${node.name}` : `展開 ${node.name}`}
+            onClick={() => onToggle(node.fullName, !open)}
           >
-            <FolderPlus className="h-4 w-4" />
+            <OutlineChevron open={open} motion={style.motion} className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
           </button>
-        </div>
-        <InputReveal open={addingSelf}>
-          <DeckNameInput
-            depth={depth}
-            // 補建這一層：建在它的上層底下，預填它這一層的名稱，按 Enter 就是建立它自己
-            parent={deckAncestors(node.fullName).at(-2) ?? null}
-            initial={node.name}
-            onCreated={onCreated}
-            onCancel={() => onAdding(null)}
-          />
-        </InputReveal>
-        {/* 在子層最前面新增：放在子牌組清單外面，沒有子牌組的節點也不必先掛上清單（掛上時不會播展開動畫） */}
-        <InputReveal open={addingChild}>
-          <DeckNameInput
-            depth={depth + 1}
-            parent={node.fullName}
-            initial=""
-            onCreated={onCreated}
-            onCancel={() => onAdding(null)}
-          />
-        </InputReveal>
-        {hasChildren && (
-          <CollapsibleContent asChild>
-            <ul role="group">
-              {node.children.map((child) => (
-                <DeckItem
-                  key={child.fullName}
-                  node={child}
-                  depth={depth + 1}
-                  selected={selected}
-                  isOpen={isOpen}
-                  onToggle={onToggle}
-                  onSelect={onSelect}
-                  adding={adding}
-                  locked={locked}
-                  onAdding={onAdding}
-                  onCreated={onCreated}
-                />
-              ))}
-            </ul>
-          </CollapsibleContent>
+        ) : (
+          <span className={CHEVRON_SLOT} style={indent} />
         )}
-      </li>
-    </Collapsible>
+        <DeckButton label={node.name} active={active} category={!node.exists} onClick={() => onSelect(node.fullName)} />
+        {!node.exists && (
+          <button
+            type="button"
+            className={cn(ROW_BUTTON, (addingSelf || active) && 'flex')}
+            disabled={locked}
+            aria-label={`在 Anki 建立「${node.name}」這一層`}
+            aria-pressed={addingSelf}
+            title="建立這一層"
+            onClick={() => onAdding({ kind: 'self', node: node.fullName })}
+          >
+            <FolderCheck className="h-4 w-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          className={cn(ROW_BUTTON, (addingChild || active) && 'flex')}
+          disabled={locked}
+          aria-label={`在「${node.name}」底下新增牌組`}
+          aria-pressed={addingChild}
+          title="新增子牌組"
+          onClick={() => {
+            onToggle(node.fullName, true)
+            onAdding({ kind: 'child', parent: node.fullName })
+          }}
+        >
+          <FolderPlus className="h-4 w-4" />
+        </button>
+      </div>
+      <InputReveal open={addingSelf}>
+        <DeckNameInput
+          depth={depth}
+          indentPx={style.indentPx}
+          // 補建這一層：建在它的上層底下，預填它這一層的名稱，按 Enter 就是建立它自己
+          parent={deckAncestors(node.fullName).at(-2) ?? null}
+          initial={node.name}
+          onCreated={onCreated}
+          onCancel={() => onAdding(null)}
+        />
+      </InputReveal>
+      {/* 在子層最前面新增：放在子牌組清單外面，沒有子牌組的節點也不必先掛上清單（掛上時不會播展開動畫） */}
+      <InputReveal open={addingChild}>
+        <DeckNameInput
+          depth={depth + 1}
+          indentPx={style.indentPx}
+          parent={node.fullName}
+          initial=""
+          onCreated={onCreated}
+          onCancel={() => onAdding(null)}
+        />
+      </InputReveal>
+    </>
   )
 }
 
@@ -420,6 +438,7 @@ function InputReveal({ open, children }: { open: boolean; children: ReactNode })
  * 顯示轉圈。
  * The new-deck input row: Enter creates, Esc cancels, and blurring while empty cancels.
  * @param props.depth - 縮排的層數。The indentation depth.
+ * @param props.indentPx - 每一層的縮排（px）。Indentation per level.
  * @param props.parent - 新牌組的上層完整名稱；null 表示最上層。The parent's full name.
  * @param props.initial - 預填的名稱。The prefilled name.
  * @param props.onCreated - 建好後呼叫；第二個參數是牌組清單有沒有重抓成功。Called once the deck exists.
@@ -428,12 +447,15 @@ function InputReveal({ open, children }: { open: boolean; children: ReactNode })
  */
 function DeckNameInput({
   depth,
+  indentPx,
   parent,
   initial,
   onCreated,
   onCancel,
 }: {
   depth: number
+  /** 每一層的縮排（px）。Indentation per level. */
+  indentPx: number
   parent: string | null
   initial: string
   onCreated: (result: CreateDeckResponse, listReloaded: boolean) => void
@@ -499,7 +521,7 @@ function DeckNameInput({
   const label = parent === null ? '新的最上層牌組名稱' : `在「${parent}」底下的新牌組名稱`
   return (
     // 前面留展開箭頭的空位，輸入框與這一層的牌組名稱對齊；上下各留 4px，放得下焦點的 2px 光暈
-    <div className="flex py-1" style={{ marginLeft: depth * INDENT }}>
+    <div className="flex py-1" style={{ marginLeft: depth * indentPx }}>
       <span className={CHEVRON_SLOT} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">

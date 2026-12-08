@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Plus, Search } from 'lucide-react'
+import { DEFAULT_MOTION, OutlineTree, type OutlineItem, type OutlineMotion } from '@/features/outline'
 import { FluencyTidesAPI } from '../../api/client'
 import { useDeckStatus } from '../../hooks/useDeckStatus'
 import { useRevealSelected } from '../../hooks/useRevealSelected'
@@ -16,10 +17,26 @@ import { Card, CardContent, CardHeader } from '../ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
 import { Input } from '../ui/input'
 import { Skeleton } from '../ui/skeleton'
+import type { CardSummary } from '../../types/api'
 import { DeckCrumbs, DeckScopeSelects } from '../shared/DeckScopeBar'
 import { ErrorNote } from '../shared/ErrorNote'
 import { STICKY_HEADER, panelScrollClass } from '../shared/panelStyles'
 import { FieldSearchPanel } from './FieldSearchPanel'
+
+/** 卡片清單的樣式值（`outline_shared_component` D2）。The card list's style values. */
+export interface CardListStyle {
+  /** 展開與收起的動畫。The motion. */
+  motion: OutlineMotion
+}
+
+/** 預設樣式：原本的樣子（平面清單）。The default style: the original flat list. */
+export const DEFAULT_CARD_LIST_STYLE: Readonly<CardListStyle> = Object.freeze({ motion: DEFAULT_MOTION })
+
+/** 清單的一項（共用大綱的項目）。A card list item of the shared outline. */
+type CardItem = OutlineItem<CardSummary>
+
+/** 卡片的 id（給共用大綱用）。A card's id. */
+const cardItemId = (card: CardSummary): string => String(card.card_id)
 
 /** 「全部卡片類型」在選單裡的值。The value of "all card types". */
 const ALL_CARD_TYPES = ''
@@ -56,6 +73,8 @@ interface CardListPanelProps {
   creating: boolean
   /** 按「＋」：打開或關閉建卡表單。Toggles the create form. */
   onToggleCreate: () => void
+  /** 樣式值；省略為原本的樣子。The style values. */
+  style?: Readonly<CardListStyle>
 }
 
 /**
@@ -86,6 +105,7 @@ export function CardListPanel({
   onSelect,
   creating,
   onToggleCreate,
+  style = DEFAULT_CARD_LIST_STYLE,
 }: CardListPanelProps) {
   // 卡片類型的選項；讀不到時只有「全部卡片類型」
   const { data: handlers, isError: handlersFailed } = useQuery({
@@ -244,34 +264,37 @@ export function CardListPanel({
         ) : (
           <>
             {isError && <ErrorNote title="更新失敗，以下為上次載入的清單" error={error} />}
-            <ul className="space-y-1" data-card-list>
-              {data?.cards.map((card) => {
+            <OutlineTree<CardSummary>
+              items={(data?.cards ?? []).map((card): CardItem => ({ node: card, children: [] }))}
+              getId={cardItemId}
+              isOpen={() => false}
+              motion={style.motion}
+              listProps={{ className: 'space-y-1', 'data-card-list': true }}
+              renderItem={({ node: card }) => {
                 const subDeck = relativeDeckPath(card.deck_name, deck)
                 const preview = cardPreview(card.fields)
                 return (
-                  <li key={card.card_id}>
-                    <button
-                      type="button"
-                      aria-current={selectedCardId === card.card_id || undefined}
-                      onClick={() => onSelect(card.card_id)}
-                      className={cn(
-                        'w-full rounded-md border px-3 py-2 text-left transition-colors',
-                        selectedCardId === card.card_id ? 'border-primary bg-primary/5' : 'hover:bg-accent',
-                      )}
-                    >
-                      {/* 完整文字，放不下兩行時才由 CSS 截斷；滑鼠移上去看全文 */}
-                      <span className="line-clamp-2 font-medium [overflow-wrap:anywhere]" title={preview || undefined}>
-                        {preview || '（沒有文字欄位）'}
-                      </span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {card.model_name}
-                        {subDeck && ` · ${subDeck}`}
-                      </span>
-                    </button>
-                  </li>
+                  <button
+                    type="button"
+                    aria-current={selectedCardId === card.card_id || undefined}
+                    onClick={() => onSelect(card.card_id)}
+                    className={cn(
+                      'w-full rounded-md border px-3 py-2 text-left transition-colors',
+                      selectedCardId === card.card_id ? 'border-primary bg-primary/5' : 'hover:bg-accent',
+                    )}
+                  >
+                    {/* 完整文字，放不下兩行時才由 CSS 截斷；滑鼠移上去看全文 */}
+                    <span className="line-clamp-2 font-medium [overflow-wrap:anywhere]" title={preview || undefined}>
+                      {preview || '（沒有文字欄位）'}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {card.model_name}
+                      {subDeck && ` · ${subDeck}`}
+                    </span>
+                  </button>
                 )
-              })}
-            </ul>
+              }}
+            />
             {pages > 1 && (
               <div className="flex items-center justify-between pt-2">
                 <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPage(page - 1)}>

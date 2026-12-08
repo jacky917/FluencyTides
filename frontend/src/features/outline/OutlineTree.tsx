@@ -37,7 +37,9 @@ export interface OutlineTreeProps<N> {
   /** 每一項 `<li>` 的屬性（role、aria、class）。The attributes of an item's `<li>`. */
   itemProps?: (item: OutlineItem<N>, state: OutlineItemState) => LiHTMLAttributes<HTMLLIElement>
   /** 最上層 `<ul>` 的屬性。The top-level list's attributes. */
-  listProps?: HTMLAttributes<HTMLUListElement>
+  listProps?: HTMLAttributes<HTMLUListElement> & { [data: `data-${string}`]: string | boolean | undefined }
+  /** 放在最上層最前面的 `<li>`（例如牌組樹的「全部牌組」）。Items placed before the tree's own. */
+  leading?: ReactNode
   /** 子項目 `<ul>` 的 class（例如和上一列的間距）。The class of a nested list. */
   groupClassName?: string
   /** 子項目 `<ul>` 的 style。The style of a nested list. */
@@ -59,6 +61,7 @@ export function OutlineTree<N>({
   renderItem,
   itemProps,
   listProps,
+  leading,
   groupClassName,
   groupStyle,
   groupRole,
@@ -81,7 +84,12 @@ export function OutlineTree<N>({
         </li>
       )
     })
-  return <ul {...listProps}>{renderList(items, 0)}</ul>
+  return (
+    <ul {...listProps}>
+      {leading}
+      {renderList(items, 0)}
+    </ul>
+  )
 }
 
 /** {@link OutlineChevron} 的 props。Props of {@link OutlineChevron}. */
