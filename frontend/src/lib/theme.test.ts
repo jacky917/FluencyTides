@@ -6,6 +6,7 @@ import {
   THEME_KEY,
   THEME_TRANSITION_HOLD_MS,
   TOP_BAR_ATTR,
+  TOP_BAR_SPACER_ATTR,
   applyTheme,
   parseThemeChoice,
   resampleTopBar,
@@ -90,13 +91,21 @@ describe('applyTheme', () => {
 describe('resampleTopBar', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('hides the marked bars for two frames, then shows them again', () => {
-    const bars = [{ style: { display: '' } }, { style: { display: '' } }]
+  /** 假的元素：只有 resampleTopBar 用到的部分。A fake element. */
+  const element = (attributes: string[] = [], next: unknown = null) => ({
+    style: { display: '' },
+    nextElementSibling: next,
+    hasAttribute: (name: string) => attributes.includes(name),
+  })
+
+  it('hides the bar for two frames behind its placeholder, then restores both', () => {
+    const spacer = element([TOP_BAR_SPACER_ATTR])
+    const bar = element([TOP_BAR_ATTR], spacer)
     let selector = ''
     vi.stubGlobal('document', {
       querySelectorAll: (query: string) => {
         selector = query
-        return bars
+        return [bar]
       },
     })
     const frames: (() => void)[] = []
@@ -104,12 +113,22 @@ describe('resampleTopBar', () => {
 
     resampleTopBar()
     expect(selector).toBe(`[${TOP_BAR_ATTR}]`)
-    expect(bars.map((bar) => bar.style.display)).toEqual(['none', 'none'])
+    expect([bar.style.display, spacer.style.display]).toEqual(['none', 'block'])
     frames.shift()?.()
-    // 只過一個畫格還不能顯示：隱藏的狀態要先真的畫出來
-    expect(bars.map((bar) => bar.style.display)).toEqual(['none', 'none'])
+    // 只過一個畫格還不能顯示：隱藏的狀態要先真的畫出來（實測只隱藏一個畫格無效）
+    expect([bar.style.display, spacer.style.display]).toEqual(['none', 'block'])
     frames.shift()?.()
-    expect(bars.map((bar) => bar.style.display)).toEqual(['', ''])
+    expect([bar.style.display, spacer.style.display]).toEqual(['', ''])
+  })
+
+  it('leaves the next element alone when it is not a placeholder', () => {
+    const other = element()
+    const bar = element([TOP_BAR_ATTR], other)
+    vi.stubGlobal('document', { querySelectorAll: () => [bar] })
+    vi.stubGlobal('window', { requestAnimationFrame: () => 0 })
+    resampleTopBar()
+    expect(bar.style.display).toBe('none')
+    expect(other.style.display).toBe('')
   })
 
   it('does nothing when the page has no marked bar', () => {
