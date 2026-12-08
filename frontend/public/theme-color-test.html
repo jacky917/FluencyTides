@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>頂端顏色測試</title>
+    <!--
+      暫時的測試頁：找出 iOS Chrome 在網頁中途換 theme-color 時，哪種做法能讓頂端（狀態列後面）跟著換色。
+      測完就刪掉。Temporary page: which trick makes Chrome on iOS repaint the top bar after a theme-color change.
+    -->
+    <style>
+      :root { color-scheme: light; }
+      html, body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.5 -apple-system, sans-serif; }
+      html { --bg: #ffffff; --fg: #020817; }
+      html.dark { --bg: #020817; --fg: #f8fafc; color-scheme: dark; }
+      main { padding: 16px; }
+      button { display: block; width: 100%; margin: 10px 0; padding: 14px; font-size: 17px; text-align: left;
+        border: 1px solid #64748b; border-radius: 10px; background: transparent; color: inherit; }
+      #log { margin-top: 16px; font-size: 14px; white-space: pre-wrap; opacity: 0.8; }
+    </style>
+    <script>
+      // 重新整理（F）後維持上次的顏色：先套用再顯示
+      if (sessionStorage.getItem('tct_dark') === '1') {
+        document.documentElement.classList.add('dark')
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', '#020817')
+      }
+    </script>
+  </head>
+  <body>
+    <main>
+      <h1>頂端顏色測試</h1>
+      <p>每個按鈕都會切換亮／暗，再用不同方法提醒瀏覽器。看最上面狀態列後面那一塊有沒有<strong>立刻</strong>跟著換色，記下有效的字母。</p>
+      <button data-way="A">A 只改 theme-color</button>
+      <button data-way="B">B 改 + replaceState（目前正式站的做法）</button>
+      <button data-way="C">C 改 + pushState 再 history.back()</button>
+      <button data-way="D">D 改 + 換網址的 #（location.replace）</button>
+      <button data-way="E">E 改 + 移除舊的 meta、插入新的 meta</button>
+      <button data-way="F">F 改 + 重新整理（對照組）</button>
+      <div id="log"></div>
+    </main>
+    <script>
+      var log = document.getElementById('log')
+      var count = 0
+      function toggle() {
+        var dark = !document.documentElement.classList.contains('dark')
+        document.documentElement.classList.toggle('dark', dark)
+        sessionStorage.setItem('tct_dark', dark ? '1' : '0')
+        var color = dark ? '#020817' : '#ffffff'
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', color)
+        return color
+      }
+      var ways = {
+        A: function () {},
+        B: function () { history.replaceState(history.state, '') },
+        C: function () { history.pushState({ nudge: true }, ''); history.back() },
+        D: function () { location.replace('#n' + ++count) },
+        E: function (color) {
+          var old = document.querySelector('meta[name="theme-color"]')
+          var fresh = document.createElement('meta')
+          fresh.name = 'theme-color'
+          fresh.content = color
+          old.remove()
+          document.head.appendChild(fresh)
+        },
+        F: function () { location.reload() },
+      }
+      document.querySelectorAll('button[data-way]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          var way = button.dataset.way
+          var color = toggle()
+          log.textContent = way + '：已切到 ' + color + '\n' + log.textContent
+          ways[way](color)
+        })
+      })
+    </script>
+  </body>
+</html>
