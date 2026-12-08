@@ -1,21 +1,21 @@
 /**
  * 主題樹的大綱清單（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D8，方案 C）：吃和圖一樣的資料，一列一張卡，
- * 手機上比圖好讀好點。
+ * 手機上比圖好讀好點。建在共用的大綱基底上（`@/features/outline`，`outline_shared_component` D2）：巢狀畫法、
+ * 展開動畫、捲動記憶來自基底，這裡只加主題樹的資料、列與點擊規則。
  *
  * 每列三個區域（D4，和圖一樣）：左側 ▸ 在列內展開／收起（只是畫面狀態，不換牌組）；列身點一下＝卡片頁、
  * 長按或右鍵＝卡片詳情（分類牌組沒有卡，點列身＝進入）；右側數字徽章「3 ›」＝進入子牌組。根節點是主題卡時
  * 在最上面多一列。
  *
  * 展開狀態與捲動位置由呼叫端記（`initialOpen`／`onOpenChange`、`initialScrollTop`／`onScrollChange`），換牌組時
- * 呼叫端用 `key` 重新掛載這個元件，從那個牌組記下的狀態開始（D7）。顏色取自圖主題，背景圖不套到清單。
+ * 呼叫端用 `key` 重新掛載這個元件，從那個牌組記下的狀態開始（D7）。顏色取自圖主題，背景圖不套到清單；
+ * 尺寸與動畫取自 `style`（預設 {@link DEFAULT_TOPIC_LIST_STYLE}＝原本的樣子）。
  *
- * The outline list of a topic tree: one row per card with an in-row toggle, a body (tap: card page, long press:
- * details) and a count badge (enter). The open state and scroll position are kept by the caller.
+ * The outline list of a topic tree, built on the shared outline base: one row per card with an in-row toggle,
+ * a body (tap: card page, long press: details) and a count badge (enter).
  */
 
 import {
-  useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,13 +23,50 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, Folder } from 'lucide-react'
+import {
+  DEFAULT_MOTION,
+  OutlineChevron,
+  OutlineTree,
+  expandableIds,
+  useScrollMemory,
+  type OutlineMotion,
+} from '@/features/outline'
 import type { GraphTheme } from '../../../core/theme'
 import { useLongPress } from '../../../core/useLongPress'
 import { badgeText, enterDeck, tapAction } from '../core/layout'
-import { buildOutline, expandableIds, visibleRows, type OutlineItem } from '../core/outline'
+import { buildOutline, topicNodeId, type TopicOutlineItem } from '../core/outline'
 import type { TopicTreeData, TopicTreeNode } from '../core/types'
 import { treeColors } from './TopicTreeGraph'
+
+/** 主題大綱的樣式值。The style values of the topic outline. */
+export interface TopicListStyle {
+  /** 展開與收起的動畫。The motion. */
+  motion: OutlineMotion
+  /** 每一層縮排多寬（px）。The indent per level. */
+  indentPx: number
+  /** 列與列之間的間距（px）。The gap between rows. */
+  rowGapPx: number
+  /** 標題字級（px，再乘上文字大小倍率）。The title size. */
+  titlePx: number
+  /** 情境字級（px，再乘上文字大小倍率）。The prompt size. */
+  promptPx: number
+  /** 情境最多幾行。The prompt's line limit. */
+  promptLines: number
+  /** 列框的圓角（px）。The row radius. */
+  radiusPx: number
+}
+
+/** 預設樣式：原本的樣子。The default style: the original look. */
+export const DEFAULT_TOPIC_LIST_STYLE: Readonly<TopicListStyle> = Object.freeze({
+  motion: DEFAULT_MOTION,
+  indentPx: 16,
+  rowGapPx: 6,
+  titlePx: 15,
+  promptPx: 13,
+  promptLines: 2,
+  radiusPx: 8,
+})
 
 /** {@link TopicTreeList} 的 props。Props of {@link TopicTreeList}. */
 export interface TopicTreeListProps {
@@ -37,6 +74,8 @@ export interface TopicTreeListProps {
   graph: TopicTreeData
   /** 圖主題。The graph theme. */
   theme: GraphTheme
+  /** 樣式值；省略為原本的樣子。The style values. */
+  style?: Readonly<TopicListStyle>
   /** 文字大小倍率。The font size multiplier. */
   fontScale?: number
   /** 進入子牌組（點數字徽章或分類牌組）。Called with the deck to enter. */
@@ -59,10 +98,8 @@ export interface TopicTreeListProps {
   onScrollChange?: (scrollTop: number) => void
 }
 
-/** 捲動停下多久後回報位置（毫秒）。The scroll report delay. */
-const SCROLL_REPORT_MS = 150
-/** 每一層縮排多寬（px）。The indent per level. */
-const INDENT_PX = 16
+/** 列首展開鈕的寬度（px）；沒有子項目的列留同寬的空白，框才對齊。The toggle width. */
+const TOGGLE_WIDTH_PX = 32
 
 /**
  * 主題樹的大綱清單。The topic tree outline list.
@@ -72,6 +109,7 @@ const INDENT_PX = 16
 export function TopicTreeList({
   graph,
   theme,
+  style = DEFAULT_TOPIC_LIST_STYLE,
   fontScale = 1,
   onEnter,
   onOpenCard,
@@ -87,8 +125,7 @@ export function TopicTreeList({
   const font = theme.fonts.node
   const outline = useMemo(() => buildOutline(graph.nodes, graph.links), [graph])
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(initialOpen))
-  const rows = useMemo(() => visibleRows(outline.items, open), [outline, open])
-  const expandable = useMemo(() => expandableIds(outline.items), [outline])
+  const expandable = useMemo(() => expandableIds(outline.items, topicNodeId), [outline])
   const allOpen = expandable.length > 0 && expandable.every((id) => open.has(id))
 
   const changeOpen = (next: Set<string>) => {
@@ -103,30 +140,7 @@ export function TopicTreeList({
   }
 
   // 捲動位置（D7）：資料畫出來後回到記下的位置；捲動停下來時回報，卸載（例如跳到卡片頁）時再回報一次
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const lastScroll = useRef(initialScrollTop)
-  const reportTimer = useRef<number | undefined>(undefined)
-  const reportScroll = useRef(onScrollChange)
-  useEffect(() => {
-    reportScroll.current = onScrollChange
-  })
-  useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = initialScrollTop
-    // 只在掛上時恢復一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  useEffect(
-    () => () => {
-      window.clearTimeout(reportTimer.current)
-      reportScroll.current?.(lastScroll.current)
-    },
-    [],
-  )
-  const onScroll = () => {
-    lastScroll.current = scrollRef.current?.scrollTop ?? 0
-    window.clearTimeout(reportTimer.current)
-    reportTimer.current = window.setTimeout(() => reportScroll.current?.(lastScroll.current), SCROLL_REPORT_MS)
-  }
+  const scroll = useScrollMemory(initialScrollTop, onScrollChange)
 
   // 長按與右鍵：同一時間只會按住一列，記下按的是哪張卡（分類牌組為 null，長按不算、放開照常進入）
   const pressedNote = useRef<number | null>(null)
@@ -170,15 +184,16 @@ export function TopicTreeList({
   /** 一列的框（卡片或分類牌組）。The box of a row. */
   const rowBox = (node: TopicTreeNode, isRoot = false) => {
     const isDeck = node.kind === 'deck'
-    const style = isDeck ? colors.deck : colors.card
+    const palette = isDeck ? colors.deck : colors.card
     const badge = badgeText(node)
     const busy = busyNoteId !== null && node.note_id === busyNoteId
     const boxStyle: CSSProperties = {
-      backgroundColor: style.fill,
-      borderColor: node.duplicate_title ? colors.warn : isRoot ? colors.root : style.stroke,
+      backgroundColor: palette.fill,
+      borderColor: node.duplicate_title ? colors.warn : isRoot ? colors.root : palette.stroke,
       borderStyle: isDeck ? 'dashed' : 'solid',
       borderWidth: isRoot ? 2 : 1,
-      color: style.text,
+      borderRadius: style.radiusPx,
+      color: palette.text,
       fontFamily: font,
     }
     const title = node.label ?? node.id
@@ -189,7 +204,7 @@ export function TopicTreeList({
         : title
     return (
       <div
-        className={`flex min-w-0 flex-1 items-stretch overflow-hidden rounded-lg transition-opacity ${busy ? 'opacity-50' : ''}`}
+        className={`flex min-w-0 flex-1 items-stretch overflow-hidden transition-opacity ${busy ? 'opacity-50' : ''}`}
         style={boxStyle}
         aria-busy={busy || undefined}
       >
@@ -203,12 +218,20 @@ export function TopicTreeList({
         >
           {isDeck && <Folder className="h-4 w-4 shrink-0 opacity-70" aria-hidden />}
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-semibold" style={{ fontSize: 15 * fontScale }}>
+            <span className="block truncate font-semibold" style={{ fontSize: style.titlePx * fontScale }}>
               {node.duplicate_title ? '⚠️ ' : ''}
               {title}
             </span>
             {node.prompt && node.prompt !== node.label && (
-              <span className="line-clamp-2 opacity-75" style={{ fontSize: 13 * fontScale }}>
+              <span
+                className="overflow-hidden opacity-75"
+                style={{
+                  fontSize: style.promptPx * fontScale,
+                  display: '-webkit-box',
+                  WebkitBoxOrient: 'vertical',
+                  WebkitLineClamp: style.promptLines,
+                }}
+              >
                 {node.prompt}
               </span>
             )}
@@ -235,31 +258,32 @@ export function TopicTreeList({
   }
 
   /** 列首的展開鈕（沒有子項目時是同寬的空白，讓框對齊）。The in-row toggle. */
-  const toggleButton = (item: OutlineItem, isOpen: boolean) =>
+  const toggleButton = (item: TopicOutlineItem, isOpen: boolean) =>
     item.children.length > 0 ? (
       <button
         type="button"
-        className="flex w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        style={{ color: colors.card.text }}
+        className="flex shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        style={{ color: colors.card.text, width: TOGGLE_WIDTH_PX }}
         aria-expanded={isOpen}
         aria-label={`${isOpen ? '收起' : '展開'} ${item.node.label ?? item.node.id}`}
         onClick={() => toggle(item.node.id)}
       >
-        <ChevronRight className={`h-4 w-4 transition-transform ${isOpen ? 'rotate-90' : ''}`} aria-hidden />
+        <OutlineChevron open={isOpen} motion={style.motion} className="h-4 w-4" />
       </button>
     ) : (
-      <span className="w-8 shrink-0" aria-hidden />
+      <span className="shrink-0" style={{ width: TOGGLE_WIDTH_PX }} aria-hidden />
     )
 
   const root = outline.root
+  const column: CSSProperties = { display: 'flex', flexDirection: 'column', gap: style.rowGapPx }
   return (
     <div
-      ref={scrollRef}
+      ref={scroll.ref}
       className="h-full overflow-y-auto overscroll-contain"
       style={{ backgroundColor: colors.canvas }}
-      onScroll={onScroll}
+      onScroll={scroll.onScroll}
     >
-      <div className="space-y-1.5 p-2 pb-16">
+      <div className="p-2 pb-16" style={column}>
         {expandable.length > 0 && (
           <div className="flex justify-end">
             <button
@@ -274,18 +298,20 @@ export function TopicTreeList({
           </div>
         )}
         {root?.note_id && <div className="flex">{rowBox(root, true)}</div>}
-        <ul className="space-y-1.5" aria-label="主題清單">
-          {rows.map(({ item, depth, open: isOpen }) => (
-            <li
-              key={item.node.id}
-              className="flex items-stretch gap-1"
-              style={{ paddingLeft: depth * INDENT_PX }}
-            >
-              {toggleButton(item, isOpen)}
+        <OutlineTree
+          items={outline.items}
+          getId={topicNodeId}
+          isOpen={(id) => open.has(id)}
+          motion={style.motion}
+          listProps={{ 'aria-label': '主題清單', style: column }}
+          groupStyle={{ ...column, paddingTop: style.rowGapPx }}
+          renderItem={(item, state) => (
+            <div className="flex items-stretch gap-1" style={{ paddingLeft: state.depth * style.indentPx }}>
+              {toggleButton(item, state.open)}
               {rowBox(item.node)}
-            </li>
-          ))}
-        </ul>
+            </div>
+          )}
+        />
       </div>
     </div>
   )

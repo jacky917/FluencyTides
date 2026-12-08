@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOutline, expandableIds, visibleRows } from './outline'
+import { buildOutline } from './outline'
 import type { TopicTreeLink, TopicTreeNode } from './types'
 
 const node = (id: string, extra: Partial<TopicTreeNode> = {}): TopicTreeNode => ({ id, label: id, ...extra })
@@ -24,32 +24,5 @@ describe('buildOutline', () => {
 
   it('is empty without a root', () => {
     expect(buildOutline([node('a')], [])).toEqual({ root: null, items: [] })
-  })
-})
-
-describe('visibleRows', () => {
-  const { items } = buildOutline(nodes, links)
-
-  it('shows only the top level when nothing is open', () => {
-    expect(visibleRows(items, new Set()).map((row) => [row.item.node.id, row.depth, row.open])).toEqual([
-      ['a', 0, false],
-      ['b', 0, false],
-    ])
-  })
-
-  it('shows the children of open items, indented', () => {
-    expect(visibleRows(items, new Set(['a', 'b'])).map((row) => [row.item.node.id, row.depth, row.open])).toEqual([
-      ['a', 0, true],
-      ['a1', 1, false],
-      ['a2', 1, false],
-      // b 沒有子項目，開著也不算展開
-      ['b', 0, false],
-    ])
-  })
-})
-
-describe('expandableIds', () => {
-  it('lists every item with drawn children', () => {
-    expect(expandableIds(buildOutline(nodes, links).items)).toEqual(['a'])
   })
 })
