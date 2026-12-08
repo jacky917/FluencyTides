@@ -74,8 +74,21 @@ export const DECK_TREE_STYLES: Readonly<Record<OutlineStyleId, Readonly<DeckTree
   cards: CARDS_DECK_TREE_STYLE,
 })
 
-/** 「卡片」樣式的列框。The row frame of the cards style. */
-const ROW_BOX = 'rounded-lg border bg-background p-0.5 pr-1'
+/**
+ * 「卡片」樣式的列框（和知識圖譜的主題卡片一樣：展開箭頭在框外、框裡是名稱與列尾的數字和按鈕）。
+ * The row frame of the cards style, matching the graph's topic cards.
+ */
+const ROW_BOX = 'flex min-w-0 flex-1 items-center rounded-lg border bg-background pr-1 transition-colors'
+
+/**
+ * 選取的牌組：淡藍底、淡藍字、加粗，左緣一條淡藍線（實色的 `bg-primary` 在暗色主題是整塊白，太刺眼）。
+ * 「卡片」樣式改由整個框換成淡藍（{@link ROW_BOX_SELECTED}），名稱只換字色。
+ * The selected deck: a light blue tint with a bar on the left, instead of solid primary.
+ */
+const ROW_SELECTED = 'bg-tint font-medium text-tint-foreground shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
+
+/** 「卡片」樣式中選取的牌組的框。The frame of the selected deck in the cards style. */
+const ROW_BOX_SELECTED = 'border-tint-border bg-tint shadow-[inset_3px_0_0_var(--color-tint-foreground)]'
 
 /** 牌組樹的一項（共用大綱的項目）。A deck tree item of the shared outline. */
 type DeckItem = OutlineItem<DeckNode>
@@ -111,10 +124,10 @@ const ICON_BUTTON =
  * 節點旁的按鈕（新增子牌組、建立這一層）：電腦上滑過、聚焦到那一列，或那一列是選取的牌組時才出現，
  * 不佔平常的寬度；手機寬度與觸控裝置沒有「滑過」，一直顯示。左邊留一點間隔，和牌組名稱分開，不會
  * 按到旁邊的名稱（在手機上那會選取牌組、收起牌組樹）。滑過與輸入列開著（`aria-pressed`）時是淡藍底
- * （`TINT_PRESSED`），和選取牌組的實色底分開。
+ * （`TINT_PRESSED`）；選取的牌組也是淡藍底，另有左緣的線與加粗字。
  * Row buttons: shown on hover, focus or for the selected deck; always shown on narrow
  * or touch screens. A small gap keeps them apart from the deck name; hover and the
- * pressed state (input row open) use the light blue tint, distinct from the selection.
+ * pressed state (input row open) use the light blue tint; the selection adds a left bar.
  */
 const ROW_BUTTON = cn(ICON_BUTTON, 'ml-1 hidden group-hover:flex group-focus-within:flex max-md:flex pointer-coarse:flex', TINT_PRESSED)
 
@@ -281,11 +294,20 @@ export function DeckTreePanel({
           groupRole="group"
           leading={
             <>
-              <li role="treeitem" aria-selected={selected === null} className={cn(style.boxed && 'py-0.5')}>
-                <div className={cn('flex items-center', style.boxed && ROW_BOX)}>
-                  <span className={CHEVRON_SLOT} />
-                  <DeckButton label="全部牌組" active={selected === null} onClick={() => onSelect(null)} />
-                </div>
+              <li role="treeitem" aria-selected={selected === null} className={cn(style.boxed && 'py-1')}>
+                {style.boxed ? (
+                  <div className="flex items-stretch gap-1">
+                    <span className={CHEVRON_SLOT} />
+                    <div className={cn(ROW_BOX, selected === null ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
+                      <DeckButton label="全部牌組" active={selected === null} boxed onClick={() => onSelect(null)} />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center">
+                    <span className={CHEVRON_SLOT} />
+                    <DeckButton label="全部牌組" active={selected === null} onClick={() => onSelect(null)} />
+                  </div>
+                )}
               </li>
               <li role="none">
                 <InputReveal open={adding?.kind === 'top'}>
@@ -374,67 +396,92 @@ function DeckRow({
   const addingChild = adding?.kind === 'child' && adding.parent === node.fullName
   const addingSelf = adding?.kind === 'self' && adding.node === node.fullName
   const active = selected === node.fullName
-  // 有框時縮排放在框外（框從縮排後開始），沒框時照原本放在箭頭上
+  // 有框時縮排放在最外層（箭頭和框一起往右），沒框時照原本放在箭頭上
   const indent = { marginLeft: depth * style.indentPx }
   const childCount = node.children.length
 
-  return (
+  const chevron = hasChildren ? (
+    <button
+      type="button"
+      className={cn(
+        CHEVRON_SLOT,
+        'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10',
+        // 有框時箭頭在框外，和框一樣高
+        style.boxed && 'h-auto self-stretch rounded-md text-muted-foreground pointer-coarse:h-auto',
+      )}
+      style={style.boxed ? undefined : indent}
+      aria-label={open ? `收合 ${node.name}` : `展開 ${node.name}`}
+      onClick={() => onToggle(node.fullName, !open)}
+    >
+      <OutlineChevron open={open} motion={style.motion} className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
+    </button>
+  ) : (
+    <span className={CHEVRON_SLOT} style={style.boxed ? undefined : indent} />
+  )
+  const content = (
     <>
-      <div
-        className={cn('group flex items-center', style.boxed && cn(ROW_BOX, 'my-0.5'))}
-        style={style.boxed ? indent : undefined}
-      >
-        {hasChildren ? (
-          <button
-            type="button"
-            className={cn(CHEVRON_SLOT, 'flex h-[18px] items-center justify-center rounded hover:bg-accent pointer-coarse:h-10')}
-            style={style.boxed ? undefined : indent}
-            aria-label={open ? `收合 ${node.name}` : `展開 ${node.name}`}
-            onClick={() => onToggle(node.fullName, !open)}
-          >
-            <OutlineChevron open={open} motion={style.motion} className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4" />
-          </button>
-        ) : (
-          <span className={CHEVRON_SLOT} style={style.boxed ? undefined : indent} />
-        )}
-        <DeckButton label={node.name} active={active} category={!node.exists} onClick={() => onSelect(node.fullName)} />
-        {style.showChildCount && childCount > 0 && (
-          <span
-            className="ml-1 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-            title={`${childCount} 個子牌組`}
-          >
-            {childCount}
-            <span className="sr-only"> 個子牌組</span>
-          </span>
-        )}
-        {!node.exists && (
-          <button
-            type="button"
-            className={cn(ROW_BUTTON, (addingSelf || active) && 'flex')}
-            disabled={locked}
-            aria-label={`在 Anki 建立「${node.name}」這一層`}
-            aria-pressed={addingSelf}
-            title="建立這一層"
-            onClick={() => onAdding({ kind: 'self', node: node.fullName })}
-          >
-            <FolderCheck className="h-4 w-4" />
-          </button>
-        )}
+      <DeckButton
+        label={node.name}
+        active={active}
+        category={!node.exists}
+        boxed={style.boxed}
+        onClick={() => onSelect(node.fullName)}
+      />
+      {style.showChildCount && childCount > 0 && (
+        <span
+          className="ml-1 shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+          title={`${childCount} 個子牌組`}
+        >
+          {childCount}
+          <span className="sr-only"> 個子牌組</span>
+        </span>
+      )}
+      {!node.exists && (
         <button
           type="button"
-          className={cn(ROW_BUTTON, (addingChild || active) && 'flex')}
+          className={cn(ROW_BUTTON, (addingSelf || active) && 'flex')}
           disabled={locked}
-          aria-label={`在「${node.name}」底下新增牌組`}
-          aria-pressed={addingChild}
-          title="新增子牌組"
-          onClick={() => {
-            onToggle(node.fullName, true)
-            onAdding({ kind: 'child', parent: node.fullName })
-          }}
+          aria-label={`在 Anki 建立「${node.name}」這一層`}
+          aria-pressed={addingSelf}
+          title="建立這一層"
+          onClick={() => onAdding({ kind: 'self', node: node.fullName })}
         >
-          <FolderPlus className="h-4 w-4" />
+          <FolderCheck className="h-4 w-4" />
         </button>
-      </div>
+      )}
+      <button
+        type="button"
+        className={cn(ROW_BUTTON, (addingChild || active) && 'flex')}
+        disabled={locked}
+        aria-label={`在「${node.name}」底下新增牌組`}
+        aria-pressed={addingChild}
+        title="新增子牌組"
+        onClick={() => {
+          onToggle(node.fullName, true)
+          onAdding({ kind: 'child', parent: node.fullName })
+        }}
+      >
+        <FolderPlus className="h-4 w-4" />
+      </button>
+    </>
+  )
+
+  return (
+    <>
+      {style.boxed ? (
+        // 有框時縮排放在最外層（箭頭和框一起往右），分類節點（Anki 裡沒有）的框是虛線，和知識圖譜一樣
+        <div className="group my-1 flex items-stretch gap-1" style={indent}>
+          {chevron}
+          <div className={cn(ROW_BOX, !node.exists && 'border-dashed', active ? ROW_BOX_SELECTED : 'hover:bg-accent')}>
+            {content}
+          </div>
+        </div>
+      ) : (
+        <div className="group flex items-center">
+          {chevron}
+          {content}
+        </div>
+      )}
       <InputReveal open={addingSelf}>
         <DeckNameInput
           depth={depth}
@@ -656,11 +703,14 @@ function DeckButton({
   label,
   active,
   category = false,
+  boxed = false,
   onClick,
 }: {
   label: string
   active: boolean
   category?: boolean
+  /** 在「卡片」樣式的框裡：底色與滑過由框負責，這裡只換字色。Inside a cards-style frame. */
+  boxed?: boolean
   onClick: () => void
 }) {
   return (
@@ -672,7 +722,11 @@ function DeckButton({
         // 觸控時加高到 40px，和列上的按鈕一樣好點。底色不加過渡：選取的牌組旁邊會多出「＋」，取消選取時「＋」
         // 立刻消失、名稱撐回原寬，底色要是慢慢淡出，會有一瞬間蓋到「＋」原本的位置
         'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left pointer-coarse:py-2.5',
-        active ? 'bg-primary text-primary-foreground' : 'hover:bg-accent hover:text-accent-foreground',
+        boxed
+          ? cn('px-3', active && 'font-medium text-tint-foreground')
+          : active
+            ? ROW_SELECTED
+            : 'hover:bg-accent hover:text-accent-foreground',
         category && 'italic',
         category && !active && 'text-muted-foreground',
       )}
