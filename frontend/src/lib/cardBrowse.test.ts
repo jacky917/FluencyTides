@@ -11,6 +11,7 @@ import {
   positiveInt,
   pushTrail,
   searchToRemember,
+  withCardFullView,
 } from './cardBrowse'
 
 describe('parseBrowseParams', () => {
@@ -23,6 +24,7 @@ describe('parseBrowseParams', () => {
       side: 'question',
       trail: [],
       creating: false,
+      fullView: false,
     })
   })
 
@@ -50,6 +52,7 @@ describe('parseBrowseParams', () => {
       side: 'question',
       trail: [],
       creating: false,
+      fullView: false,
     })
   })
 
@@ -150,5 +153,19 @@ describe('browseNoteTypes', () => {
     expect(browseNoteTypes(['A', 'B'], 'C')).toEqual(['A', 'B'])
     expect(browseNoteTypes(undefined, 'A')).toBeUndefined()
     expect(browseNoteTypes([], null)).toBeUndefined()
+  })
+})
+
+describe('full-screen card view flag', () => {
+  it('is read from view=card and not remembered', () => {
+    const params = new URLSearchParams('deck=D&card=5&view=card')
+    expect(parseBrowseParams(params).fullView).toBe(true)
+    expect(parseBrowseParams(new URLSearchParams('card=5&view=other')).fullView).toBe(false)
+    expect(searchToRemember(params)).toBe('deck=D&card=5')
+  })
+
+  it('is added to a card page URL', () => {
+    expect(withCardFullView('/cards?q=nid%3A1&card=2')).toBe('/cards?q=nid%3A1&card=2&view=card')
+    expect(withCardFullView('/cards')).toBe('/cards?view=card')
   })
 })

@@ -6,6 +6,8 @@ import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, retryTransient } from '../lib/apiError'
 import {
   BROWSE_PAGE_SIZE,
+  CARD_VIEW_FULL,
+  CARD_VIEW_PARAM,
   parseBrowseParams,
   pickNoteCard,
   pushTrail,
@@ -254,15 +256,16 @@ export function useCardNavigation() {
     // 搜尋、從清單選卡代表要看卡片：一併退出建卡畫面（換頁、翻面不退出）。選牌組不退出：建卡畫面開著時
     // 換牌組是要改建在哪裡，填到一半的表單保持開著（`docs/wip/retire_generate_page_FEAT_2026-11-23.md` D4）
     selectDeck: (deck: string | null) =>
-      update({ deck, page: null, card: null, trail: null, new: state.creating ? '1' : null }),
-    submitSearch: (q: string) => update({ q, page: null, card: null, trail: null, new: null }),
+      update({ deck, page: null, card: null, trail: null, new: state.creating ? '1' : null, [CARD_VIEW_PARAM]: null }),
+    submitSearch: (q: string) =>
+      update({ q, page: null, card: null, trail: null, new: null, [CARD_VIEW_PARAM]: null }),
     setPage: (page: number) => update({ page: page > 1 ? String(page) : null }),
-    // 點目前這張卡片不算換卡，保留正反面
-    selectCard: (id: number) =>
-      id === cardId
-        ? update({ card: String(id), trail: null, new: null })
-        : switchCard({ card: String(id), trail: null, new: null }),
-    clearCard: () => update({ card: null, trail: null }),
+    // 點目前這張卡片不算換卡，保留正反面。fullView：手機上打開全螢幕看卡畫面（新增一筆歷史，返回就回到清單）
+    selectCard: (id: number, fullView = false) => {
+      const changes = { card: String(id), trail: null, new: null, [CARD_VIEW_PARAM]: fullView ? CARD_VIEW_FULL : null }
+      return id === cardId ? update(changes) : switchCard(changes)
+    },
+    clearCard: () => update({ card: null, trail: null, [CARD_VIEW_PARAM]: null }),
     setSide: (side: CardSide) =>
       update({ side: side === 'answer' ? side : null }, { replace: true, state: location.state }),
     openNotes,

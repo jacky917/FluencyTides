@@ -15,6 +15,7 @@ import { readGraphDeck, readTreeView, treeCameraScope, withGraphDeck, withTreeVi
 import { readListOpen, readListScroll, writeListOpen, writeListScroll } from '../lib/treeListState'
 import type { SplitMode } from '../lib/splitLayout'
 import { findNoteCardUrl, noteCardsQuery, prefetchNoteCards } from '../lib/cardJump'
+import { withCardFullView } from '../lib/cardBrowse'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
 import { cn } from '../lib/utils'
@@ -197,7 +198,8 @@ export default function KnowledgeGraph() {
     }
     if (stale()) return
     if (url) {
-      navigate(url)
+      // 手機上直接打開卡片頁的全螢幕看卡畫面（outline_shared_component D7），返回回到這裡
+      navigate(stacked ? withCardFullView(url) : url)
       return
     }
     // 筆記沒有卡片：多半已在 Anki 刪除，圖譜是舊的。丟掉這次查到的空結果並重新抓圖譜
