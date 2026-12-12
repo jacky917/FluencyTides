@@ -97,12 +97,16 @@ function App() {
     <SidebarProvider>
       <AppSidebar />
       <SidebarInset className="min-h-screen">
-        <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur">
+        {/* data-top-bar：換主題後讓手機重新取這條的顏色（lib/theme.ts 的 resampleTopBar）；緊接著的佔位在它暫時隱藏時頂替 */}
+        <header
+          data-top-bar
+          className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur">
           <SidebarTrigger title="展開／收起選單（Ctrl+B）" />
           <span className="font-bold md:hidden">FluencyTides</span>
           {/* 每一頁都看得到的主題切換；要回到跟著系統在偏好設定頁 */}
           <ThemeSwitch variant="header" className="ml-auto" />
         </header>
+        <div data-top-bar-spacer aria-hidden className="hidden h-12 shrink-0 border-b bg-background" />
         <div className="flex-1 p-4 md:p-6">
           <Routes>
             <Route path="/" element={<Dashboard />} />

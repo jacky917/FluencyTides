@@ -46,6 +46,8 @@ export interface StoryFlowchartProps {
   pathTo?: string | null
   /** 節點上的疊加物（徽章等）。Per-node decorations. */
   decorations?: (node: StoryNode) => ReactNode
+  /** 總覽每一列以整個分頁計的疊加物；有給時取代該列節點的 `decorations`。Per-tab overview decorations. */
+  tabDecorations?: (tab: string) => ReactNode
   /** 覆寫某類節點的外觀。Renderer overrides by type. */
   renderers?: Partial<Record<string, NodeRenderer>>
   /** 覆寫主題尺寸（例如窄版）。Size overrides. */
@@ -72,7 +74,7 @@ export interface StoryFlowchartProps {
  */
 export function StoryFlowchart({
   graph, tab, onTabChange, theme = DEFAULT_THEME, lang, selectedNode, onNodeClick, onNodeHover, nodeState, pathTo,
-  decorations, renderers, layoutOptions, tabBadges, focusNode, focusSeq = 0, initialScrollTop, onScrollChange,
+  decorations, tabDecorations, renderers, layoutOptions, tabBadges, focusNode, focusSeq = 0, initialScrollTop, onScrollChange,
   minimapHighlight, showMinimap = true, className, style,
 }: StoryFlowchartProps) {
   const size = useMemo(() => ({ ...theme.size, ...(layoutOptions ?? {}) }) as GraphThemeSize, [theme.size, layoutOptions])
@@ -194,7 +196,8 @@ export function StoryFlowchart({
             </div>
           ) : (
             <Overview graph={graph} theme={theme} renderers={allRenderers} lang={lang} badges={tabBadges}
-              nodeState={nodeState} decorations={decorations} onOpen={(k) => onTabChange?.(k)} />
+              nodeState={nodeState} decorations={decorations} tabDecorations={tabDecorations}
+              onOpen={(k) => onTabChange?.(k)} />
           )}
         </div>
         {layout && (

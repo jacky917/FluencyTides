@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.services.study_status import StudyStatus
+
 #: Anki's deck separator.
 #: Anki 的牌組分隔符號。
 DECK_SEPARATOR = "::"
@@ -48,12 +50,15 @@ class TreeCard:
             可用的標題（``trilingual_title.usable_title``），沒有時為 ``None``
         prompt: the prompt text, HTML removed
             情境提示（已去掉 HTML）
+        status: the study status of the note's first card; ``None`` when unknown
+            筆記第一張卡的學習狀態；未知時為 ``None``
     """
 
     note_id: int
     deck: str
     title: str | None
     prompt: str
+    status: StudyStatus | None
 
     @property
     def label(self) -> str:
@@ -239,11 +244,12 @@ def build_graph(cards: list[TreeCard], root: str | None, depth: int) -> dict[str
     Returns:
         ``{"nodes", "links", "root"}``: nodes carry ``id``, ``kind`` (``root`` / ``card`` / ``deck``), ``label``,
         ``deck``, ``child_deck``, ``child_count``, ``depth``, and, for cards, ``note_id``, ``title`` (``None`` when
-        unusable), ``prompt`` and ``duplicate_title``; links go from parent to child with ``label`` ``"child"``;
-        ``root`` is the root node's ID
+        unusable), ``prompt``, ``status`` (the study status) and ``duplicate_title`` (not on the root); links go
+        from parent to child with ``label`` ``"child"``; ``root`` is the root node's ID
         ``{"nodes", "links", "root"}``：節點帶 ``id``、``kind``（``root`` / ``card`` / ``deck``）、``label``、
         ``deck``、``child_deck``、``child_count``、``depth``，卡片另帶 ``note_id``、``title``（不能用時為 ``None``）、
-        ``prompt`` 與 ``duplicate_title``；連線由父指向子，``label`` 為 ``"child"``；``root`` 是根節點的 ID
+        ``prompt``、``status``（學習狀態）與 ``duplicate_title``（根節點沒有）；連線由父指向子，``label`` 為
+        ``"child"``；``root`` 是根節點的 ID
     """
     tree = TopicTree(cards, root)
     limit = depth if depth > 0 else None
@@ -263,7 +269,7 @@ def build_graph(cards: list[TreeCard], root: str | None, depth: int) -> dict[str
         "depth": 0,
     }
     if owner:
-        root_node.update(note_id=owner.note_id, title=owner.title, prompt=owner.prompt)
+        root_node.update(note_id=owner.note_id, title=owner.title, prompt=owner.prompt, status=owner.status)
     nodes.append(root_node)
 
     queue: list[tuple[str, str, int]] = [(root_id, root_deck, 0)]
@@ -285,7 +291,13 @@ def build_graph(cards: list[TreeCard], root: str | None, depth: int) -> dict[str
                 "depth": level + 1,
             }
             if card:
-                node.update(note_id=card.note_id, title=card.title, prompt=card.prompt, duplicate_title=duplicate)
+                node.update(
+                    note_id=card.note_id,
+                    title=card.title,
+                    prompt=card.prompt,
+                    status=card.status,
+                    duplicate_title=duplicate,
+                )
             nodes.append(node)
             links.append({"source": parent_id, "target": node_id, "label": "child"})
             if child_deck and count and _key(child_deck) not in seen_decks:

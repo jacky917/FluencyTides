@@ -17,25 +17,36 @@
  * 切換版面模式會重新掛載面板，所以面板的狀態（牌組展開、搜尋草稿、筆記欄位視窗）放在這一層；
  * 建卡表單的草稿本來就存在 sessionStorage，重新掛載也還在。
  *
+ * 手機（疊成一欄）上清單下方沒有卡面：從清單、`/graph`、劇情線點卡片（網址帶 `view=card`），卡面在全螢幕的
+ * 看卡畫面顯示，像打開 Anki 一樣從右邊滑入、蓋住整個網站（`docs/wip/outline_shared_component_FEAT_2026-12-08.md`
+ * D7）：新增一筆歷史，畫面任何地方右滑或按返回鍵都回到清單；清單在底下一直掛著，展開狀態與捲動位置不變。
+ * 不另外加返回按鈕，只有讀不到卡片時給「回到清單」。電腦照舊在右欄顯示。建卡畫面在手機上也一樣從右邊滑入、蓋住
+ * 整個網站（打開時本來就新增一筆歷史），右滑、返回鍵或右上角的關閉都回到清單。
+ *
  * This page only provides the panels; the shared SplitLayout arranges them,
- * and navigation and panel widths live in their own hooks.
+ * and navigation and panel widths live in their own hooks. On a phone a card opens in a full-screen view
+ * over the whole site (`view=card`), left by going back.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { CardCreatePanel } from '../components/cards/CardCreatePanel'
-import { CardListPanel } from '../components/cards/CardListPanel'
+import { CARD_LIST_STYLES, CardListPanel } from '../components/cards/CardListPanel'
 import { CardViewPanel } from '../components/cards/CardViewPanel'
 import { StackedDeckPicker } from '../components/cards/StackedDeckPicker'
-import { DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { DECK_TREE_STYLES, DeckTreePanel } from '../components/shared/DeckTreePanel'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { useCardNavigation } from '../hooks/useCardNavigation'
+import { useOutlineStyle } from '../hooks/useOutlineStyles'
+import { outlineDevice } from '../lib/outlineStyles'
 import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { CARD_LAYOUT } from '../lib/pageLayouts'
+import type { SplitMode } from '../lib/splitLayout'
 import { EMPTY_FIELD_SEARCH, restoreFieldSearch, type FieldSearchState } from '../lib/fieldSearch'
-import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth } from '../lib/cardBrowse'
+import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth, showsFullCardView } from '../lib/cardBrowse'
 
 /**
  * 卡片頁面。Card page.
@@ -44,6 +55,33 @@ import { DASHBOARD_ENTRY_PARAM, isDashboardEntry, restoreCardDepth } from '../li
 export default function Cards() {
   const nav = useCardNavigation()
   const panels = usePanelWidths(CARD_LAYOUT)
+  // 大綱樣式（outline_shared_component D6）：疊成一欄算手機；牌組樹與卡片清單一起換
+  const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
+  const outlineStyle = useOutlineStyle('cards', layoutMode)
+  // 手機的全螢幕看卡畫面（D7）：疊成一欄、網址帶 view=card（從清單或 /graph 點卡片）時才用；建卡畫面開著時不用
+  const stacked = layoutMode === 'stacked'
+  const fullView = showsFullCardView({
+    stacked,
+    fullViewRequested: nav.fullViewRequested,
+    cardId: nav.cardId,
+    creating: nav.creating,
+  })
+  // 手機的建卡畫面也蓋住整個網站，和看卡畫面一樣從右邊滑入
+  const fullCreate = stacked && nav.creating
+  const covered = fullView || fullCreate
+  // 看卡畫面或建卡畫面開著時底下的頁面不捲動（觸控捲到卡面盡頭時不會帶動清單）。關掉時回到打開前的捲動位置：
+  // 瀏覽器在返回時恢復捲動，那時頁面還鎖著捲不動，會停在頂端
+  useEffect(() => {
+    if (!covered) return
+    const root = document.documentElement
+    const previous = root.style.overflow
+    const scrollTop = window.scrollY
+    root.style.overflow = 'hidden'
+    return () => {
+      root.style.overflow = previous
+      window.scrollTo({ top: scrollTop })
+    }
+  }, [covered])
 
   // 版面模式改變（例如收合選單、縮放視窗）會重新掛載面板；面板的狀態放在這裡才不會遺失
   // 牌組樹的展開狀態也記在 localStorage，下次回來維持原樣
@@ -102,6 +140,7 @@ export default function Cards() {
         />
       }
       panels={panels}
+      onModeChange={setLayoutMode}
       columns={[
         {
           id: 'deck',
@@ -110,8 +149,10 @@ export default function Cards() {
             const tree = (
               <DeckTreePanel
                 scrollable={sideBySide}
+                device={outlineDevice(layoutMode)}
                 toggled={deckToggled}
                 onToggled={setDeckToggled}
+                style={DECK_TREE_STYLES[outlineStyle]}
                 selected={nav.deck}
                 onSelect={(deck) => {
                   nav.selectDeck(deck)
@@ -148,9 +189,10 @@ export default function Cards() {
               selectedCardId={nav.cardId}
               onSearch={nav.submitSearch}
               onPage={nav.setPage}
-              onSelect={nav.selectCard}
+              onSelect={(cardId) => nav.selectCard(cardId, stacked)}
               creating={nav.creating}
               onToggleCreate={nav.toggleCreate}
+              style={CARD_LIST_STYLES[outlineStyle]}
             />
           ),
         },
@@ -158,16 +200,55 @@ export default function Cards() {
           id: 'viewer',
           resizable: 'viewer',
           render: (sideBySide, className) =>
-            nav.creating ? (
-              <CardCreatePanel
-                sideBySide={sideBySide}
-                className={className}
-                scrolledRef={scrolledCreateRef}
-                deck={nav.deck}
-                onClose={nav.closeCreate}
-                onViewCreated={nav.showCreated}
-              />
-            ) : (
+            fullView ? (
+              <FullScreenLayer>
+                {/* sideBySide 借用它「填滿高度、自己捲動」的排法（不是真的和清單並排） */}
+                <CardViewPanel
+                  sideBySide
+                  // 正面／背面那一列黏在頂端、半透明毛玻璃，卡面從它底下捲過去（像 AnkiMobile）
+                  glassToolbar
+                  className="rounded-none border-0"
+                  fieldsOpen={fieldsOpen}
+                  onFieldsOpen={setFieldsOpen}
+                  scrolledCardRef={scrolledCardRef}
+                  cardId={nav.cardId}
+                  deck={nav.deck}
+                  side={nav.side}
+                  trailLength={nav.trail.length}
+                  arrivedBack={nav.arrivedBack}
+                  onSide={nav.setSide}
+                  onBrowse={nav.openNotes}
+                  onBack={nav.goBack}
+                  onDeleted={nav.clearCard}
+                  // 平常靠返回鍵或右滑離開；讀不到卡片時（例如從連結直接打開、沒有上一頁）給一個出口
+                  onLeaveOnError={nav.clearCard}
+                />
+              </FullScreenLayer>
+            ) : nav.creating ? (
+              fullCreate ? (
+                <FullScreenLayer>
+                  {/* sideBySide 借用它「填滿高度、自己捲動」的排法 */}
+                  <CardCreatePanel
+                    sideBySide
+                    className="rounded-none border-0"
+                    scrolledRef={scrolledCreateRef}
+                    deck={nav.deck}
+                    onClose={nav.closeCreate}
+                    onViewCreated={(noteIds) => void nav.showCreated(noteIds, true)}
+                  />
+                </FullScreenLayer>
+              ) : (
+                <CardCreatePanel
+                  sideBySide={sideBySide}
+                  className={className}
+                  scrolledRef={scrolledCreateRef}
+                  deck={nav.deck}
+                  onClose={nav.closeCreate}
+                  onViewCreated={(noteIds) => void nav.showCreated(noteIds, stacked)}
+                />
+              )
+            ) : stacked ? null : (
+              // 手機（疊成一欄）清單下方不放卡面：點卡片進全螢幕看卡畫面
               <CardViewPanel
                 sideBySide={sideBySide}
                 className={className}
@@ -189,5 +270,25 @@ export default function Cards() {
         },
       ]}
     />
+  )
+}
+
+/**
+ * 手機上蓋住整個網站（側欄、頂端列、頁首）的一層，給全螢幕看卡畫面與建卡畫面用：高度為可見視窗，對話框
+ * （z-50 以上）與提示仍在它上面；打開時從右邊滑入（減少動態效果時不動畫）。捲動的連鎖只擋上下：左右也擋的話，
+ * 瀏覽器的左右滑動返回上一頁只剩卡面（iframe）上有效。
+ * A full-screen layer over the whole site that slides in from the right.
+ * @param props.children - 內容（自己填滿高度、自己捲動）。The content, which scrolls itself.
+ * @returns 掛在 body 上的 portal。A portal on the body.
+ */
+function FullScreenLayer({ children }: { children: ReactNode }) {
+  return createPortal(
+    <div
+      className="fixed inset-0 z-40 h-[100dvh] overscroll-y-contain bg-background animate-in slide-in-from-right duration-200 ease-out motion-reduce:animate-none"
+      data-full-screen-layer
+    >
+      {children}
+    </div>,
+    document.body,
   )
 }

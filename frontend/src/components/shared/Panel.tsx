@@ -12,6 +12,8 @@ export interface PanelProps {
   /** 標題列右側的按鈕。Buttons on the right of the header. */
   actions?: ReactNode
   className?: string
+  /** 標題列的 class（例如左右留白）。The header's class. */
+  headerClassName?: string
   contentClassName?: string
   children: ReactNode
 }
@@ -23,12 +25,14 @@ export interface PanelProps {
  * @returns 面板 JSX。Panel JSX.
  */
 export const Panel = forwardRef<HTMLDivElement, PanelProps>(function Panel(
-  { scrollable, title, actions, className, contentClassName, children },
+  { scrollable, title, actions, className, headerClassName, contentClassName, children },
   ref,
 ) {
   return (
     <Card ref={ref} className={cn(panelScrollClass(scrollable), className)}>
-      <CardHeader className={cn('pb-2 flex-row items-center justify-between space-y-0', scrollable && STICKY_HEADER)}>
+      <CardHeader
+        className={cn('pb-2 flex-row items-center justify-between space-y-0', scrollable && STICKY_HEADER, headerClassName)}
+      >
         <CardTitle className="text-base flex items-center gap-2">{title}</CardTitle>
         {actions}
       </CardHeader>

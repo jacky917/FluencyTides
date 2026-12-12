@@ -237,6 +237,10 @@ class AnkiCardInfo(BaseModel):
             Anki 渲染好的正面（``[sound:]`` 已換成 ``[anki:play:q:N]``）
         answer: the back as rendered by Anki (``[sound:]`` already replaced by ``[anki:play:a:N]``)
             Anki 渲染好的背面（``[sound:]`` 已換成 ``[anki:play:a:N]``）
+        queue: the Anki queue (see ``study_status.study_status``); ``None`` when AnkiConnect leaves it out
+            or sends ``null``, which makes the study status unknown
+            Anki 的 queue（見 ``study_status.study_status``）；AnkiConnect 沒給或給 ``null`` 時為 ``None``，
+            學習狀態為未知
     """
     cardId: int
     note: int
@@ -246,6 +250,7 @@ class AnkiCardInfo(BaseModel):
     fields: dict[str, AnkiCardField]
     question: str
     answer: str
+    queue: int | None = None
 
 
 # ============================================================================

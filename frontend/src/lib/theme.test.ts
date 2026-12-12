@@ -5,7 +5,11 @@ import {
   THEME_COLORS,
   THEME_KEY,
   THEME_TRANSITION_HOLD_MS,
+  TOP_BAR_ATTR,
+  TOP_BAR_SPACER_ATTR,
+  applyTheme,
   parseThemeChoice,
+  resampleTopBar,
   resolveTheme,
   transitionTheme,
 } from './theme'
@@ -42,6 +46,97 @@ describe('resolveTheme', () => {
   it('follows the system when nothing was chosen', () => {
     expect(resolveTheme('system', true)).toBe('dark')
     expect(resolveTheme('system', false)).toBe('light')
+  })
+})
+
+describe('applyTheme', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  // 測試環境是 node：只做出 applyTheme 用到的部分
+  const setup = (metaContent: string | null) => {
+    const meta = metaContent === null ? null : { content: metaContent }
+    const root = { dataset: {} as Record<string, string> }
+    vi.stubGlobal('document', {
+      documentElement: root,
+      querySelector: () =>
+        meta && {
+          getAttribute: () => meta.content,
+          setAttribute: (_name: string, value: string) => {
+            meta.content = value
+          },
+        },
+    })
+    return { meta, root }
+  }
+
+  it('sets the theme and page colour, and reports that the colour changed', () => {
+    const { meta, root } = setup(THEME_COLORS.light)
+    expect(applyTheme('dark')).toBe(true)
+    expect(root.dataset.theme).toBe('dark')
+    expect(meta?.content).toBe(THEME_COLORS.dark)
+  })
+
+  it('reports no change when the page colour is already right', () => {
+    setup(THEME_COLORS.dark)
+    expect(applyTheme('dark')).toBe(false)
+  })
+
+  it('still sets the theme when the theme-color tag is missing', () => {
+    const { root } = setup(null)
+    expect(applyTheme('dark')).toBe(false)
+    expect(root.dataset.theme).toBe('dark')
+  })
+})
+
+describe('resampleTopBar', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** 假的元素：只有 resampleTopBar 用到的部分。A fake element. */
+  const element = (attributes: string[] = [], next: unknown = null) => ({
+    style: { display: '' },
+    nextElementSibling: next,
+    hasAttribute: (name: string) => attributes.includes(name),
+  })
+
+  it('hides the bar for two frames behind its placeholder, then restores both', () => {
+    const spacer = element([TOP_BAR_SPACER_ATTR])
+    const bar = element([TOP_BAR_ATTR], spacer)
+    let selector = ''
+    vi.stubGlobal('document', {
+      querySelectorAll: (query: string) => {
+        selector = query
+        return [bar]
+      },
+    })
+    const frames: (() => void)[] = []
+    vi.stubGlobal('window', { requestAnimationFrame: (callback: () => void) => frames.push(callback) })
+
+    resampleTopBar()
+    expect(selector).toBe(`[${TOP_BAR_ATTR}]`)
+    expect([bar.style.display, spacer.style.display]).toEqual(['none', 'block'])
+    frames.shift()?.()
+    // 只過一個畫格還不能顯示：隱藏的狀態要先真的畫出來（實測只隱藏一個畫格無效）
+    expect([bar.style.display, spacer.style.display]).toEqual(['none', 'block'])
+    frames.shift()?.()
+    expect([bar.style.display, spacer.style.display]).toEqual(['', ''])
+  })
+
+  it('leaves the next element alone when it is not a placeholder', () => {
+    const other = element()
+    const bar = element([TOP_BAR_ATTR], other)
+    vi.stubGlobal('document', { querySelectorAll: () => [bar] })
+    vi.stubGlobal('window', { requestAnimationFrame: () => 0 })
+    resampleTopBar()
+    expect(bar.style.display).toBe('none')
+    expect(other.style.display).toBe('')
+  })
+
+  it('does nothing when the page has no marked bar', () => {
+    vi.stubGlobal('document', { querySelectorAll: () => [] })
+    const requestAnimationFrame = vi.fn()
+    vi.stubGlobal('window', { requestAnimationFrame })
+    resampleTopBar()
+    expect(requestAnimationFrame).not.toHaveBeenCalled()
   })
 })
 
@@ -97,7 +192,11 @@ describe('transitionTheme', () => {
     const started: (() => void)[] = []
     stubPage((change) => {
       started.push(change)
-      return { ready: Promise.reject(new Error('skipped')), updateCallbackDone: Promise.resolve() }
+      return {
+        ready: Promise.reject(new Error('skipped')),
+        updateCallbackDone: Promise.resolve(),
+        finished: Promise.resolve(),
+      }
     })
     const change = vi.fn()
     transitionTheme('light', 'dark', change)
@@ -110,13 +209,55 @@ describe('transitionTheme', () => {
   it('reports a failing switch inside a view transition once, with the target theme', async () => {
     const error = new Error('render failed')
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    stubPage(() => ({ ready: Promise.reject(error), updateCallbackDone: Promise.reject(error) }))
-    transitionTheme('light', 'dark', vi.fn())
+    stubPage(() => ({
+      ready: Promise.reject(error),
+      updateCallbackDone: Promise.reject(error),
+      finished: Promise.reject(error),
+    }))
+    // 失敗時照樣完成（不 reject），之後讓頂端重新取色的步驟才不會卡住
+    await expect(transitionTheme('light', 'dark', vi.fn())).resolves.toBeUndefined()
     await Promise.resolve()
     await Promise.resolve()
     expect(consoleError).toHaveBeenCalledOnce()
     expect(String(consoleError.mock.calls[0][0])).toContain('dark')
     consoleError.mockRestore()
+  })
+
+  it('settles once the view transition has finished', async () => {
+    let finish = () => {}
+    stubPage(() => ({
+      ready: Promise.resolve(),
+      updateCallbackDone: Promise.resolve(),
+      finished: new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+    }))
+    let settled = false
+    void transitionTheme('light', 'dark', vi.fn()).then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    finish()
+    await vi.waitFor(() => expect(settled).toBe(true))
+  })
+
+  it('settles at once when switching without a transition', async () => {
+    reducedMotion = true
+    stubPage()
+    await expect(transitionTheme('light', 'dark', vi.fn())).resolves.toBeUndefined()
+  })
+
+  it('settles after the fallback colour transition', async () => {
+    stubPage()
+    let settled = false
+    void transitionTheme('light', 'dark', vi.fn()).then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(THEME_TRANSITION_HOLD_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBe(true)
   })
 
   it('keeps the fallback class on through the colour transition, then removes it', () => {

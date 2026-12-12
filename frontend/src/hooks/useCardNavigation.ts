@@ -6,6 +6,8 @@ import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, retryTransient } from '../lib/apiError'
 import {
   BROWSE_PAGE_SIZE,
+  CARD_VIEW_FULL,
+  CARD_VIEW_PARAM,
   parseBrowseParams,
   pickNoteCard,
   pushTrail,
@@ -210,8 +212,9 @@ export function useCardNavigation() {
    * Opens the card of a just-created note from the create screen, in a new
    * history entry so going back returns to the form.
    * @param noteIds - 建立的筆記 ID。The created note IDs.
+   * @param fullView - 打開手機的全螢幕看卡畫面。Whether to open the phone's full-screen view.
    */
-  const showCreated = async (noteIds: number[]) => {
+  const showCreated = async (noteIds: number[], fullView = false) => {
     const search = `nid:${noteIds.join(',')}`
     await findNoteCard(
       noteIds,
@@ -219,7 +222,9 @@ export function useCardNavigation() {
         notFound: { title: '找不到新卡片', description: `可在清單搜尋 ${search} 確認。` },
         failed: { title: '無法打開新卡片', hint: `可在清單搜尋 ${search} 找到它。` },
       },
-      (target) => switchCard({ new: null, card: String(target), trail: null }),
+      // fullView：手機上打開全螢幕看卡畫面（清單下方沒有卡面）
+      (target) =>
+        switchCard({ new: null, card: String(target), trail: null, [CARD_VIEW_PARAM]: fullView ? CARD_VIEW_FULL : null }),
     )
   }
 
@@ -254,15 +259,19 @@ export function useCardNavigation() {
     // 搜尋、從清單選卡代表要看卡片：一併退出建卡畫面（換頁、翻面不退出）。選牌組不退出：建卡畫面開著時
     // 換牌組是要改建在哪裡，填到一半的表單保持開著（`docs/wip/retire_generate_page_FEAT_2026-11-23.md` D4）
     selectDeck: (deck: string | null) =>
-      update({ deck, page: null, card: null, trail: null, new: state.creating ? '1' : null }),
-    submitSearch: (q: string) => update({ q, page: null, card: null, trail: null, new: null }),
+      update({ deck, page: null, card: null, trail: null, new: state.creating ? '1' : null, [CARD_VIEW_PARAM]: null }),
+    submitSearch: (q: string) =>
+      update({ q, page: null, card: null, trail: null, new: null, [CARD_VIEW_PARAM]: null }),
     setPage: (page: number) => update({ page: page > 1 ? String(page) : null }),
     // 點目前這張卡片不算換卡，保留正反面
-    selectCard: (id: number) =>
-      id === cardId
-        ? update({ card: String(id), trail: null, new: null })
-        : switchCard({ card: String(id), trail: null, new: null }),
-    clearCard: () => update({ card: null, trail: null }),
+    // fullView：網址多帶 view=card，Cards 頁據此蓋上全螢幕看卡畫面；返回上一筆（沒有 view）就回到清單
+    // view 的規則：選牌組、搜尋、從清單選卡（電腦）、清掉卡片都會拿掉它（離開看卡畫面）；卡面上的跳轉
+    // （openNotes、goBack）保留它，在看卡畫面裡一步步跳、返回時也一步步退回（D7）；showCreated 由呼叫端決定
+    selectCard: (id: number, fullView = false) => {
+      const changes = { card: String(id), trail: null, new: null, [CARD_VIEW_PARAM]: fullView ? CARD_VIEW_FULL : null }
+      return id === cardId ? update(changes) : switchCard(changes)
+    },
+    clearCard: () => update({ card: null, trail: null, [CARD_VIEW_PARAM]: null }),
     setSide: (side: CardSide) =>
       update({ side: side === 'answer' ? side : null }, { replace: true, state: location.state }),
     openNotes,

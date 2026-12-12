@@ -1,6 +1,7 @@
 /**
  * 主題樹的版面（`docs/wip/trilingual_topic_tree_FEAT_2026-11-22.md` D3）：由左往右的樹，每一層一欄、每個葉節點一列，
  * 父節點對齊在它第一個與最後一個子節點的中間。座標固定，不跑力導向排版，同一層節點多時也不會重疊。
+ * 手機用的窄版間距、鏡頭與點擊判定見 `docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D3、D4。
  *
  * The topic tree layout: one column per level, one row per leaf, parents centred on their children; fixed
  * coordinates instead of a force simulation.
@@ -15,6 +16,40 @@ export const ROW_GAP = 52
 /** 節點框的寬度與高度。The node box size. */
 export const NODE_WIDTH = 170
 export const NODE_HEIGHT = 34
+
+/** 版面的間距與框的大小（圖的座標單位）。Spacing and box size, in graph units. */
+export interface TreeSpacing {
+  /** 一欄的寬度。The column width. */
+  levelGap: number
+  /** 一列的高度。The row height. */
+  rowGap: number
+  nodeWidth: number
+  nodeHeight: number
+}
+
+/** 一般寬度的版面。The default spacing. */
+export const WIDE_SPACING: Readonly<TreeSpacing> = Object.freeze({ levelGap: LEVEL_GAP, rowGap: ROW_GAP, nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT })
+
+/**
+ * 窄螢幕（手機）的版面（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D3）：框窄一點、欄距短一點，
+ * 縮放 100% 時根節點與第一層的子節點剛好放得進 375px 寬的手機。
+ * The narrow-screen spacing: at 100% the root and its children fit a 375px phone.
+ */
+export const NARROW_SPACING: Readonly<TreeSpacing> = Object.freeze({ levelGap: 170, rowGap: 46, nodeWidth: 140, nodeHeight: 34 })
+
+/** 畫布寬度小於這個值（px）時用窄版版面與可讀縮放。Below this canvas width the narrow layout is used. */
+export const NARROW_MAX_WIDTH = 600
+
+/**
+ * 這個畫布寬度要不要用窄版版面；還沒量到大小（0 或沒有）時當一般寬度。圖與頁面（記視角的鍵）共用這個判斷，
+ * 兩邊才不會一邊用窄版座標、一邊記成一般版面。
+ * Whether a canvas width uses the narrow layout; unmeasured counts as wide.
+ * @param width - 畫布寬度（px）。The canvas width.
+ * @returns 窄版時為 true。True for the narrow layout.
+ */
+export function isNarrowWidth(width: number | undefined): boolean {
+  return width !== undefined && width > 0 && width < NARROW_MAX_WIDTH
+}
 
 /** 根節點的 id（後端 `topic_tree.build_graph`）。The root node id. */
 export const ROOT_ID = 'root'
@@ -39,9 +74,16 @@ export function linkEnd(end: TopicTreeLink['source'] | { id: string }): string {
  * @param nodes - 節點。The nodes.
  * @param links - 父指向子的連線，順序就是子節點由上到下的順序。Parent-to-child links, in display order.
  * @param rootId - 根節點 id。The root id.
+ * @param spacing - 欄距與列距；省略為一般寬度。The spacing; the default when omitted.
  * @returns id → 座標。Positions by node id.
  */
-export function layoutTree(nodes: TopicTreeNode[], links: TopicTreeLink[], rootId: string = ROOT_ID): Map<string, TreePosition> {
+export function layoutTree(
+  nodes: TopicTreeNode[],
+  links: TopicTreeLink[],
+  rootId: string = ROOT_ID,
+  spacing: Pick<TreeSpacing, 'levelGap' | 'rowGap'> = WIDE_SPACING,
+): Map<string, TreePosition> {
+  const { levelGap, rowGap } = spacing
   const known = new Set(nodes.map((node) => node.id))
   const children = new Map<string, string[]>()
   for (const link of links) {
@@ -56,16 +98,16 @@ export function layoutTree(nodes: TopicTreeNode[], links: TopicTreeLink[], rootI
   // 深度優先：葉節點依序佔一列，父節點放在子節點的中間；已放過的節點不再走（防止資料有環）
   const place = (id: string, level: number): number => {
     const kids = (children.get(id) ?? []).filter((kid) => !positions.has(kid) && kid !== id)
-    positions.set(id, { x: level * LEVEL_GAP, y: 0 })
+    positions.set(id, { x: level * levelGap, y: 0 })
     if (kids.length === 0) {
-      const y = row * ROW_GAP
+      const y = row * rowGap
       row += 1
-      positions.set(id, { x: level * LEVEL_GAP, y })
+      positions.set(id, { x: level * levelGap, y })
       return y
     }
     const ys = kids.map((kid) => place(kid, level + 1))
     const y = (ys[0] + ys[ys.length - 1]) / 2
-    positions.set(id, { x: level * LEVEL_GAP, y })
+    positions.set(id, { x: level * levelGap, y })
     return y
   }
   place(rootId, 0)
@@ -73,8 +115,8 @@ export function layoutTree(nodes: TopicTreeNode[], links: TopicTreeLink[], rootI
 }
 
 /**
- * 這個節點的子節點有沒有畫在圖上；沒有就在框上顯示子卡數（收起的節點）。
- * Whether the node has children that are not drawn, so its box shows the count.
+ * 這個節點的子節點有沒有畫在圖上（收起的節點）；收起時徽章畫成實心、展開時畫外框。
+ * Whether the node has children that are not drawn; folded nodes draw a solid badge.
  * @param node - 節點。The node.
  * @param links - 連線。The links.
  * @returns 有子節點但都沒畫出來時為 true。True when folded.
@@ -85,16 +127,75 @@ export function isFolded(node: TopicTreeNode, links: TopicTreeLink[]): boolean {
 }
 
 /**
- * 點節點要做什麼：有子節點就進入子牌組；沒有子節點的卡片（含根節點的主題卡）開卡片詳情；其他不做事。
- * 根節點本身就是目前所在的牌組，所以點根節點不會「進入」。
- * What a click on a node does.
+ * 這個節點能不能進入、要進入哪個牌組：有子項目的卡片或分類牌組可以；根節點本身就是目前所在的牌組，不能進入。
+ * The deck a node enters, if any; the root is where we already are.
  * @param node - 節點。The node.
- * @returns 進入的牌組、要開的筆記，或 null。The deck to enter, the note to open, or null.
+ * @returns 要進入的牌組，或 null。The deck, or null.
  */
-export function nodeAction(node: TopicTreeNode): { enter: string } | { open: number } | null {
-  if (node.kind !== 'root' && node.child_deck && node.child_count) return { enter: node.child_deck }
-  if (node.note_id) return { open: node.note_id }
+export function enterDeck(node: TopicTreeNode): string | null {
+  return node.kind !== 'root' && node.child_deck && node.child_count ? node.child_deck : null
+}
+
+/**
+ * 數字徽章的文字：可以進入的節點顯示「子項目數 ›」。The badge text of a node that can be entered.
+ * @param node - 節點。The node.
+ * @returns 徽章文字；不能進入時為空字串。The badge, or an empty string.
+ */
+export function badgeText(node: TopicTreeNode): string {
+  return enterDeck(node) ? `${node.child_count} ›` : ''
+}
+
+/** 點一下要做的事：進入子牌組或打開卡片頁。What a tap does. */
+export type TapAction = { enter: string } | { card: number } | null
+
+/**
+ * 點一下要做什麼（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D4）：點數字徽章＝進入；點卡片＝打開
+ * 卡片頁（含根節點是主題卡時）；分類牌組（沒有對應的卡）沒有卡片可開，點哪裡都是進入。
+ * What a tap does: the badge enters, a card opens the card page, a category deck enters.
+ * @param node - 節點。The node.
+ * @param onBadge - 點在數字徽章上。Whether the badge was tapped.
+ * @returns 要做的事，或 null。The action, or null.
+ */
+export function tapAction(node: TopicTreeNode, onBadge: boolean): TapAction {
+  const deck = enterDeck(node)
+  if (deck && (onBadge || !node.note_id)) return { enter: deck }
+  if (node.note_id) return { card: node.note_id }
   return null
+}
+
+/** 數字徽章的點擊範圍：框右側這麼寬（圖的座標單位）。The badge's hit width at the box's right edge. */
+export const BADGE_HIT_WIDTH = 44
+
+/**
+ * 某個位置落在哪個節點框裡。Which node box contains a point.
+ * @param nodes - 節點與座標（框的中心）。Nodes with box centres.
+ * @param point - 圖座標。The point, in graph coordinates.
+ * @param spacing - 框的大小。The box size.
+ * @returns 節點，或 null。The node, or null.
+ */
+export function nodeAt<T extends TreePosition>(
+  nodes: T[],
+  point: TreePosition,
+  spacing: Pick<TreeSpacing, 'nodeWidth' | 'nodeHeight'>,
+): T | null {
+  return (
+    nodes.find(
+      (node) => Math.abs(point.x - node.x) <= spacing.nodeWidth / 2 && Math.abs(point.y - node.y) <= spacing.nodeHeight / 2,
+    ) ?? null
+  )
+}
+
+/**
+ * 某個位置是否落在節點的數字徽章範圍（框右側 {@link BADGE_HIT_WIDTH}）。只看左界：前提是這個點已經在框內
+ * （先用 {@link nodeAt}，或 force-graph 已經找到這個節點）。
+ * Whether a point already inside the box hits the badge area.
+ * @param node - 節點框的中心。The box centre.
+ * @param point - 圖座標。The point.
+ * @param spacing - 框的大小。The box size.
+ * @returns 在徽章範圍時為 true。True on the badge.
+ */
+export function isOnBadge(node: TreePosition, point: TreePosition, spacing: Pick<TreeSpacing, 'nodeWidth'>): boolean {
+  return point.x >= node.x + spacing.nodeWidth / 2 - BADGE_HIT_WIDTH
 }
 
 /**
@@ -109,4 +210,66 @@ export function deckCrumbs(deck: string | null): { label: string; deck: string |
   const parts = deck.split('::')
   parts.forEach((part, index) => crumbs.push({ label: part, deck: parts.slice(0, index + 1).join('::') }))
   return crumbs
+}
+
+/** 鏡頭：縮放倍率與畫面中心對準的圖座標。The zoom and the graph point at the view centre. */
+export interface TreeCamera {
+  zoom: number
+  x: number
+  y: number
+}
+
+/**
+ * 鏡頭的兩種取景：`fit` 整棵樹放得下（最大 1.5 倍）；`readable` 縮放 100%、從左上角開始，放不下的部分拖曳去看
+ * （整棵樹在 100% 以上就放得下時和 `fit` 相同）。
+ * The two framings: the whole tree, or 100% from the top-left corner.
+ */
+export type TreeFraming = 'fit' | 'readable'
+
+/** `fit` 時四周留的空白（px）。The margin of the fit framing. */
+const FIT_PADDING = 32
+/** `fit` 最小的縮放：畫布比留白還小時（例如版面轉場中）也不會算出 0 或負數。The smallest fit zoom. */
+const MIN_FIT_ZOOM = 0.05
+/** `readable` 時左上角留的空白（px）。The margin of the readable framing. */
+const READABLE_PADDING = 12
+
+/**
+ * 算出鏡頭（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D3）。react-force-graph 的 `zoomToFit` 只看
+ * 節點中心點、不知道框有多寬，所以用框的範圍自己算。
+ * Computes the camera from the boxes' extent.
+ * @param positions - 節點框的中心。The box centres.
+ * @param spacing - 框的大小。The box size.
+ * @param width - 畫布寬度（px）。The canvas width.
+ * @param height - 畫布高度（px）。The canvas height.
+ * @param framing - 取景方式。The framing.
+ * @returns 鏡頭；沒有節點或畫布沒有大小時為 null。The camera, or null.
+ */
+export function treeCamera(
+  positions: TreePosition[],
+  spacing: Pick<TreeSpacing, 'nodeWidth' | 'nodeHeight'>,
+  width: number,
+  height: number,
+  framing: TreeFraming,
+): TreeCamera | null {
+  if (positions.length === 0 || width <= 0 || height <= 0) return null
+  const xs = positions.map((p) => p.x)
+  const ys = positions.map((p) => p.y)
+  const left = Math.min(...xs) - spacing.nodeWidth / 2
+  const right = Math.max(...xs) + spacing.nodeWidth / 2
+  const top = Math.min(...ys) - spacing.nodeHeight / 2
+  const bottom = Math.max(...ys) + spacing.nodeHeight / 2
+  const fitZoom = Math.max(
+    MIN_FIT_ZOOM,
+    Math.min(1.5, (width - 2 * FIT_PADDING) / (right - left), (height - 2 * FIT_PADDING) / (bottom - top)),
+  )
+  const centred = { x: (left + right) / 2, y: (top + bottom) / 2 }
+  if (framing === 'fit' || fitZoom >= 1) return { zoom: fitZoom, ...centred }
+  // 100%：放得下的方向置中，放不下的方向從左（上）邊開始
+  const fitsWidth = right - left + 2 * READABLE_PADDING <= width
+  const fitsHeight = bottom - top + 2 * READABLE_PADDING <= height
+  return {
+    zoom: 1,
+    x: fitsWidth ? centred.x : left + width / 2 - READABLE_PADDING,
+    y: fitsHeight ? centred.y : top + height / 2 - READABLE_PADDING,
+  }
 }

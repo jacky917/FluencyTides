@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FluencyTidesAPI } from '../api/client'
 import { describeApiError, isBackendError } from '../lib/apiError'
+import { useCardLayerStrategy } from '../hooks/useCardLayerStrategy'
 import { buildCardDocument, createFrameMessageHandler, type ScrollGesture } from '../lib/ankiFrame'
 import { WEB_DEEP_LINK_ACTIONS } from '../lib/deepLinks'
 import { cn } from '../lib/utils'
@@ -89,11 +90,13 @@ export function CardFrame({
   }, [failedMedia, notices, frameErrors])
   // 內容一變就換 nonce：舊文件還在進行中的下載不會被新文件誤收。有處理深連結時才把名單交給卡面
   const handlesDeepLinks = onDeepLink !== undefined
+  // 卡面外框的策略（偏好設定）：所有顯示卡面的地方一致，改了立刻重畫
+  const { strategy: layerStrategy } = useCardLayerStrategy()
   const { srcDoc, nonce } = useMemo(() => {
     const documentNonce = newNonce()
     const actions = handlesDeepLinks ? WEB_DEEP_LINK_ACTIONS : []
-    return { srcDoc: buildCardDocument(html, ord, documentNonce, actions), nonce: documentNonce }
-  }, [html, ord, handlesDeepLinks])
+    return { srcDoc: buildCardDocument(html, ord, documentNonce, actions, layerStrategy), nonce: documentNonce }
+  }, [html, ord, handlesDeepLinks, layerStrategy])
 
   useEffect(() => {
     let active = true

@@ -38,10 +38,13 @@ export function useElasticOverscroll(
     controllerRef.current = controller
 
     const onWheel = (event: WheelEvent) => controller.wheel(event.deltaY)
-    const onTouchStart = (event: TouchEvent) => controller.touch('start', event.touches[0]?.screenY)
+    const onTouchStart = (event: TouchEvent) =>
+      controller.touch('start', event.touches[0]?.screenY, event.touches[0]?.screenX)
     const onTouchMove = (event: TouchEvent) => {
-      // 拉動中取消原生捲動，否則瀏覽器會同時捲動或觸發整頁的回彈
-      if (controller.touch('move', event.touches[0]?.screenY) && event.cancelable) event.preventDefault()
+      // 拉動中取消原生捲動，否則瀏覽器會同時捲動或觸發整頁的回彈。左右滑動不會拉動，所以不會取消，
+      // 手機的右滑返回上一頁才不會被擋掉
+      const touch = event.touches[0]
+      if (controller.touch('move', touch?.screenY, touch?.screenX) && event.cancelable) event.preventDefault()
     }
     const onTouchEnd = () => controller.touch('end')
     scroller.addEventListener('wheel', onWheel, { passive: true })
@@ -64,6 +67,6 @@ export function useElasticOverscroll(
     const controller = controllerRef.current
     if (!controller) return
     if (gesture.kind === 'wheel') controller.wheel(gesture.deltaY)
-    else controller.touch(gesture.phase, gesture.y)
+    else controller.touch(gesture.phase, gesture.y, gesture.x)
   }, [])
 }

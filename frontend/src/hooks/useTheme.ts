@@ -5,6 +5,7 @@ import {
   THEME_KEY,
   applyTheme,
   parseThemeChoice,
+  resampleTopBar,
   resolveTheme,
   systemPrefersDark,
   transitionTheme,
@@ -68,13 +69,17 @@ export function useTheme(): ThemeState {
     const request = ++latestRequest
     const current = pendingChoice ?? readThemeChoice()
     pendingChoice = next
-    transitionTheme(resolveTheme(current, systemPrefersDark()), resolveTheme(next, systemPrefersDark()), () => {
+    let colourChanged = false
+    void transitionTheme(resolveTheme(current, systemPrefersDark()), resolveTheme(next, systemPrefersDark()), () => {
       // 已經有更新的切換：交給它寫入，這次不動（否則舊的選擇會蓋掉新的）
       if (request !== latestRequest) return
       pendingChoice = null
       // 在過場的回調裡同步換好：View Transitions 拍「之後」的畫面時，頁面與 React 都已經是新主題
       flushSync(() => writeThemeChoice(next))
-      applyTheme(resolveTheme(next, systemPrefersDark()))
+      colourChanged = applyTheme(resolveTheme(next, systemPrefersDark()))
+    }).then(() => {
+      // 過場結束才處理：過場中隱藏標題列，會被拍進「之後」的畫面
+      if (colourChanged) resampleTopBar()
     })
   }, [])
 
@@ -90,6 +95,7 @@ export function useTheme(): ThemeState {
 export function useApplyTheme(): void {
   const { theme } = useTheme()
   useEffect(() => {
-    applyTheme(theme)
+    // 其他分頁改了選擇、跟著系統換深淺色：沒有過場，換了顏色就直接讓手機重新取色
+    if (applyTheme(theme)) resampleTopBar()
   }, [theme])
 }

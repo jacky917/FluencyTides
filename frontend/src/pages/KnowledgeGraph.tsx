@@ -1,7 +1,8 @@
 import { useState, useMemo, useRef, useEffect, type CSSProperties, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ForceGraph2D from 'react-force-graph-2d'
-import { RefreshCw, Settings, Link as LinkIcon, Loader2, X, Maximize2, Minimize2 } from 'lucide-react'
+import { RefreshCw, Settings, Link as LinkIcon, Loader2, X, Maximize2, Minimize2, FolderTree, ChevronDown, ZoomIn, ZoomOut, List, Network } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { FluencyTidesAPI } from '../api/client'
 import { useDeckStatus } from '../hooks/useDeckStatus'
@@ -10,19 +11,37 @@ import { useLocalStorage } from '../hooks/useStoredState'
 import { usePanelWidths } from '../hooks/usePanelWidths'
 import { collectNodePositions, readGraphView, seedNodePositions, writeGraphCamera, writeGraphView } from '../lib/graphView'
 import { GRAPH_LAYOUT } from '../lib/pageLayouts'
+import { readGraphDeck, readTreeView, treeCameraScope, withGraphDeck, withTreeView, type TreeView } from '../lib/graphParams'
+import { readListOpen, readListScroll, writeListOpen, writeListScroll } from '../lib/treeListState'
+import type { SplitMode } from '../lib/splitLayout'
+import { findNoteCardUrl, noteCardsQuery, prefetchNoteCards } from '../lib/cardJump'
+import { withCardFullView } from '../lib/cardBrowse'
 import { permissionsFromCapabilities } from '../lib/cardFields'
 import { graphHandlers, graphQueryKey, graphViewScope, nodeTooltip, onlyDepthChanged, pickGraphHandler } from '../lib/graphQuery'
+import { isStudyStatus } from '../lib/studyStatus'
 import { cn } from '../lib/utils'
 import { FIELD_FOCUS, TINT_EXPANDED, TINT_PRESSED_OUTLINE } from '../lib/interactionStyles'
 import type { GenericNoteDetail, GraphNode } from '../types/api'
 import { CardDetailModal } from '../components/CardDetailModal'
-import { TopicTreeGraph } from '@/features/graph-views/engines/topic-tree'
+import {
+  CARDS_TOPIC_LIST_STYLE,
+  DEFAULT_TOPIC_LIST_STYLE,
+  TopicTreeGraph,
+  TopicTreeList,
+  isNarrowWidth,
+  type TopicListStyle,
+  type TreeCamera,
+} from '@/features/graph-views/engines/topic-tree'
 import type { GraphTheme } from '@/features/graph-views/core'
 import { useGraphTheme } from '../hooks/useGraphTheme'
 import { useStoryThemeList } from '../hooks/useStoryGame'
 import { ConfirmDialog, type ConfirmDialogProps } from '../components/shared/ConfirmDialog'
 import { DeckCrumbs, DeckScopeSelects, SCOPE_SELECT_CLASS } from '../components/shared/DeckScopeBar'
-import { DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { DEPTH_OPTIONS } from '../lib/deckScope'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../components/ui/sheet'
+import { DECK_TREE_STYLES, DeckTreePanel } from '../components/shared/DeckTreePanel'
+import { useOutlineStyle } from '../hooks/useOutlineStyles'
+import { outlineDevice, type OutlineStyleId } from '../lib/outlineStyles'
 import { PageHeader } from '../components/shared/PageHeader'
 import { SplitLayout } from '../components/shared/SplitLayout'
 import { Card } from '../components/ui/card'
@@ -63,6 +82,15 @@ const FONT_SIZES = [
 const ALL_DECKS = 'All Decks'
 
 /**
+ * 每個大綱樣式代號對應的主題大綱樣式（引擎不認得網站的樣式代號，所以對照表放在這裡；新增代號時編譯器會
+ * 要求補上）。The topic outline style of each style id.
+ */
+const TOPIC_LIST_STYLES: Readonly<Record<OutlineStyleId, Readonly<TopicListStyle>>> = Object.freeze({
+  default: DEFAULT_TOPIC_LIST_STYLE,
+  cards: CARDS_TOPIC_LIST_STYLE,
+})
+
+/**
  * 這個瀏覽器能不能讓元素全螢幕：iPhone 的 Safari 沒有 `Element.requestFullscreen`，內嵌視窗
  * 沒有允許時 `document.fullscreenEnabled` 為 false。
  * Whether the browser can make an element fullscreen.
@@ -81,12 +109,17 @@ type PendingConfirm = Omit<ConfirmDialogProps, 'onCancel' | 'message'> & { messa
  *
  * - handler 選單只列開放圖譜的；負責多種筆記類型時可再選一種；標準圖譜（單點）可選節點名稱用的欄位。
  * - 關聯圖譜（`capabilities.graph.links`，例如單字卡）才有建立、刪除連線與清理失效關聯。
- * - 樹狀圖譜（`capabilities.graph.layout === 'tree'`，三語對話卡）：卡片＋同名子牌組的主題樹，可設展開層數；
- *   點有子節點的節點進入它的子牌組（牌組樹同步），上方麵包屑可退回。
- * - 點節點以該 handler 讀取筆記，打開卡片詳情（權限依 handler 的能力）；幽靈節點沒有筆記，不開。
+ * - 樹狀圖譜（`capabilities.graph.layout === 'tree'`，三語對話卡）：卡片＋同名子牌組的主題樹，用圖或清單呈現
+ *   （`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D4–D8）。點卡片跳到卡片頁；長按（觸控）或右鍵開卡片詳情；
+ *   點右側數字徽章或分類牌組進入子牌組。牌組放在網址，瀏覽器的上一頁回到上一個牌組；並排時上方另有麵包屑。
+ * - 其他圖譜點節點以該 handler 讀取筆記，打開卡片詳情（權限依 handler 的能力）；幽靈節點沒有筆記，不開。
  *
  * 全螢幕時只看得到被放大的區塊，所以這頁的提示用 toast（全螢幕時在區塊內另掛一個 Toaster）、確認用
- * 頁面內的視窗，不用 `alert`／`confirm`：瀏覽器顯示原生對話框前會退出全螢幕。
+ * 頁面內的視窗，不用 `alert`／`confirm`：瀏覽器顯示原生對話框前會退出全螢幕。沒有全螢幕 API 的瀏覽器
+ * （iPhone 的 Safari）改用 CSS 把區塊鋪滿視窗（假全螢幕）。
+ *
+ * 疊成一欄（手機）時圖優先（`docs/wip/graph_mobile_trilingual_FEAT_2026-12-08.md` D1）：牌組樹收進底部抽屜、
+ * 由工具列的牌組按鈕打開；工具列縮成一列（卡片類型等收進設定選單，細節見 D1）；圖的區塊填滿剩下的螢幕高度。
  *
  * Knowledge graph page: the deck tree picks the deck; the graph shows the
  * selected handler's notes, with relation editing only for relation graphs.
@@ -94,7 +127,25 @@ type PendingConfirm = Omit<ConfirmDialogProps, 'onCancel' | 'message'> & { messa
  */
 export default function KnowledgeGraph() {
   const defaultDeck = import.meta.env.VITE_DEFAULT_DECK || ALL_DECKS
-  const [selectedDeck, setSelectedDeck] = useLocalStorage('kg_selectedDeck', defaultDeck)
+  // 牌組放在網址（D6）：換牌組新增一筆歷史，瀏覽器的上一頁（手機返回手勢、滑鼠側鍵）回到上一個牌組，
+  // 從卡片頁回來也停在原本的牌組。網址沒有指定時（從側邊欄進來）用記住的牌組補上；記住的牌組跟著網址更新
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlDeck = readGraphDeck(searchParams)
+  const [storedDeck, setStoredDeck] = useLocalStorage('kg_selectedDeck', defaultDeck)
+  const selectedDeck = urlDeck === undefined ? storedDeck : (urlDeck ?? ALL_DECKS)
+  useEffect(() => {
+    if (urlDeck === undefined) {
+      setSearchParams((params) => withGraphDeck(params, storedDeck === ALL_DECKS ? null : storedDeck), { replace: true })
+    } else {
+      setStoredDeck(urlDeck ?? ALL_DECKS)
+    }
+    // 只跟著網址走；storedDeck 只在網址沒有牌組時讀一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlDeck])
+  const setSelectedDeck = (deck: string) => {
+    if (deck === selectedDeck) return
+    setSearchParams((params) => withGraphDeck(params, deck === ALL_DECKS ? null : deck))
+  }
   const [deckToggled, setDeckToggled] = useLocalStorage<Record<string, boolean>>('graph_deck_toggled', {})
   const panels = usePanelWidths(GRAPH_LAYOUT)
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null)
@@ -110,6 +161,9 @@ export default function KnowledgeGraph() {
   const [fontSizeMultiplier, setFontSizeMultiplier] = useLocalStorage('kg_fontSizeMultiplier', 1.0);
   const [textVisibilityThreshold, setTextVisibilityThreshold] = useLocalStorage('kg_textVisibilityThreshold', 1.0);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  // 疊成一欄時的牌組抽屜；窄螢幕的主題樹預設可讀大小，按鈕切到全貌
+  const [deckSheetOpen, setDeckSheetOpen] = useState(false)
+  const [treeOverview, setTreeOverview] = useState(false)
 
   // Link Mode State
   const [isLinkMode, setIsLinkMode] = useState(false);
@@ -122,6 +176,49 @@ export default function KnowledgeGraph() {
 
   const queryClient = useQueryClient()
   const fgRef = useRef<any>();
+
+  // 點主題樹的卡片：查出卡片 id 後跳到卡片頁（D5，新增一筆歷史，上一頁回到這裡）；查詢中不能重複點。
+  // 查詢回來時使用者已換了牌組（點徽章、上一頁）或離開這一頁，就不跳也不提示（比照 useCardNavigation）
+  const navigate = useNavigate()
+  const [jumpingNote, setJumpingNote] = useState<number | null>(null)
+  const latestDeck = useRef(selectedDeck)
+  useEffect(() => {
+    latestDeck.current = selectedDeck
+  })
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const openCardPage = async (noteId: number) => {
+    if (jumpingNote !== null) return
+    const startDeck = selectedDeck
+    const stale = () => !mounted.current || latestDeck.current !== startDeck
+    setJumpingNote(noteId)
+    let url: string | null
+    try {
+      url = await findNoteCardUrl(queryClient, noteId)
+    } catch (err) {
+      // 先記錄再看是否過時：查詢途中換了牌組，非後端的錯誤（程式 bug）也要留下紀錄
+      if (!isBackendError(err)) console.error('[KnowledgeGraph] 查詢卡片失敗', { noteId, err })
+      if (!stale()) toast.error('無法查詢卡片', { description: describeApiError(err).message })
+      return
+    } finally {
+      setJumpingNote(null)
+    }
+    if (stale()) return
+    if (url) {
+      // 手機上直接打開卡片頁的全螢幕看卡畫面（outline_shared_component D7），返回回到這裡
+      navigate(stacked ? withCardFullView(url) : url)
+      return
+    }
+    // 筆記沒有卡片：多半已在 Anki 刪除，圖譜是舊的。丟掉這次查到的空結果並重新抓圖譜
+    queryClient.removeQueries({ queryKey: noteCardsQuery(noteId).queryKey })
+    void queryClient.invalidateQueries({ queryKey: ['graph'] })
+    toast.error('找不到這張筆記的卡片', { description: '可能已在 Anki 刪除，正在重新載入圖譜。' })
+  }
   // 圖的容器（graphArea）會在版面模式切換、或載入／錯誤／空資料狀態切換時重新掛載；
   // 「回到上次的縮放與中心點」與「Adjust Graph Physics」兩個 effect 依它重跑，才會套到新的圖上
   const [graphAreaRef, graphSize, graphArea] = useElementSize()
@@ -145,7 +242,21 @@ export default function KnowledgeGraph() {
     document.addEventListener('fullscreenchange', onChange)
     return () => document.removeEventListener('fullscreenchange', onChange)
   }, [])
+  // 假全螢幕：沒有全螢幕 API 時（iPhone 的 Safari）用 CSS 把區塊鋪滿視窗，期間鎖住頁面捲動
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false)
+  useEffect(() => {
+    if (!pseudoFullscreen) return
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previous
+    }
+  }, [pseudoFullscreen])
   const toggleFullscreen = () => {
+    if (!CAN_FULLSCREEN) {
+      setPseudoFullscreen((on) => !on)
+      return
+    }
     if (document.fullscreenElement) {
       // 退出失敗時畫面仍停在全螢幕，使用者可以再按 Esc；只記下來方便除錯
       document.exitFullscreen().catch((err: unknown) => console.warn('[KnowledgeGraph] 退出全螢幕失敗', err))
@@ -184,17 +295,35 @@ export default function KnowledgeGraph() {
   const noteType = noteTypeChoice !== null && currentHandler?.note_types.includes(noteTypeChoice) ? noteTypeChoice : null
   // 關聯圖譜與樹狀圖譜的節點名稱固定，不能選欄位
   const labelField = handlerName && !relationGraph && !treeGraph ? labelFieldChoices[handlerName] || null : null
-  const depth = treeGraph ? treeDepth : null
+  // 樹狀圖譜用清單或圖呈現（D8）：網址的 view 優先，其次是使用者切過的，再來手機預設清單、桌機預設圖。
+  // 切換取代目前的歷史（不是導覽）。手機的清單沒有層數設定，一次抓全部、用列內展開控制（不改使用者的層數設定）
+  const [layoutMode, setLayoutMode] = useState<SplitMode | null>(null)
+  const stacked = layoutMode === 'stacked'
+  // 大綱樣式（outline_shared_component D6）：這一頁的牌組樹與主題大綱一起換
+  const outlineStyle = useOutlineStyle('graph', layoutMode)
+  const deckTreeStyle = DECK_TREE_STYLES[outlineStyle]
+  const [storedTreeView, setStoredTreeView] = useLocalStorage<TreeView | null>('kg_tree_view', null)
+  const treeView: TreeView = readTreeView(searchParams) ?? storedTreeView ?? (stacked ? 'list' : 'graph')
+  const treeList = treeGraph && treeView === 'list'
+  const chooseTreeView = (view: TreeView) => {
+    setStoredTreeView(view)
+    setSearchParams((params) => withTreeView(params, view), { replace: true })
+  }
+  const depth = treeGraph ? (treeList && stacked ? 0 : treeDepth) : null
+  // 版面模式還沒量到、圖譜查詢還沒開始：當作讀取中（不要落到「這個牌組沒有…」的空狀態）
+  const awaitingLayout = handlerName !== null && layoutMode === null
   const viewScope = graphViewScope(handlerName ?? '', selectedDeck, noteType)
 
   const {
     data: graphData,
     isLoading,
+    isPlaceholderData,
     error: graphError,
   } = useQuery({
     queryKey: graphQueryKey(handlerName, selectedDeck, noteType, labelField, depth),
     queryFn: () => FluencyTidesAPI.getHandlerGraph(handlerName!, { deck: selectedDeck, noteType, labelField, depth }),
-    enabled: handlerName !== null,
+    // 版面模式（決定手機清單抓全部）在第一次繪製前就量好（SplitLayout 量到寬度才回報）；量好之前不抓，免得多抓一次
+    enabled: handlerName !== null && layoutMode !== null,
     // 只改層數時先留著目前的樹，新的回來再換（不閃讀取中的灰框、圖不重新掛載）
     placeholderData: (previous, previousQuery) =>
       onlyDepthChanged(previousQuery?.queryKey, graphQueryKey(handlerName, selectedDeck, noteType, labelField, depth))
@@ -202,7 +331,7 @@ export default function KnowledgeGraph() {
         : undefined,
   })
 
-  // 點節點：以這個 handler 讀取筆記（成組卡片之後會附上整組），權限依它的能力
+  // 卡片詳情（其他圖譜點節點、主題樹長按或右鍵）：以這個 handler 讀取筆記（成組卡片之後會附上整組），權限依它的能力
   const {
     data: noteFromHandler,
     isLoading: isLoadingCard,
@@ -291,12 +420,10 @@ export default function KnowledgeGraph() {
 
   // 學習狀態的顏色取自主題（status-*；主題沒寫時繼承平台預設）。顏色在畫的時候才取（nodeColor／linkColor），
   // 不寫進圖資料：換主題時節點物件不重建，力導向排版與視角都不受影響
-  const getStatusColor = (status?: string, group?: number) => {
+  // 沒有狀態（標準圖譜）或 queue 不明（null）時用新卡色，也就是節點的預設色
+  const getStatusColor = (status?: string | null, group?: number) => {
     if (group === 4) return theme.colors['status-ghost'] // 幽靈節點（還沒建卡）
-    if (status === 'learning') return theme.colors['status-learning']
-    if (status === 'review') return theme.colors['status-review']
-    if (status === 'suspended') return theme.colors['status-suspended']
-    return theme.colors['status-new']
+    return theme.colors[`status-${isStudyStatus(status) ? status : 'new'}`]
   }
 
   // Format data for the graph
@@ -387,16 +514,9 @@ export default function KnowledgeGraph() {
    * The right column: toolbar and graph; it is what goes fullscreen, so the
    * modals live inside it.
    */
-  const graphPanel = (sideBySide: boolean) => (
-    <Card
-      ref={fullscreenRef}
-      className={cn(
-        'flex flex-col overflow-hidden bg-card',
-        sideBySide ? 'h-full' : 'h-[70svh] min-h-[24rem]',
-        isFullscreen && 'rounded-none border-0',
-      )}
-    >
-      <div className="flex flex-wrap items-center gap-2 border-b p-3">
+  const deckLabel = selectedDeck === ALL_DECKS ? '全部牌組' : (selectedDeck.split('::').pop() ?? selectedDeck)
+  // 卡片類型、筆記類型與名稱欄位（疊成一欄時收進設定選單）
+  const scopeSelects = (withDepth: boolean) => (
         <DeckScopeSelects
           cardTypes={available.map((handler) => ({ value: handler.name, label: handler.title }))}
           cardType={handlerName ?? ''}
@@ -404,7 +524,7 @@ export default function KnowledgeGraph() {
           noteTypes={currentHandler?.note_types ?? []}
           noteType={noteType}
           onNoteType={setNoteTypeChoice}
-          depth={treeGraph ? treeDepth : undefined}
+          depth={withDepth && treeGraph ? treeDepth : undefined}
           onDepth={setTreeDepth}
         >
           {handlerName && !relationGraph && !treeGraph && graphData && (
@@ -424,12 +544,101 @@ export default function KnowledgeGraph() {
             </select>
           )}
         </DeckScopeSelects>
-        <DeckCrumbs
-          className="mr-auto"
-          deck={selectedDeck === ALL_DECKS ? null : selectedDeck}
-          onDeck={(deck) => setSelectedDeck(deck ?? ALL_DECKS)}
-          missing={deckMissing}
-        />
+  )
+  // 有 Esc 退出假全螢幕（頁內視窗開著時讓視窗先處理 Esc）
+  const dialogOpen = selectedNoteId !== null || deckSheetOpen || pendingConfirm !== null || showRelationModal
+  useEffect(() => {
+    if (!pseudoFullscreen || dialogOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPseudoFullscreen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pseudoFullscreen, dialogOpen])
+  const expanded = isFullscreen || pseudoFullscreen
+  // 窄螢幕的主題樹（可讀大小）才有「全貌」切換
+  const narrowTree = treeGraph && isNarrowWidth(graphSize.width)
+  // 主題樹的視角（D7）：每個牌組、層數、窄版或一般版面分開記；改層數、新資料還沒回來（暫時顯示舊的樹）時先不取景、
+  // 不記，免得把舊樹的視角記到新的層數下
+  const treeScope = treeCameraScope(viewScope, treeDepth, narrowTree)
+  const treeInitialCamera = useMemo<TreeCamera | null>(() => {
+    const view = readGraphView(treeScope)
+    return view ? { zoom: view.zoom, x: view.center.x, y: view.center.y } : null
+  }, [treeScope])
+  const saveTreeCamera = (camera: TreeCamera) => {
+    if (isPlaceholderData) return
+    writeGraphCamera(treeScope, { zoom: camera.zoom, center: { x: camera.x, y: camera.y } })
+  }
+
+  // 手機的主題樹圖：工具列放了層數就太擠（牌組名稱只剩一個字），全螢幕鈕改疊在圖的右下角
+  const floatingFullscreen = (sideBySide: boolean) =>
+    !sideBySide && treeGraph && !treeList && !handlersPending && !isLoading && !awaitingLayout && !handlersError && !graphError && (graphData?.nodes.length ?? 0) > 1
+  const fullscreenButton = (className: string) => (
+    <Button
+      variant="outline"
+      size="icon"
+      className={className}
+      onClick={toggleFullscreen}
+      aria-label={expanded ? '退出全螢幕' : '全螢幕'}
+      title={expanded ? '退出全螢幕（Esc）' : '全螢幕'}
+    >
+      {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+    </Button>
+  )
+
+  const graphPanel = (sideBySide: boolean) => (
+    <Card
+      ref={fullscreenRef}
+      className={cn(
+        'flex flex-col overflow-hidden bg-card',
+        // 疊成一欄時填滿剩下的螢幕：扣掉頂列 3rem、內容區上下 padding 共 2rem、頁面標題 2.25rem 與下方間距 1.5rem
+        sideBySide ? 'h-full' : 'h-[calc(100svh-8.75rem)] min-h-[22rem]',
+        expanded && 'rounded-none border-0',
+        pseudoFullscreen && 'fixed inset-0 z-40 h-[100dvh] min-h-0',
+      )}
+    >
+      <div className={cn('flex flex-wrap items-center gap-2 border-b', sideBySide ? 'p-3' : 'p-2')}>
+        {sideBySide ? (
+          <>
+            {scopeSelects(true)}
+            <DeckCrumbs
+              className="mr-auto"
+              deck={selectedDeck === ALL_DECKS ? null : selectedDeck}
+              onDeck={(deck) => setSelectedDeck(deck ?? ALL_DECKS)}
+              missing={deckMissing}
+            />
+          </>
+        ) : (
+          <>
+            <Button
+              variant="outline"
+              className="h-10 min-w-0 flex-1 justify-start gap-2 px-3"
+              onClick={() => setDeckSheetOpen(true)}
+              aria-haspopup="dialog"
+              aria-label={`牌組：${selectedDeck === ALL_DECKS ? '全部牌組' : selectedDeck}，點一下換牌組`}
+              title={selectedDeck === ALL_DECKS ? '全部牌組' : selectedDeck}
+            >
+              <FolderTree className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className={cn('min-w-0 flex-1 truncate text-left', deckMissing && 'text-destructive')}>{deckLabel}</span>
+              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </Button>
+            {treeGraph && !treeList && (
+              <select
+                className={cn(SCOPE_SELECT_CLASS, 'shrink-0')}
+                aria-label="展開層數"
+                value={treeDepth}
+                onChange={(e) => setTreeDepth(Number(e.target.value))}
+              >
+                {/* 手機的工具列很擠，用短名稱（0＝全部展開） */}
+                {DEPTH_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.value === 0 ? '全部' : `${option.value} 層`}
+                  </option>
+                ))}
+              </select>
+            )}
+          </>
+        )}
         {relationGraph && (
           <Button
             onClick={() => {
@@ -463,6 +672,19 @@ export default function KnowledgeGraph() {
           </Button>
         )}
 
+        {treeGraph && (
+          <Button
+            variant="outline"
+            size="icon"
+            className="shrink-0"
+            onClick={() => chooseTreeView(treeList ? 'graph' : 'list')}
+            aria-label={treeList ? '改用圖呈現' : '改用清單呈現'}
+            title={treeList ? '改用圖呈現' : '改用清單呈現'}
+          >
+            {treeList ? <Network className="h-4 w-4" /> : <List className="h-4 w-4" />}
+          </Button>
+        )}
+
         <Button
           variant="outline"
           size="icon"
@@ -474,27 +696,12 @@ export default function KnowledgeGraph() {
           <Settings className="w-4 h-4" />
         </Button>
 
-        <Button
-          variant="outline"
-          size="icon"
-          onClick={toggleFullscreen}
-          disabled={!CAN_FULLSCREEN}
-          aria-label={isFullscreen ? '退出全螢幕' : '全螢幕'}
-          title={
-            !CAN_FULLSCREEN
-              ? '這個瀏覽器或內嵌視窗不支援全螢幕'
-              : isFullscreen
-                ? '退出全螢幕（Esc）'
-                : '全螢幕'
-          }
-        >
-          {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-        </Button>
+        {!floatingFullscreen(sideBySide) && fullscreenButton('')}
       </div>
 
       {/* 圖的區塊；設定選單疊在它上面、高度不超過它（Card 會裁掉超出的部分，選單過長時自己捲動） */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {handlersPending || isLoading ? (
+        {handlersPending || isLoading || awaitingLayout ? (
           <div className="flex-1 p-6 flex flex-col gap-4">
             <Skeleton className="w-full h-full rounded-xl" />
           </div>
@@ -526,6 +733,26 @@ export default function KnowledgeGraph() {
                   : `這個牌組沒有「${currentHandler.title}」。`}
               </p>
             </div>
+          ) : treeList ? (
+            // 清單：換牌組時重新掛載，從那個牌組記下的展開狀態與捲動位置開始（D7）
+            <div ref={graphAreaRef} className="flex-1 min-h-0 relative rounded-xl overflow-hidden m-1">
+              <TopicTreeList
+                key={viewScope}
+                graph={graphData}
+                theme={theme}
+                style={TOPIC_LIST_STYLES[outlineStyle]}
+                fontScale={fontSizeMultiplier}
+                onEnter={setSelectedDeck}
+                onOpenCard={(noteId) => void openCardPage(noteId)}
+                onDetails={setSelectedNoteId}
+                onPressStart={(noteId) => prefetchNoteCards(queryClient, noteId)}
+                busyNoteId={jumpingNote}
+                initialOpen={readListOpen(viewScope)}
+                onOpenChange={(ids) => writeListOpen(viewScope, ids)}
+                initialScrollTop={readListScroll(viewScope)}
+                onScrollChange={(top) => writeListScroll(viewScope, top)}
+              />
+            </div>
           ) : (
             <div ref={graphAreaRef} className="flex-1 min-h-0 relative rounded-xl overflow-hidden m-1" style={canvasStyle(theme)}>
               <TopicTreeGraph
@@ -534,9 +761,34 @@ export default function KnowledgeGraph() {
                 width={graphSize.width || undefined}
                 height={graphSize.height || undefined}
                 fontScale={fontSizeMultiplier}
-                onEnter={(deck) => setSelectedDeck(deck)}
-                onOpenNote={(noteId) => setSelectedNoteId(noteId)}
+                framing={narrowTree && treeOverview ? 'fit' : undefined}
+                onEnter={setSelectedDeck}
+                onOpenCard={(noteId) => void openCardPage(noteId)}
+                onDetails={setSelectedNoteId}
+                onPressStart={(noteId) => prefetchNoteCards(queryClient, noteId)}
+                busyNoteId={jumpingNote}
+                cameraKey={isPlaceholderData ? null : treeScope}
+                initialCamera={treeInitialCamera}
+                onCameraChange={saveTreeCamera}
               />
+              {(narrowTree || floatingFullscreen(sideBySide)) && (
+                <div className="absolute right-3 bottom-3 z-10 flex flex-col gap-2">
+                  {floatingFullscreen(sideBySide) && fullscreenButton('h-11 w-11 bg-background/90')}
+                  {narrowTree && (
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="h-11 w-11 bg-background/90"
+                      onClick={() => setTreeOverview((on) => !on)}
+                      aria-pressed={treeOverview}
+                      aria-label={treeOverview ? '回到可讀大小' : '看全貌'}
+                      title={treeOverview ? '回到可讀大小' : '看全貌（字可能太小）'}
+                    >
+                      {treeOverview ? <ZoomIn className="h-5 w-5" /> : <ZoomOut className="h-5 w-5" />}
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           )
         ) : formattedGraphData.nodes.length === 0 ? (
@@ -635,7 +887,13 @@ export default function KnowledgeGraph() {
           </div>
         )}
         {isSettingsOpen && (
-          <div className="absolute right-3 top-2 z-50 w-48 max-h-[calc(100%-1rem)] overflow-y-auto bg-background border shadow-xl rounded-xl p-2">
+          <div className={cn('absolute right-3 top-2 z-50 max-h-[calc(100%-1rem)] overflow-y-auto bg-background border shadow-xl rounded-xl p-2', sideBySide ? 'w-48' : 'w-64')}>
+            {!sideBySide && (
+              <>
+                <p className="text-xs font-semibold text-muted-foreground px-2 py-1 mb-1">卡片類型</p>
+                <div className="flex flex-col gap-2 px-1 pb-2 mb-2 border-b [&>select]:w-full">{scopeSelects(false)}</div>
+              </>
+            )}
             <p className="text-xs font-semibold text-muted-foreground px-2 py-1 mb-1">主題</p>
             {(themeList ?? [{ id: themeId, label: theme.label ?? themeId }]).map(option => (
               <button
@@ -772,6 +1030,32 @@ export default function KnowledgeGraph() {
         </div>
       )}
 
+      {/* 疊成一欄時的牌組抽屜；真全螢幕（Fullscreen API）時掛在被放大的區塊裡才看得到（假全螢幕照常掛在 body） */}
+      {!sideBySide && (
+        <Sheet open={deckSheetOpen} onOpenChange={setDeckSheetOpen}>
+          <SheetContent side="bottom" container={isFullscreen ? fullscreenRef.current : undefined} className="h-[80svh] gap-0 rounded-t-2xl p-0">
+            <SheetHeader className="pr-12">
+              <SheetTitle>選擇牌組</SheetTitle>
+              <SheetDescription className="truncate">{selectedDeck === ALL_DECKS ? '全部牌組' : selectedDeck}</SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 px-3 pb-3">
+              <DeckTreePanel
+                scrollable
+                device={outlineDevice(layoutMode)}
+                toggled={deckToggled}
+                onToggled={setDeckToggled}
+                style={deckTreeStyle}
+                selected={selectedDeck === ALL_DECKS ? null : selectedDeck}
+                onSelect={(deck) => {
+                  setSelectedDeck(deck ?? ALL_DECKS)
+                  setDeckSheetOpen(false)
+                }}
+              />
+            </div>
+          </SheetContent>
+        </Sheet>
+      )}
+
       <CardDetailModal
         isOpen={selectedNoteId !== null}
         onClose={() => setSelectedNoteId(null)}
@@ -801,24 +1085,34 @@ export default function KnowledgeGraph() {
       header={
         <PageHeader
           title="Knowledge Graph"
-          description="依卡片類型畫出筆記；單字卡另有同義詞、搭配詞等關聯連線。點節點查看卡片。"
+          description={
+            // 疊成一欄（手機）時不給說明，省下的高度給圖（圖的高度照「沒有說明」計算）
+            stacked
+              ? undefined
+              : '依卡片類型畫出筆記；單字卡另有同義詞、搭配詞等關聯連線。點節點查看卡片；三語卡的樹右鍵看詳情、點右側數字進入子主題。'
+          }
         />
       }
       panels={panels}
       lockMode={holdsFullscreen}
+      onModeChange={setLayoutMode}
       columns={[
         {
           id: 'deck',
           resizable: 'deck',
-          render: (sideBySide) => (
-            <DeckTreePanel
-              scrollable={sideBySide}
-              toggled={deckToggled}
-              onToggled={setDeckToggled}
-              selected={selectedDeck === ALL_DECKS ? null : selectedDeck}
-              onSelect={(deck) => setSelectedDeck(deck ?? ALL_DECKS)}
-            />
-          ),
+          // 疊成一欄時牌組樹在圖工具列的抽屜裡（graphPanel），這一欄不畫
+          render: (sideBySide) =>
+            sideBySide ? (
+              <DeckTreePanel
+                scrollable
+                device={outlineDevice(layoutMode)}
+                toggled={deckToggled}
+                onToggled={setDeckToggled}
+                style={deckTreeStyle}
+                selected={selectedDeck === ALL_DECKS ? null : selectedDeck}
+                onSelect={(deck) => setSelectedDeck(deck ?? ALL_DECKS)}
+              />
+            ) : null,
         },
         { id: 'main', render: graphPanel },
       ]}
