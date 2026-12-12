@@ -291,6 +291,11 @@ def test_api_returns_409_with_the_refusal_code(error, code):
     assert service.sync_with_anki.await_args.kwargs == {"force": True}
 
 
+def test_api_has_no_global_graph_route():
+    """舊的全域圖譜路由已移除：它沒帶牌組時會撈整個 collection 的筆記與卡片，曾讓 Anki 容器被 OOM kill。"""
+    assert _api(mock.MagicMock()).get("/api/v1/relations/graph").status_code in (404, 405)
+
+
 def test_api_success_response_and_default_force():
     """API：預設 force=False；回應帶掃描張數、孤兒筆記數與 AnkiWeb 同步結果。"""
     result = RelationSyncResult(scanned_notes=17_394, orphan_notes=1, deleted=2, considered=10, ankiweb_synced=False)
@@ -489,8 +494,8 @@ def test_batch_create_registers_types_once_and_returns_public_names(session_fact
     assert [row["relation_type"] for row in _rows(session_factory, rel_types_table)] == ["user.synonym"]
 
 
-def test_graph_and_type_list_keep_the_old_shape(session_factory):
-    """圖譜只看筆記 → 筆記的有效關係，連線標籤照舊（Has_context）；類型清單只列筆記 → 筆記的類型。"""
+def test_queries_keep_the_old_shape(session_factory):
+    """只看筆記 → 筆記的有效關係：類型清單只列這些類型，依筆記查到的關係用舊名。"""
     _seed_type(session_factory, "core.has_context")
     _seed_type(session_factory, "core.example_from", dst="script_line")
     _seed_type(session_factory, "user.synonym", owner="user")
@@ -498,22 +503,18 @@ def test_graph_and_type_list_keep_the_old_shape(session_factory):
     _seed(session_factory, [(1, 53000)], relation_type="core.example_from", dst_type="script_line")
     _seed(session_factory, [(1, 3)], relation_type="user.synonym", status="deleted")
 
-    graph = _service_call(session_factory, "get_graph_data", None, None)
-    assert [(link["source"], link["target"], link["label"]) for link in graph["links"]] == [("s", "t", "Has_context")]
-    assert {node["id"]: node["note_id"] for node in graph["nodes"]} == {"s": 1, "t": 2}
     assert _service_call(session_factory, "get_all_relation_types") == ["has_context", "synonym"]
     (relation,) = _service_call(session_factory, "get_relations_by_note_ids", {2})
     assert (relation.relation_type, relation.source_note_id, relation.target_note_id) == ("has_context", 1, 2)
 
 
 def test_empty_note_set_matches_no_relations(session_factory):
-    """空集合查不到關聯、只有 None 才查全部；舊圖譜端點在牌組沒有卡片時（傳入空串列）回空圖。"""
+    """空集合查不到關聯、只有 None 才查全部（handler 圖譜在牌組沒有筆記時傳空集合，要查到空的）。"""
     _seed_type(session_factory, "core.has_context")
     _seed(session_factory, [(1, 2)], relation_type="core.has_context")
 
     assert _service_call(session_factory, "get_relations_by_note_ids", set()) == []
     assert len(_service_call(session_factory, "get_relations_by_note_ids", None)) == 1
-    assert _service_call(session_factory, "get_graph_data", [], []) == {"nodes": [], "links": []}
 
 
 def test_note_deletion_and_label_updates_touch_every_relation_of_the_note(session_factory):

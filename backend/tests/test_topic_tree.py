@@ -9,13 +9,14 @@ The deck layout follows the plan's example (``docs/wip/trilingual_topic_tree_FEA
 
 import pytest
 
+from app.services.study_status import StudyStatus
 from app.services.task_handlers.topic_tree import PROMPT_LABEL_LENGTH, TreeCard, build_graph
 
 ROOT = "口說三語"
 
 
-def card(nid: int, deck: str, title: str | None, prompt: str = "p") -> TreeCard:
-    return TreeCard(note_id=nid, deck=deck, title=title, prompt=prompt)
+def card(nid: int, deck: str, title: str | None, prompt: str = "p", status: StudyStatus | None = "new") -> TreeCard:
+    return TreeCard(note_id=nid, deck=deck, title=title, prompt=prompt, status=status)
 
 
 EXAMPLE = [
@@ -164,10 +165,11 @@ def _note(nid: int, title: str, prompt: str = "p") -> SimpleNamespace:
     return SimpleNamespace(noteId=nid, cards=[nid * 10], fields=fields)
 
 
-def _card_service(notes: list, decks: dict[int, str]):
+def _card_service(notes: list, decks: dict[int, str], queues: dict[int, int] | None = None):
+    infos = [{"note": nid, "deckName": deck, "queue": (queues or {}).get(nid, 0)} for nid, deck in decks.items()]
     anki = SimpleNamespace(
         get_notes_info=mock.AsyncMock(return_value=notes),
-        get_cards_info=mock.AsyncMock(return_value=[{"note": nid, "deckName": deck} for nid, deck in decks.items()]),
+        get_cards_info=mock.AsyncMock(return_value=infos),
     )
     return SimpleNamespace(find_notes=mock.AsyncMock(return_value=[n.noteId for n in notes]), anki_client=anki)
 
@@ -189,6 +191,38 @@ def test_handler_reads_from_the_parent_deck_and_builds_the_tree():
     assert [nodes[i]["label"] for i in _children(graph, "root")] == ["婉拒主管", "沒標題的卡"]
     assert (graph["label_fields"], graph["label_field"]) == ([], "Title")
     assert service.anki_client.get_cards_info.await_args.args[0] == [10, 20, 30]
+
+
+def test_handler_nodes_carry_the_study_status():
+    """卡片節點（含擁有根牌組的根節點）帶第一張卡的學習狀態；牌組節點沒有。"""
+    notes = [_note(1, "婉拒加班"), _note(2, "婉拒主管"), _note(3, "婉拒同事")]
+    service = _card_service(notes, {1: ROOT, 2: f"{ROOT}::婉拒加班", 3: f"{ROOT}::婉拒加班"}, {1: 2, 2: 1})
+
+    nodes = _by_id(_read(service, f"{ROOT}::婉拒加班"))
+
+    assert [nodes[key]["status"] for key in ("root", "n:2", "n:3")] == ["review", "learning", "new"]
+
+
+def test_handler_skips_cards_deleted_between_search_and_read():
+    """搜尋與讀取之間被刪的卡，cardsInfo 回空物件：略過那則筆記，其餘照常。"""
+    notes = [_note(1, "婉拒加班"), _note(2, "婉拒主管")]
+    service = _card_service(notes, {1: ROOT})
+    service.anki_client.get_cards_info.return_value = [{"note": 1, "deckName": ROOT, "queue": 2}, {}]
+
+    nodes = _by_id(_read(service, ROOT))
+
+    assert "n:2" not in nodes
+    assert nodes["n:1"]["status"] == "review"
+
+
+def test_build_graph_puts_the_status_on_card_nodes_only():
+    cards = [card(1, ROOT, "婉拒加班", status="suspended"), card(2, f"{ROOT}::婉拒加班", "婉拒主管", status="review")]
+    cards.append(card(3, f"{ROOT}::分類", "租屋"))
+    nodes = _by_id(build_graph(cards, ROOT, 0))
+
+    assert (nodes["n:1"]["status"], nodes["n:2"]["status"]) == ("suspended", "review")
+    assert "status" not in nodes[f"d:{ROOT}::分類"]
+    assert "status" not in nodes["root"]
 
 
 def test_handler_without_cards_returns_only_the_root():

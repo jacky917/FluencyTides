@@ -114,3 +114,37 @@ export function verbHits(
   }
   return { nodes, perTab }
 }
+
+/**
+ * 一個節點裡有卡片的台詞句數：指定卡片類型時只算那一種，否則各類型加總（同一句兩種卡都有時算 2）。
+ * Card-bearing lines in one node, for one card type or all of them.
+ * @param counts - `annotations.nodes[節點].cards`（卡片類型 → 句數）。Counts per card type.
+ * @param kind - 卡片類型篩選；null 為全部。The card-type filter, or null.
+ * @returns 句數。The count.
+ */
+export function nodeCardCount(counts: Record<string, number> | undefined, kind: string | null): number {
+  if (!counts) return 0
+  return kind ? counts[kind] ?? 0 : Object.values(counts).reduce((sum, value) => sum + value, 0)
+}
+
+/**
+ * 每個分頁（路線）有卡片的台詞句數：該分頁每個節點的 {@link nodeCardCount} 加總，給總覽每一列用。
+ * Card-bearing lines per tab, summed over its nodes, for the overview.
+ * @param nodes - 流程圖的節點（只用 `key`、`tab`）。The graph nodes.
+ * @param stats - `annotations.nodes`。The per-node annotations.
+ * @param kind - 卡片類型篩選；null 為全部。The card-type filter, or null.
+ * @returns 分頁 → 句數（沒有卡的分頁不列）。Tab to count, tabs without cards omitted.
+ */
+export function tabCardCounts(
+  nodes: { key: string; tab: string }[],
+  stats: Record<string, Record<string, Record<string, number>>> | undefined,
+  kind: string | null,
+): Record<string, number> {
+  const totals: Record<string, number> = {}
+  if (!stats) return totals
+  for (const node of nodes) {
+    const n = nodeCardCount(stats[node.key]?.cards, kind)
+    if (n > 0) totals[node.tab] = (totals[node.tab] ?? 0) + n
+  }
+  return totals
+}

@@ -1,10 +1,10 @@
 /**
  * 全站共用的互動狀態樣式（`docs/wip/theme_toggle_light_blue_FEAT_2026-11-28.md` D5、D6）：淡藍色系的焦點、
  * 滑過、按下／開著。顏色都是 `index.css` 的主題 token（`tint`、`focus`…），兩種主題各有一組值，這裡不寫色階、
- * 不寫 `dark:`。「目前位置」（選取的牌組、側欄的目前頁面）維持 `bg-primary` 實色，不用這裡的淡藍。
+ * 不寫 `dark:`。側欄的目前頁面維持 `bg-primary` 實色；選取的牌組改用淡藍底加左緣的線（`DeckTreePanel`）。
  *
  * Shared interaction styles: the light blue focus, hover and pressed states, built on the
- * theme tokens in index.css so both themes work. "Current location" stays solid primary.
+ * theme tokens in index.css so both themes work. The sidebar's current page stays solid primary.
  */
 
 /**

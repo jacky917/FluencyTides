@@ -33,6 +33,7 @@
  * nothing reaches an Anki running on the viewer's machine.
  */
 
+import { CARD_LAYER_STYLE, cardLayerScript, type CardLayerStrategy } from './cardLayers'
 import { deepLinkStart } from './deepLinks'
 
 /**
@@ -92,7 +93,7 @@ export interface FaceClickMessage {
  */
 export type ScrollGesture =
   | { kind: 'wheel'; deltaY: number }
-  | { kind: 'touch'; phase: 'start' | 'move' | 'end'; y?: number }
+  | { kind: 'touch'; phase: 'start' | 'move' | 'end'; y?: number; x?: number }
 
 /** iframe → 網頁：一個捲動手勢。Frame → parent: a scroll gesture. */
 export interface ScrollGestureMessage {
@@ -217,7 +218,7 @@ export function parseNoteQuery(query: string): number[] | null {
  */
 export function parseScrollGesture(raw: unknown): ScrollGesture | null {
   if (typeof raw !== 'object' || raw === null) return null
-  const value = raw as { kind?: unknown; deltaY?: unknown; phase?: unknown; y?: unknown }
+  const value = raw as { kind?: unknown; deltaY?: unknown; phase?: unknown; y?: unknown; x?: unknown }
   if (value.kind === 'wheel') {
     return typeof value.deltaY === 'number' && Number.isFinite(value.deltaY)
       ? { kind: 'wheel', deltaY: Math.max(-1000, Math.min(1000, value.deltaY)) }
@@ -225,7 +226,10 @@ export function parseScrollGesture(raw: unknown): ScrollGesture | null {
   }
   if (value.kind === 'touch' && (value.phase === 'start' || value.phase === 'move' || value.phase === 'end')) {
     if (value.y === undefined) return { kind: 'touch', phase: value.phase }
-    return typeof value.y === 'number' && Number.isFinite(value.y) ? { kind: 'touch', phase: value.phase, y: value.y } : null
+    if (typeof value.y !== 'number' || !Number.isFinite(value.y)) return null
+    // x 是後來加的（判斷左右滑動用），沒有或不是有限數字時只看上下
+    const x = typeof value.x === 'number' && Number.isFinite(value.x) ? value.x : undefined
+    return x === undefined ? { kind: 'touch', phase: value.phase, y: value.y } : { kind: 'touch', phase: value.phase, y: value.y, x }
   }
   return null
 }
@@ -388,7 +392,7 @@ export const FRAME_BRIDGE_SCRIPT = String.raw`(() => {
     for (const [type, phase] of [['touchstart', 'start'], ['touchmove', 'move'], ['touchend', 'end'], ['touchcancel', 'end']]) {
       window.addEventListener(type, (event) => {
         const touch = event.touches[0];
-        forward({ kind: 'touch', phase, y: touch ? touch.screenY : undefined });
+        forward({ kind: 'touch', phase, y: touch ? touch.screenY : undefined, x: touch ? touch.screenX : undefined });
       }, { passive: true });
     }
     // TG 深連結：名單內的動作交給網頁處理，其他照舊開 TG（D1）
@@ -562,6 +566,7 @@ const FRAME_BASE_STYLE = `html{overflow-wrap:anywhere}
  * @param nonce - 這份文件的識別碼，只含英數字。Document identifier (alphanumeric).
  * @param deepLinkActions - 網頁處理的深連結動作（不是英數字的名稱會被略過）；空的時不攔任何深連結。The deep-link actions the
  *   web handles; none are intercepted when empty.
+ * @param layerStrategy - 卡面外框的策略（`cardLayers.ts`）；`none` 時文件和原本完全一樣。The card-frame strategy.
  * @returns 完整的 HTML 文件。The full document.
  */
 export function buildCardDocument(
@@ -569,6 +574,7 @@ export function buildCardDocument(
   ord: number,
   nonce: string,
   deepLinkActions: readonly string[] = [],
+  layerStrategy: CardLayerStrategy = 'none',
 ): string {
   // 名單會嵌進腳本：只放英數字的動作名稱
   const actions = JSON.stringify(deepLinkActions.filter((action) => /^[a-z0-9]+$/i.test(action)))
@@ -579,9 +585,12 @@ export function buildCardDocument(
     '<base target="_blank">',
     `<script>${FRAME_BRIDGE_SCRIPT.replace('__NONCE__', nonce).replace('__DEEP_LINK_ACTIONS__', actions)}</script>`,
     `<style>${FRAME_BASE_STYLE}</style>`,
+    ...(layerStrategy !== 'none' ? [`<style>${CARD_LAYER_STYLE}</style>`] : []),
     '</head>',
     `<body class="card card${ord + 1}">`,
     faceHtml,
+    // 放在卡片內容之後：模板的樣式已載入，判斷才準；畫面第一次畫出來前就標好
+    ...(layerStrategy !== 'none' ? [`<script>${cardLayerScript(layerStrategy)}</script>`] : []),
     '</body></html>',
   ].join('\n')
 }

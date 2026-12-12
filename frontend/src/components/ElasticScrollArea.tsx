@@ -103,9 +103,10 @@ export const ElasticScrollArea = forwardRef<ElasticScrollHandle, ElasticScrollAr
   return (
     <div
       ref={scrollerRef}
-      // 關掉瀏覽器自己的回彈（Safari、Android 會有），只留這裡的效果，才不會兩種疊在一起
+      // 關掉瀏覽器自己的上下回彈（Safari、Android 會有），只留這裡的效果，才不會兩種疊在一起。只關上下：
+      // 左右也關的話，瀏覽器的左右滑動返回上一頁在這塊上會失效
       className={cn(
-        enabled && 'overscroll-none',
+        enabled && 'overscroll-y-none',
         hideScrollbar && '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         className,
       )}

@@ -14,7 +14,7 @@ export interface TopicTreeNode {
   kind?: 'root' | 'card' | 'deck'
   /** 卡片所在的牌組，或牌組節點本身。The card's deck, or the deck itself. */
   deck?: string | null
-  /** 點了要進入的子牌組；沒有子節點時為 null。The deck to enter, or null. */
+  /** 可以進入的子牌組（點數字徽章；分類牌組點哪裡都是）；沒有子節點時為 null。The deck to enter, or null. */
   child_deck?: string | null
   /** 直接在它底下的節點數（收起時也有）。Direct children, also when folded. */
   child_count?: number
@@ -26,6 +26,11 @@ export interface TopicTreeNode {
   title?: string | null
   /** 卡片的情境提示。The card's prompt. */
   prompt?: string
+  /**
+   * 卡片的學習狀態（API 給的原始值；用 `isTopicStudyStatus` 判斷後才用）。牌組節點沒有；Anki 的 queue 不明時為
+   * null。The card's raw study status: check it with `isTopicStudyStatus`; null when unknown.
+   */
+  status?: string | null
   /** 同一層有標題相同的卡，這張不擁有子牌組。Shares its title with an earlier card. */
   duplicate_title?: boolean
 }

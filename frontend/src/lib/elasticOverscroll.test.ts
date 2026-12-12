@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_MAX_PULL, createElasticOverscroll, nextPull, rubberBand, scrollEdges } from './elasticOverscroll'
+import {
+  AXIS_LOCK_DISTANCE,
+  DEFAULT_MAX_PULL,
+  createElasticOverscroll,
+  nextPull,
+  rubberBand,
+  scrollEdges,
+  touchAxis,
+} from './elasticOverscroll'
 
 describe('rubberBand', () => {
   it('grows ever slower and never reaches the limit', () => {
@@ -45,23 +53,74 @@ describe('nextPull', () => {
   })
 })
 
+describe('touchAxis', () => {
+  it('waits until the finger has moved far enough', () => {
+    expect(touchAxis(AXIS_LOCK_DISTANCE - 1, -(AXIS_LOCK_DISTANCE - 1))).toBe('pending')
+  })
+
+  it('picks the direction that moved more; a tie counts as vertical', () => {
+    expect(touchAxis(30, 12)).toBe('horizontal')
+    expect(touchAxis(-30, -12)).toBe('horizontal')
+    expect(touchAxis(5, 20)).toBe('vertical')
+    expect(touchAxis(10, -10)).toBe('vertical')
+  })
+})
+
 describe('createElasticOverscroll', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
-  const setup = () => {
+  const setup = (scrollHeight = 1000) => {
     vi.useFakeTimers()
     // 測試環境是 Node：控制器只用到 window.setTimeout / clearTimeout
     vi.stubGlobal('window', globalThis)
-    const scroller = { scrollTop: 0, scrollHeight: 1000, clientHeight: 400 } as HTMLElement
+    const scroller = { scrollTop: 0, scrollHeight, clientHeight: 400 } as HTMLElement
     const content = { style: {} } as HTMLElement
     const onPull = vi.fn()
     const controller = createElasticOverscroll(scroller, content, { onPull })
     const offset = () => Number(/translate3d\(0, (-?[\d.]+)px/.exec(content.style.transform)?.[1] ?? 0)
     return { scroller, content, onPull, controller, offset }
   }
+
+  // 內容不夠長、不能捲動（同時在頂端與底端）：往右滑時手指稍微上下偏一點，以前就會被當成拉動並取消原生手勢，
+  // 手機的右滑返回上一頁因此失效
+  it('never pulls or asks to cancel during a sideways swipe, even with vertical drift', () => {
+    const { controller, offset } = setup(400)
+    controller.touch('start', 500, 5)
+    const cancels = [
+      controller.touch('move', 502, 15),
+      controller.touch('move', 506, 60),
+      controller.touch('move', 520, 140),
+    ]
+    expect(cancels).toEqual([false, false, false])
+    expect(offset()).toBe(0)
+  })
+
+  it('pulls a vertical drag once its direction is decided, counting the movement before that', () => {
+    const { controller, offset } = setup()
+    controller.touch('start', 100, 50)
+    expect(controller.touch('move', 104, 51)).toBe(false)
+    expect(offset()).toBe(0)
+    expect(controller.touch('move', 140, 53)).toBe(true)
+    expect(offset()).toBeCloseTo(rubberBand(40, DEFAULT_MAX_PULL))
+  })
+
+  it('treats a touch without x as vertical (older frames send only y)', () => {
+    const { controller } = setup()
+    controller.touch('start', 100)
+    expect(controller.touch('move', 140)).toBe(true)
+  })
+
+  it('decides the direction again for each touch', () => {
+    const { controller } = setup()
+    controller.touch('start', 100, 0)
+    controller.touch('move', 102, 40)
+    controller.touch('end')
+    controller.touch('start', 100, 0)
+    expect(controller.touch('move', 140, 2)).toBe(true)
+  })
 
   it('never moves the content past the limit, either way', () => {
     const { scroller, controller, offset } = setup()

@@ -352,6 +352,10 @@ html.theme-transition *::after {
   * {
     @apply border-border;
   }
+  /* html 也設底色：有些瀏覽器頂端、回彈露出的區域取的是 html 的顏色，不是 body 的 */
+  html {
+    @apply bg-background;
+  }
   body {
     @apply bg-background text-foreground;
   }

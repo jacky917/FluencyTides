@@ -779,7 +779,8 @@ export interface RouteDeleteResponse {
 
 /**
  * 知識圖譜節點。標準圖譜的節點只有 `id`、`note_id`、`note_type`、`label`（與宣告了副標時的
- * `translation`）；關聯圖譜另有 `group`、`val`、`pos`、`status`，幽靈節點沒有 `note_id`。
+ * `translation`）；關聯圖譜另有 `group`、`val`、`pos`、`status`，幽靈節點沒有 `note_id`。主題樹的卡片節點
+ * 也有 `status`（學習狀態；queue 不明時為 null）。
  * Knowledge graph node; relation-graph nodes carry more keys.
  */
 export interface GraphNode {
@@ -791,7 +792,7 @@ export interface GraphNode {
   val?: number;
   translation?: string;
   pos?: string;
-  status?: string;
+  status?: string | null;
   /** 主題樹：`root` 根、`card` 卡片、`deck` 沒有對應卡的子牌組。Topic tree node kind. */
   kind?: 'root' | 'card' | 'deck';
   /** 主題樹：卡片所在的牌組，或牌組節點本身。The deck of the card, or the deck itself. */
@@ -832,6 +833,9 @@ export interface GraphData {
 // 卡片瀏覽 (Card Browse)
 // ============================================================================
 
+/** 卡片的學習狀態（後端 `study_status`，由 Anki queue 判斷）。A card's study status. */
+export type StudyStatus = 'new' | 'learning' | 'review' | 'suspended';
+
 /** 清單中的一張卡（`GET /cards`）。A card in the browse list. */
 export interface CardSummary {
   card_id: number;
@@ -846,6 +850,8 @@ export interface CardSummary {
    * 排到前面）。Raw field values in note-type order.
    */
   fields: Record<string, string>;
+  /** 學習狀態；Anki 的 queue 不明時為 null（不畫色點）。The study status, or null when unknown. */
+  status: StudyStatus | null;
 }
 
 /** 一頁卡片。A page of cards. */

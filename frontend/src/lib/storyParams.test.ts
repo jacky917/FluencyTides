@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { cardPageUrl, formatStoryParams, parseStoryParams, scrollStorageKey, shouldPushHistory, verbHits } from './storyParams'
+import {
+  cardPageUrl,
+  formatStoryParams,
+  nodeCardCount,
+  parseStoryParams,
+  scrollStorageKey,
+  shouldPushHistory,
+  tabCardCounts,
+  verbHits,
+} from './storyParams'
 
 describe('storyParams', () => {
   it('預設值：總覽、沒有抽屜', () => {
@@ -41,5 +50,33 @@ describe('storyParams', () => {
     expect([...verbHits(index, '見る', 'jp_core_verb', tabOf).nodes]).toEqual(['a'])
     expect(verbHits(index, '', null, tabOf).nodes.size).toBe(0)
     expect(verbHits(undefined, '見る', null, tabOf).nodes.size).toBe(0)
+  })
+})
+
+describe('卡片句數', () => {
+  const stats = {
+    a: { cards: { jp_core_verb: 2, jp_verb_pair: 1 } },
+    b: { cards: { jp_core_verb: 3 } },
+    c: { cards: {} },
+    d: { cards: { jp_verb_pair: 4 } },
+  }
+  const nodes = [
+    { key: 'a', tab: 'common' },
+    { key: 'b', tab: 'common' },
+    { key: 'c', tab: 'yoshino' },
+    { key: 'd', tab: 'mako' },
+    { key: 'e', tab: 'mako' },
+  ]
+
+  it('一個節點：各類型加總，或只算指定的類型', () => {
+    expect(nodeCardCount(stats.a.cards, null)).toBe(3)
+    expect(nodeCardCount(stats.a.cards, 'jp_verb_pair')).toBe(1)
+    expect(nodeCardCount(undefined, null)).toBe(0)
+  })
+
+  it('總覽每條路線是整條路線加總，不是只算第一場；沒有卡的路線不列', () => {
+    expect(tabCardCounts(nodes, stats, null)).toEqual({ common: 6, mako: 4 })
+    expect(tabCardCounts(nodes, stats, 'jp_core_verb')).toEqual({ common: 5 })
+    expect(tabCardCounts(nodes, undefined, null)).toEqual({})
   })
 })

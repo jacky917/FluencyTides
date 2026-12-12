@@ -202,6 +202,18 @@ def test_list_cards_pages_newest_first_with_ordered_fields(client, anki):
     assert "question" not in first
 
 
+def test_list_cards_carries_the_study_status(client, anki):
+    """清單與單張卡都帶學習狀態（由 queue 判斷）；queue 是 null 或沒有時狀態未知，清單照常。"""
+    anki.infos[105]["queue"] = 2
+    anki.infos[103]["queue"] = None
+
+    cards = client.get("/api/v1/cards").json()["cards"]
+
+    # 101 沒有 queue
+    assert {card["card_id"]: card["status"] for card in cards} == {105: "review", 103: None, 101: None}
+    assert client.get("/api/v1/cards/105").json()["status"] == "review"
+
+
 def test_list_cards_last_partial_page(client, anki):
     """最後一頁不滿一頁時，只讀剩下的卡。"""
     body = client.get("/api/v1/cards", params={"page": 2, "page_size": 2}).json()
